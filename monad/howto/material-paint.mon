@@ -6,10 +6,24 @@
 
 ;;; Commentary:
 
-Boot: OBSIDIAN_MONAD_BOOT=monad/howto/material-paint.mon ./obsidian
-Paints mesh 0 ember orange on the first frame with meshes present.
-For reusable presets see material-on-mesh.mon; for preset cycling see
-material-preset-cycle.mon.
+Question. How does an immediate material color edit differ from saving a
+reusable material preset?
+
+Mechanism. On frame 1, if mesh 0 exists, the callback assigns the constant
+RGBA color `(0.85, 0.22, 0.08, 1.0)` to its material. No asset is created,
+and no later frame reapplies or cycles the value.
+
+Assumptions and boundary. The mesh/material view is borrowed from the live
+scene. The host owns GPU publication of the changed material; this example
+does not touch shader state or create a custom pipeline.
+
+Verification. `NOT VERIFIED`: the callback and mutation are not verified
+in the embedded host here. Preset creation is covered conceptually by
+`material-on-mesh.mon`; cycling is separate.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/material-paint.mon ./obsidian
+#+end_src
 
 ;;; Code:
 (module Main)

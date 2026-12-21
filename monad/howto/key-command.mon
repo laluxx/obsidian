@@ -6,11 +6,25 @@
 
 ;;; Commentary:
 
- Run: OBSIDIAN_MONAD_BOOT=monad/howto/key-command.mon ./obsidian
- Press C-c n to drift the camera; F5 re-queues this boot module.
- Status: DOCUMENTS INTENT. Registrations made while compiling are journaled
- and replayed only after native publication succeeds; a rejected load keeps
- the previous image. Reload must rebind: this module rebinds every load.
+Question. How does a script bind a physical key chord to a retained compiled
+procedure while keeping key decoding and dispatch in the host?
+
+Mechanism. `nudge-forward` requests a 0.1-unit camera movement. The frame
+callback separately moves the camera by `0.1 * frame-delta` and unregisters
+the chord at frame 60. The module registers `"C-c n"` after defining the
+command; F5 reloads the boot module.
+
+Publication and lifetime. The host journals registrations made during
+source evaluation and replays them only after native publication succeeds.
+Reload releases old closures, so the new image must bind the command again.
+This journal is scoped to binding changes, not general host-effect rollback.
+
+Verification. `DOCUMENTS INTENT`: key dispatch and callback publication are
+not verified by the scalar camera-policy smoke.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/key-command.mon ./obsidian
+#+end_src
 
 ;;; Code:
 (module Main)

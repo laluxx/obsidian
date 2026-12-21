@@ -6,12 +6,25 @@
 
 ;;; Commentary:
 
-Boot: OBSIDIAN_MONAD_BOOT=monad/howto/editor-frames.mon ./obsidian
-Frame 1 opens one auxiliary OS frame; every frame lists scene buffers,
-material presets and engine variables through the shared candidate
-surface. Windows share renderer subsystems; only camera, scene buffer,
-selection and workspace panels are per-frame. Command routing for these
-actions lives in editor.mon; this is the capability surface behind it.
+Question. Which parts of an auxiliary editor frame are isolated, and which
+remain shared with the main window?
+
+Mechanism. Frame 1 requests one auxiliary OS frame. Each callback evaluates
+the scene-buffer, material-preset, and engine-variable list capabilities.
+Those list results are returned to Monad; this source does not itself draw
+them or open a visible listing panel.
+
+Isolation boundary. Auxiliary frames share renderer/editor subsystems.
+Camera, scene buffer, selection, and workspace panels are frame-local;
+command routing remains in `monad/obsidian/editor.mon`. This example does
+not imply a separate Vulkan device or fully isolated editor state.
+
+Verification. `NOT VERIFIED`: the auxiliary-window and list APIs need a
+live editor host; they are not exercised here.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/editor-frames.mon ./obsidian
+#+end_src
 
 ;;; Code:
 

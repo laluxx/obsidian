@@ -10,7 +10,6 @@ module Foreign.Sdf
   [Sdf ◯ at index type roughness metallic material!]
 
 type ◯ :: {Sdf}
-type Sdf = ◯
 
 define at :: Int -> ◯
   index -> obs-scene-sdf (obs-current-scene) index

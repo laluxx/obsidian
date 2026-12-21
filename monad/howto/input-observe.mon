@@ -6,9 +6,24 @@
 
 ;;; Commentary:
 
-Boot: OBSIDIAN_MONAD_BOOT=monad/howto/input-observe.mon ./obsidian
-Read-only input: cursor coordinates are host-sampled state, never an
-event stream. Key chords belong to bind-key!; see key-command.mon.
+Question. Does the input API expose pointer motion as events or as sampled
+state?
+
+Mechanism. The callback reads host-sampled cursor X/Y coordinates and the
+current frame number. It does not subscribe to a motion event or preserve
+the path between samples. Chord dispatch is a different abstraction and is
+shown in `key-command.mon`.
+
+Assumptions and boundary. Coordinates are those reported by the host's input
+layer for the current window. The example is read-only and does not set or
+warp the hardware cursor.
+
+Verification. `NOT VERIFIED`: live input sampling and callback timing have
+not been verified through the embedded runtime here.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/input-observe.mon ./obsidian
+#+end_src
 
 ;;; Code:
 (module Main)

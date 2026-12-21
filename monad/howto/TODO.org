@@ -1,0 +1,100 @@
+#+title: Obsidian How-to Work Queue
+
+* Completed in this change
+
+- [X] Check the source and roadmap for =vertico-tree=: there is no such
+  first-class API. The planned Vertico tree remains open in the root =TODO.org=.
+- [X] Distinguish the native hierarchical =tree_view= filesystem renderer from
+  the flat candidate-based Vertico interface.
+- [X] Trace the filesystem search path: =C-s= starts it, the active text-input
+  callback receives printable characters, Monad's search policy navigates
+  matches with =C-n= and =C-p=, and =RET= dispatches the chosen native file.
+- [X] Fix confirmation so it preserves the selected match instead of rerunning
+  the query and resetting selection to the first result. Keep the existing
+  mouse activation and the Add Menu / Vertico maps unchanged.
+- [X] Add =filesystem-input.org= with the interactive command, behavior,
+  ownership boundary, limits, and evidence requirements; index it in
+  =README.md=.
+- [X] Update =docs/M-X.org= to document search navigation, =RET= activation,
+  cancel restoration, and the absence of a =vertico-tree= interface.
+
+* Completed in the Vertico variable-controls change
+
+- [X] Record =C-c n= / =C-c p= first/last-candidate navigation; both existing
+  bindings now have a live keymap contract.
+- [X] Document type-directed =C-f= / =C-b= controls in =C-h v=, green inline
+  values, String editing/commit, and =C-g= cancellation in =docs/M-X.org=.
+- [X] Add a headless editor regression for navigation and Bool, numeric, and
+  String variable interactions; =make -o src/scene/scene.o -o
+  src/editor/editor.o test-headless-editor-materials= passed. The ordinary
+  target rebuild also encounters existing unrelated compile/link errors in
+  =src/editor/editor.c= / =src/scene/scene.c= and
+  =scene_buffer_load_scn=; live interactive behavior remains unverified.
+
+* Completed in the Vertico live-options change
+
+- [X] Reapply active Vertico layout options when =C-h v= changes
+  =vertico-count=, including panel height and scroll bounds; also refresh width,
+  position, scroll margin, and resize mode.
+- [X] Document in-place layout updates and that ordinary REPL/module values
+  remain activation-time reads (no Monad evaluation in the render loop).
+- [X] Extend the GPU-backed headless test to increase and decrease
+  =vertico-count= while =C-h v= stays active; assert both the visible row count
+  and panel height update immediately.
+- [X] Re-run =make test-editor-keymaps=; the Vertico keymap contract passes.
+- [ ] Verify the visible panel grows/shrinks during an actual interactive
+  =C-h v= session. Headless state assertions are not visual proof.
+
+* Completed in the Vertico type-search change
+
+- [X] Search =C-h v= candidates by retained type metadata as well as name.
+- [X] Cover =Bool=, =Int=, =String= and a parenthesized polymorphic-arrow
+  signature query =(a -> a)= in the headless interaction test; that run passed
+  the type-search assertions and the existing GPU material smoke.
+- [X] Document the type-search query syntax in =docs/M-X.org=.
+- [ ] Re-run the full headless target after the next host build. The latest
+  attempt stopped during the existing =editor.mon= load at
+  =selected-mesh-bounds-mode= type inference, before reaching this regression.
+- [ ] Inspect type-filtered results in a live Vertico window; the workstation's
+  previous capture was black and did not accept keyboard focus.
+
+* Verification to record
+
+- [X] Compile the changed =src/editor/editor.c= object with the repository's
+  GCC flags and relink the engine with =make -j2=.
+- [X] Run =make test-native=; the native suite completed successfully. This
+  suite does not exercise this editor's live filesystem-search interaction.
+- [ ] Exercise the interactive sequence in a usable window. The engine started
+  and initialized Vulkan, and an X window was discoverable. Captured frames
+  were black; =xdotool= reported root-window focus, so keyboard delivery,
+  activation, cancel restoration, Add Menu, and Vertico remain unverified.
+- [ ] Run the interactive scenario from =filesystem-input.org=: type a query,
+  move to a non-first match, press =RET=, and confirm the intended file opens.
+- [ ] Run the same scenario with =C-g= and confirm the prior selection and
+  scroll position return.
+- [ ] Confirm the Add Menu and Vertico still respond normally.
+
+- [X] Run =make test-editor-keymaps= after adding the first/last candidate
+  assertions; two runs passed. One intervening rerun failed at the unrelated
+  =C-x C-s saves the scene= assertion before reaching the Vertico additions.
+- [X] Run the targeted GPU-backed =test-headless-editor-materials= scenario
+  with =make -o src/scene/scene.o -o src/editor/editor.o
+  test-headless-editor-materials=; navigation, Bool/Int/Float stepping,
+  in-place String editing, commit, and cancellation passed.
+- [ ] Inspect the rendered variable rows and cursor in a live window. The app
+  linked and initialized Vulkan, but captured output remained black and input
+  focus could not be directed to the app window; visual interaction is not
+  verified.
+
+These are pending until observed in a running editor. Compilation, source
+inspection, and a standalone Monad check do not prove live keyboard delivery or
+file activation.
+
+* Remaining how-to work
+
+- [ ] Finish the root =TODO.org= filesystem-tree verification item for
+  scrolling, expansion, selection, file activation, and modal cleanup.
+- [ ] Implement the first-class Vertico tree only as a separately scoped
+  feature; it is not part of this input fix and has no current invocation.
+- [ ] Keep each how-to's run command, observable behavior, lifecycle boundary,
+  and verification evidence current as host APIs evolve.

@@ -1,6 +1,6 @@
 #pragma once
-#include "common.h"
 #include "colorpicker.h"
+#include "common.h"
 #include "context.h"
 #include "easing.h"
 #include "font.h"
@@ -9,6 +9,7 @@
 #include "scene.h"
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 ///  Panel System
 
@@ -103,6 +104,8 @@ typedef struct {
   InspectorState inspector;
   HierarchyState hierarchy;
   FileManagerState file_manager;
+  bool mesh_edit_mode;
+  uint8_t mesh_edit_selection_mode;
   Font *font;
   bool initialized;
   double last_time;
@@ -133,9 +136,28 @@ typedef struct {
   float drag_offset_x, drag_offset_y;
   bool hovered;
   float hover_t; // [0,1] for color lerping
+  float press_x, press_y;
+  bool moved_since_press;
+  float copied_feedback_timer;
 } EditorMessage;
 
 void message(MessageType type, const char *text);
+void editor_toggle_mesh_edit_mode(void);
+bool editor_mesh_edit_mode_active(void);
+void editor_mesh_edit_vertex_select_mode(void);
+void editor_mesh_edit_edge_select_mode(void);
+void editor_mesh_edit_face_select_mode(void);
+void editor_extrude_or_scale_action(void);
+uint8_t editor_mesh_edit_selection_mode(void);
+uint32_t editor_mesh_edit_selected_element_count(void);
+typedef enum {
+  EDITOR_MESH_EDIT_UNDO_NONE,
+  EDITOR_MESH_EDIT_UNDO_OK,
+  EDITOR_MESH_EDIT_UNDO_REFUSED
+} EditorMeshEditUndoResult;
+EditorMeshEditUndoResult editor_mesh_edit_undo(void);
+bool editor_scene_delete_undo_available(void);
+bool editor_scene_delete_undo(void);
 
 /// Geometry Menu
 
@@ -167,12 +189,22 @@ void editor_cleanup(void);
 void editor_update(void); // Once per frame, before editor_render
 void editor_render(void); // After all 3-D rendering, before present
 void editor_mouse_move(double xpos, double ypos);
-void editor_mouse_button(int button, int action);
+void editor_mouse_button(int button, int action, int mods);
 bool editor_scroll(double x, double y, double y_offset);
 bool editor_async_gltf_request(const char *path);
 bool editor_async_gltf_shutdown_quiesced(void);
 bool editor_async_obj_request(const char *path);
 bool editor_async_obj_shutdown_quiesced(void);
+/* Assign an image as the albedo texture of the mesh under a framebuffer pixel.
+ */
+bool editor_assign_texture_at(const char *path, double framebuffer_x,
+                              double framebuffer_y);
+bool editor_drop_texture_file_at(const char *path, double framebuffer_x,
+                                 double framebuffer_y);
+bool editor_preview_texture_at(const char *path, double framebuffer_x,
+                               double framebuffer_y);
+void editor_cancel_texture_preview(void);
+bool editor_commit_texture_preview(void);
 void editor_selection_box_begin(float x, float y);
 void editor_selection_box_update(float x, float y);
 void editor_selection_box_end(float x, float y);
@@ -181,8 +213,11 @@ ColorPickerState *editor_color_picker(void);
 /* Reports whether an existing modal input owns editor key-to-character input.
  */
 bool editor_text_input_is_active(void);
+/* Dispatches committed Unicode text to the active text-entry surface. */
+void editor_process_text_codepoint(uint32_t codepoint);
 /* Reports whether editor UI owns the current pointer location. */
 bool editor_wants_mouse(void);
+bool editor_snap_cursor_selected_mesh(void);
 
 /// Panel control
 
@@ -190,6 +225,7 @@ void editor_toggle_panel(PanelSide side);
 void editor_open_panel(PanelSide side);
 void editor_close_panel(PanelSide side);
 bool editor_panel_is_open(PanelSide side);
+float editor_panel_visible_extent(PanelSide side);
 
 /// Inspector API
 
@@ -205,6 +241,7 @@ bool editor_transform_set_mode(EditorTransformMode mode);
 bool editor_transform_set_axis(EditorTransformAxis axis);
 bool editor_transform_set_snap(float step_meters);
 bool editor_transform_reset_origin(void);
+bool editor_transform_zero(void);
 bool editor_transform_finish(bool commit);
 bool editor_transform_active(void);
 
@@ -221,5 +258,6 @@ void file_manager_navigate_up(void);
 
 void inspector_select_mesh_internal(int index);
 
-/* Cancel an active sidebar-owned speculative SDF gesture on Escape/focus loss. */
+/* Cancel an active sidebar-owned speculative SDF gesture on Escape/focus loss.
+ */
 bool editor_cancel_sdf_property_gesture(void);

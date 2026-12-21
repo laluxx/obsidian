@@ -6,19 +6,38 @@
 
 ;;; Commentary:
 
-(No commentary yet.)
+Question. What does the host's joint-count query count when a glTF instance
+contains one or more skins?
+
+Mechanism. The helper accepts an instance index, obtains the corresponding
+opaque glTF handle, and asks the host for the sum of joint entries across
+that instance's skins. Repeated node IDs in separate skins count more than
+once; an instance with no skin metadata returns zero.
+
+Assumptions and boundary. Load a skinned glTF in the editor before calling
+`(how-to-gltf-joint-count 0)` from the live Monad REPL. A stale foreign
+handle is rejected by the host rather than dereferenced. The result is not
+the number of unique skeleton nodes.
+
+Verification. `DOCUMENTS INTENT`: the current embedded compiler rejects the
+resource query with `MONAD-C0005` because its QTT resource certificate is
+incomplete. This is not a runnable headless test.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/inspect-gltf-skeleton.mon ./obsidian
+#+end_src
 
 ;;; Code:
 (module Main)
 
-(define (obsidian_camera_step_mm delta_millipixels)
+(define (obsidian_camera_step_mm [delta_millipixels : Int] -> Int)
   delta_millipixels)
 
-(define (obsidian_middle_orbit_yaw_urad delta_millipixels)
-  delta_millipixels * 10)
+(define (obsidian_middle_orbit_yaw_urad [delta_millipixels : Int] -> Int)
+  (* delta_millipixels 10))
 
-(define (obsidian_middle_orbit_pitch_urad delta_millipixels)
-  delta_millipixels * 10)
+(define (obsidian_middle_orbit_pitch_urad [delta_millipixels : Int] -> Int)
+  (* delta_millipixels 10))
 
-(define (how-to-gltf-joint-count instance-index)
-  gltf-joint-count (gltf instance-index))
+(define (how-to-gltf-joint-count [instance-index : Int] -> Int)
+  (gltf-joint-count (gltf instance-index)))

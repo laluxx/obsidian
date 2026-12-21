@@ -6,9 +6,29 @@
 
 ;;; Commentary:
 
-Boot: OBSIDIAN_MONAD_BOOT=monad/howto/material-preset-cycle.mon ./obsidian
-Frame 1 stores mesh 0 as the ember preset; frame 2 stores mesh 1 as the
-frost preset; later frames alternate which preset mesh 0 wears.
+Question. How can two mesh materials be captured as independent scene-owned
+presets and alternated on one target mesh?
+
+Mechanism. On frame 1, mesh 0 is colored ember and stored as asset 0. On
+frame 2, mesh 1 is colored frost and stored as asset 1. Once both assets
+exist, each later frame applies asset 0 or 1 to mesh 0 according to frame
+parity. A stored asset is an independent snapshot rather than a live alias
+to the source material.
+
+Assumptions and boundary. Start with two meshes and an empty material-asset
+table. The sequence assumes that precondition: with one pre-existing asset,
+frame 2 would combine it with a newly stored preset; with two existing
+assets, later frames would cycle those assets. This is a demonstration, not
+a safe asset-discovery or replacement policy. The host owns asset lifetime
+and application.
+
+Verification. `NOT VERIFIED`: the embedded `--eval-file` attempt failed
+before evaluation with “could not create environment snapshot.” Callback
+publication and visible material changes remain unverified.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/material-preset-cycle.mon ./obsidian
+#+end_src
 
 ;;; Code:
 (module Main)
@@ -25,10 +45,26 @@ frost preset; later frames alternate which preset mesh 0 wears.
 (define (preset-frame f)
   (if (> (mesh-count (scene)) 1)
       (begin
-        (if (= (material-asset-count) 0)
+        (if (and (= (frame-number f) 1)
+                 (= (material-asset-count) 0))
             (begin
               (material-color! (material (mesh 0)) 0.85 0.22 0.08 1.0)
               (material-store (mesh 0))
+              True)
+            True)
+        (if (and (= (frame-number f) 2)
+                 (= (material-asset-count) 1))
+            (begin
+              (material-color! (material (mesh 1)) 0.20 0.55 1.0 1.0)
+              (material-store (mesh 1))
+              True)
+            True)
+        (if (and (> (frame-number f) 2)
+                 (= (material-asset-count) 2))
+            (begin
+              (material-apply!
+                (material-asset (% (frame-number f) 2))
+                (mesh 0))
               True)
             True)
         True)

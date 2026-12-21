@@ -6,13 +6,25 @@
 
 ;;; Commentary:
 
-;; A tour-mode plugin: one chord stages the editor for inspection, another
-;; restores it. Commands, keymap routing and panel/gizmo policy live here;
-;; storage, rendering and dispatch stay in the C host.
+;; Question. Which editor decisions can a Monad plugin express without
+;; owning panel storage, scene memory, or input decoding?
+;;
+;; Mechanism. The tour-start command selects mesh 0, opens inspector and
+;; hierarchy panels, selects rotate mode, and enables skybox rendering.
+;; Tour-stop clears selection, closes inspector, selects translate mode,
+;; and disables skybox. Named keymap and setting values are opaque host
+;; capabilities, not raw C pointers.
+;;
+;; Boundary. The C host retains state storage, rendering, physical chord
+;; decoding, and command dispatch. The source mirrors built-in policy in
+;; monad/obsidian/editor.mon, but that does not make this file a verified
+;; standalone plugin.
+;;
+;; Verification. DOCUMENTS INTENT. Run only with a configured embedded
+;; editor host; changed keymap images may be rejected without replacing the
+;; active image.
+;;
 ;; Try: OBSIDIAN_MONAD_EDITOR_BOOT=monad/howto/editor-plugin.mon ./obsidian
-;; Status: DOCUMENTS INTENT. Forms mirror monad/obsidian/editor.mon, which
-;; is the proven reference plugin. Live keymap replacement requires the
-;; embedded host; changed source is rejected without disturbing bindings.
 
 ;;; Code:
 (define f False)

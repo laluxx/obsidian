@@ -6,9 +6,23 @@
 
 ;;; Commentary:
 
-Boot: OBSIDIAN_MONAD_BOOT=monad/howto/node-tree.mon ./obsidian
-Borrows mirror (mesh i): (node i) is engine-owned and generation-checked,
-never a pointer. Roots report parent -1. Stale borrows fail closed.
+Question. How does the scene hierarchy expose structure that is distinct
+from the flat mesh array?
+
+Mechanism. The callback obtains a node view and reads its index, name,
+parent, first child, and visibility. A root reports parent index -1. On
+frame 2 it sends a visibility write to node 0. Node and mesh indices are
+related by the scene model but are not interchangeable identifiers.
+
+Assumptions and boundary. Node handles are opaque, engine-owned, and
+generation-checked; they are not C pointers or durable IDs across scene
+replacement. The example inspects only one node and its first child.
+
+Verification. `NOT VERIFIED`: live hierarchy queries and mutation remain unverified here.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/node-tree.mon ./obsidian
+#+end_src
 
 ;;; Code:
 

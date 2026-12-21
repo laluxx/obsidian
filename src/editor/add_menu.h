@@ -1,10 +1,10 @@
 /// add_menu — editor subsystem
 #pragma once
 
-#include <stdbool.h>
-#include <stdint.h>
 #include "keychords.h"
 #include "renderer.h"
+#include <stdbool.h>
+#include <stdint.h>
 
 /// Public interface
 
@@ -12,6 +12,7 @@ void add_menu_init(void);
 void add_menu_cleanup(void);
 
 void add_menu_open(double mx, double my);
+void add_menu_enter(void);
 void add_menu_close(void);
 bool add_menu_is_open(void);
 int32_t add_menu_visible_count(void);

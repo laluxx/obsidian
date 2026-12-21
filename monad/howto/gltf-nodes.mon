@@ -6,10 +6,25 @@
 
 ;;; Commentary:
 
-Boot: OBSIDIAN_MONAD_BOOT=monad/howto/gltf-nodes.mon ./obsidian
-Frame 1 lifts node 0 of instance 0 by one meter through the persistent
-script-owned offset overlay (survives animation, never touches the cached
-OMDL layout); frame 2 clears it. Metadata reads need no writes.
+Question. How can a script add a runtime transform to a glTF node without
+rewriting the imported or cached node-local transform?
+
+Mechanism. The module first reads instance mesh, animation, and joint
+metadata. When an instance exists, frame 1 adds a one-meter Y offset to node
+0 through the runtime offset overlay; frame 2 clears that overlay. It then
+reads the node index, name, and current overlay X value. The overlay is a
+host-managed layer over the imported node, not an edit to the OMDL cache.
+
+Assumptions and boundary. The editor must have loaded an instance with node
+0. The overlay's persistence/lifetime is owned by the scene host. Joint
+count semantics are documented in `inspect-gltf-skeleton.mon`.
+
+Verification. `NOT VERIFIED`: the callbacks and glTF foreign handles have
+not been exercised in the live embedded runtime here.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/gltf-nodes.mon ./obsidian
+#+end_src
 Skeleton joint totals live in inspect-gltf-skeleton.mon.
 
 ;;; Code:

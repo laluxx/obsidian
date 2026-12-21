@@ -1,13 +1,13 @@
-#include "mesh_storage.h"
 #include "renderer.h"
 #include "camera.h"
 #include "common.h"
 #include "context.h"
+#include "mesh_storage.h"
 #include "renderer2d_capacity.h"
 #include "scene.h"
-#include "tinyexr_c.h"
 #include "texture_page_policy.h"
 #include "texture_refs.h"
+#include "tinyexr_c.h"
 #include "vulkan_setup.h"
 #include <stdlib.h>
 #include <string.h>
@@ -89,8 +89,7 @@ static bool alloc_texture_vram(VulkanContext *ctx, VkMemoryRequirements req,
           (UINT32_C(1) << texture_pages[i].memory_type_index)))
       continue;
     VkDeviceSize offset = texture_pages[i].offset;
-    VkDeviceSize aligned_offset =
-        (offset + alignment - 1) & ~(alignment - 1);
+    VkDeviceSize aligned_offset = (offset + alignment - 1) & ~(alignment - 1);
     if (aligned_offset < offset || aligned_offset > texture_pages[i].size ||
         req.size > texture_pages[i].size - aligned_offset)
       continue;
@@ -103,7 +102,8 @@ static bool alloc_texture_vram(VulkanContext *ctx, VkMemoryRequirements req,
   if (texture_page_count == texture_page_capacity) {
     if (texture_page_capacity > SIZE_MAX / 2 / sizeof(*texture_pages))
       return false;
-    size_t new_capacity = texture_page_capacity ? texture_page_capacity * 2 : 16;
+    size_t new_capacity =
+        texture_page_capacity ? texture_page_capacity * 2 : 16;
     TexturePage *grown =
         realloc(texture_pages, new_capacity * sizeof(*texture_pages));
     if (!grown)
@@ -126,12 +126,12 @@ static bool alloc_texture_vram(VulkanContext *ctx, VkMemoryRequirements req,
   if (vkAllocateMemory(ctx->device, &allocInfo, NULL, &new_mem) != VK_SUCCESS)
     return false;
 
-  texture_pages[texture_page_count] = (TexturePage){.memory = new_mem,
-                                                    .size = page_size,
-                                                    .offset = req.size,
-                                                    .active_allocations = 1,
-                                                    .memory_type_index =
-                                                        memType};
+  texture_pages[texture_page_count] =
+      (TexturePage){.memory = new_mem,
+                    .size = page_size,
+                    .offset = req.size,
+                    .active_allocations = 1,
+                    .memory_type_index = memType};
   *out_mem = new_mem;
   *out_offset = 0;
   texture_page_count++;
@@ -572,22 +572,26 @@ int32_t texture_pool_add(VulkanContext *context, const char *filename) {
  * must never mutate the reference registry. */
 bool texture_pool_acquire(VulkanContext *context, const char *filename,
                           int32_t *out_index) {
-  if (!context || !filename || !out_index) return false;
+  if (!context || !filename || !out_index)
+    return false;
   *out_index = -1;
   uint32_t index = 0;
   if (obs_texture_refs_find(&s_texture_refs, filename, &index)) {
-    if (!obs_texture_refs_retain(&s_texture_refs, index)) return false;
+    if (!obs_texture_refs_retain(&s_texture_refs, index))
+      return false;
     *out_index = (int32_t)index;
     return true;
   }
   /* Reject unsupported paths before any loader or GPU side effects. */
   size_t length = 0;
-  while (length < OBS_TEXTURE_REF_PATH_MAX && filename[length]) ++length;
+  while (length < OBS_TEXTURE_REF_PATH_MAX && filename[length])
+    ++length;
   if (!length || length == OBS_TEXTURE_REF_PATH_MAX ||
       textureCount >= MAX_TEXTURES)
     return false;
   int32_t added = texture_pool_add(context, filename);
-  if (added < 0) return false;
+  if (added < 0)
+    return false;
   /* Fail closed: an untracked entry remains until renderer shutdown. */
   if (!obs_texture_refs_enroll(&s_texture_refs, (uint32_t)added, filename))
     return false;
@@ -604,9 +608,11 @@ bool texture_pool_release(int32_t index) {
  * Drain known texture DMA and prove device-wide quiescence before destruction.
  * Slots remain permanently reserved until texture_pool_cleanup(). */
 uint32_t texture_pool_collect_retired(VulkanContext *context) {
-  if (!context || !obs_texture_refs_pending(&s_texture_refs)) return 0;
+  if (!context || !obs_texture_refs_pending(&s_texture_refs))
+    return 0;
   texture_pool_wait_for_uploads(context);
-  if (vkDeviceWaitIdle(context->device) != VK_SUCCESS) return 0;
+  if (vkDeviceWaitIdle(context->device) != VK_SUCCESS)
+    return 0;
   uint32_t reclaimed = 0;
   for (uint32_t i = 0; i < textureCount; ++i) {
     if (obs_texture_refs_state(&s_texture_refs, i) != OBS_TEXTURE_REF_PENDING)
@@ -618,11 +624,13 @@ uint32_t texture_pool_collect_retired(VulkanContext *context) {
     if (texture->bindlessSlot && dummyWhiteTexture.view &&
         dummyWhiteTexture.sampler) {
       bindlessRegisterTexture(context, texture->bindlessSlot,
-                              dummyWhiteTexture.view, dummyWhiteTexture.sampler);
+                              dummyWhiteTexture.view,
+                              dummyWhiteTexture.sampler);
     }
     destroy_texture(context, texture);
     texture->status = TEXTURE_STATUS_EMPTY;
-    if (obs_texture_refs_retire(&s_texture_refs, i)) ++reclaimed;
+    if (obs_texture_refs_retire(&s_texture_refs, i))
+      ++reclaimed;
   }
   return reclaimed;
 }
@@ -646,7 +654,8 @@ Texture2D *texture_pool_get(int32_t index) {
     return NULL;
   }
   if (obs_texture_refs_state(&s_texture_refs, (uint32_t)index) ==
-      OBS_TEXTURE_REF_RETIRED) return NULL;
+      OBS_TEXTURE_REF_RETIRED)
+    return NULL;
   return &texturePool[index];
 }
 
@@ -668,12 +677,15 @@ uint32_t active_sdf_count = 0;
 
 static bool ensure_dynamic_vertex_storage(uint32_t required) {
   uint32_t capacity = OBS_DYNAMIC_VERTEX_STRIDE(&context);
-  if (required <= capacity && context.dynamicStagingMapped) return true;
-  if (required > MAX_DYNAMIC_VERTICES) return false;
-  if (capacity == 0) capacity = 64;
-  while (capacity < required) capacity *= 2;
-  const uint64_t dynamic_vertices =
-      (uint64_t)MAX_FRAMES_IN_FLIGHT * capacity;
+  if (required <= capacity && context.dynamicStagingMapped)
+    return true;
+  if (required > MAX_DYNAMIC_VERTICES)
+    return false;
+  if (capacity == 0)
+    capacity = 64;
+  while (capacity < required)
+    capacity *= 2;
+  const uint64_t dynamic_vertices = (uint64_t)MAX_FRAMES_IN_FLIGHT * capacity;
   const uint64_t required_vertices =
       (uint64_t)context.megaVertexBufferOffset + dynamic_vertices;
   if (!megaVertexBufferReserve(&context, required_vertices))
@@ -685,13 +697,12 @@ static bool ensure_dynamic_vertex_storage(uint32_t required) {
 
 extern uint64_t megaVertexBufferAddr;
 uint32_t append_vertices(const Vertex *verts, uint32_t count) {
-  if (count > MAX_DYNAMIC_VERTICES - vertex_count ||
-      (count != 0 && !verts) ||
-      (count != 0 &&
-       !ensure_dynamic_vertex_storage(vertex_count + count)))
+  if (count > MAX_DYNAMIC_VERTICES - vertex_count || (count != 0 && !verts) ||
+      (count != 0 && !ensure_dynamic_vertex_storage(vertex_count + count)))
     return UINT32_MAX;
   uint32_t first = vertex_count;
-  if (count == 0) return first;
+  if (count == 0)
+    return first;
   Vertex *dynVerts = (Vertex *)context.dynamicStagingMapped;
   uint32_t offset = (frame_index * OBS_DYNAMIC_VERTEX_STRIDE(&context)) + first;
   memcpy(&dynVerts[offset], verts, count * sizeof(Vertex));
@@ -1315,8 +1326,7 @@ static void renderer_begin_frame(bool scene_enabled) {
                 !alloc_texture_image(&context, header.width, header.height,
                                      header.format, &texturePool[i].image,
                                      &texturePool[i].memory)) {
-              fprintf(stderr,
-                      "[TEXTURE] Failed to allocate cached image: %s\n",
+              fprintf(stderr, "[TEXTURE] Failed to allocate cached image: %s\n",
                       texturePoolPaths[i]);
               texturePool[i].status = TEXTURE_STATUS_FAILED;
               fclose(f);
@@ -1325,7 +1335,8 @@ static void renderer_begin_frame(bool scene_enabled) {
             if (!upload_file_to_image_direct(
                     &context, cache_path, header.data_size,
                     texturePool[i].image, header.width, header.height,
-                    header.format, sizeof(OtexHeader), &texturePool[i].loaded)) {
+                    header.format, sizeof(OtexHeader),
+                    &texturePool[i].loaded)) {
               destroy_texture(&context, &texturePool[i]);
               texturePool[i].status = TEXTURE_STATUS_FAILED;
               fclose(f);
@@ -1510,7 +1521,8 @@ static inline void emit_vertex(vec3 pos, vec4 color, vec3 normal, vec2 uv,
       !ensure_dynamic_vertex_storage(vertex_count + 1))
     return;
   Vertex *dynVerts = (Vertex *)context.dynamicStagingMapped;
-  uint32_t offset = (frame_index * OBS_DYNAMIC_VERTEX_STRIDE(&context)) + vertex_count;
+  uint32_t offset =
+      (frame_index * OBS_DYNAMIC_VERTEX_STRIDE(&context)) + vertex_count;
   glm_vec3_copy(pos, dynVerts[offset].pos);
   glm_vec4_copy(color, dynVerts[offset].color);
   glm_vec3_copy(normal, dynVerts[offset].normal);
@@ -1584,16 +1596,33 @@ extern void inspector_select_mesh(int index);
 extern bool scene_topology_dirty;
 extern Scene *scene;
 
-static void primitive_build_meshlets(Vertex *verts, uint32_t v_count,
+static bool primitive_build_meshlets(Vertex *verts, uint32_t v_count,
                                      uint32_t *indices, uint32_t i_count,
                                      Mesh *m) {
   uint32_t tri_count = i_count / 3;
-  uint32_t max_ml = (tri_count + 123) / 124 + 1;
+  /* Worst case is one meshlet per triangle (for example, disconnected
+   * triangles).  The old 124-triangle estimate overflowed its arrays when a
+   * meshlet could not accept the next triangle. */
+  uint32_t max_ml = tri_count ? tri_count : 1;
   Meshlet *ml_arr = calloc(max_ml, sizeof(Meshlet));
   MeshletBounds *mb_arr = calloc(max_ml, sizeof(MeshletBounds));
   MeshletSkinData *ms_arr = calloc(max_ml, sizeof(MeshletSkinData));
-  uint32_t *mlv_arr = calloc(max_ml * 64, sizeof(uint32_t));
-  uint8_t *mlt_arr = calloc(max_ml * 124 * 3, sizeof(uint8_t));
+  uint32_t *mlv_arr = calloc((size_t)tri_count * 3, sizeof(uint32_t));
+  uint8_t *mlt_arr = calloc((size_t)tri_count * 3, sizeof(uint8_t));
+  uint8_t *local_used = calloc(v_count, sizeof(*local_used));
+  uint32_t *local_idx = calloc(v_count, sizeof(*local_idx));
+
+  if (!ml_arr || !mb_arr || !ms_arr || !mlv_arr || !mlt_arr || !local_used ||
+      !local_idx) {
+    free(ml_arr);
+    free(mb_arr);
+    free(ms_arr);
+    free(mlv_arr);
+    free(mlt_arr);
+    free(local_used);
+    free(local_idx);
+    return false;
+  }
 
   uint32_t ml_count = 0, mlv_total = 0, mlt_total = 0, tri_cursor = 0;
 
@@ -1604,8 +1633,6 @@ static void primitive_build_meshlets(Vertex *verts, uint32_t v_count,
     ml->vertex_count = 0;
     ml->triangle_count = 0;
 
-    uint8_t local_used[4096];
-    uint32_t local_idx[4096];
     memset(local_used, 0, v_count);
     memset(local_idx, 0, v_count * sizeof(uint32_t));
 
@@ -1613,6 +1640,8 @@ static void primitive_build_meshlets(Vertex *verts, uint32_t v_count,
       uint32_t i0 = indices[tri_cursor * 3 + 0];
       uint32_t i1 = indices[tri_cursor * 3 + 1];
       uint32_t i2 = indices[tri_cursor * 3 + 2];
+      if (i0 >= v_count || i1 >= v_count || i2 >= v_count)
+        goto invalid_topology;
       int nv = (!local_used[i0]) + (!local_used[i1]) + (!local_used[i2]);
       if (ml->vertex_count + nv > 64)
         break;
@@ -1673,19 +1702,51 @@ static void primitive_build_meshlets(Vertex *verts, uint32_t v_count,
     ml_count++;
   }
 
-  m->megaBaseMeshlet =
-      megaMeshletBufferAllocate(&context, ml_arr, mb_arr, ms_arr, ml_count);
-  m->megaBaseMeshletVertex =
-      megaMeshletVertexBufferAllocate(&context, mlv_arr, mlv_total);
-  m->megaBaseMeshletTriangle =
-      megaMeshletTriangleBufferAllocate(&context, mlt_arr, mlt_total);
-  m->meshletCount = ml_count;
+  {
+    const uint32_t meshlet_base =
+        megaMeshletBufferAllocate(&context, ml_arr, mb_arr, ms_arr, ml_count);
+    const uint32_t vertex_base =
+        megaMeshletVertexBufferAllocate(&context, mlv_arr, mlv_total);
+    const uint32_t triangle_base =
+        megaMeshletTriangleBufferAllocate(&context, mlt_arr, mlt_total);
+    if (meshlet_base == UINT32_MAX || vertex_base == UINT32_MAX ||
+        triangle_base == UINT32_MAX)
+      goto invalid_topology;
+    m->megaBaseMeshlet = meshlet_base;
+    m->megaBaseMeshletVertex = vertex_base;
+    m->megaBaseMeshletTriangle = triangle_base;
+    m->meshletCount = ml_count;
+  }
 
   free(ml_arr);
   free(mb_arr);
   free(ms_arr);
   free(mlv_arr);
   free(mlt_arr);
+  free(local_used);
+  free(local_idx);
+  return ml_count != 0;
+
+invalid_topology:
+  free(ml_arr);
+  free(mb_arr);
+  free(ms_arr);
+  free(mlv_arr);
+  free(mlt_arr);
+  free(local_used);
+  free(local_idx);
+  return false;
+}
+
+bool obs_renderer_rebuild_meshlets(Mesh *mesh, const Vertex *vertices,
+                                   uint32_t vertex_count,
+                                   const uint32_t *indices,
+                                   uint32_t index_count) {
+  if (!mesh || !vertices || !vertex_count ||
+      (index_count && (!indices || index_count % 3 != 0)))
+    return false;
+  return primitive_build_meshlets((Vertex *)vertices, vertex_count,
+                                  (uint32_t *)indices, index_count, mesh);
 }
 
 static void primitive_init_mesh(Mesh *m, const char *name, vec3 origin,
@@ -1743,7 +1804,12 @@ static void primitive_commit(Mesh *m, const char *name, Vertex *verts,
   m->vertexCount = v_count;
   m->indexCount = i_count;
 
-  primitive_build_meshlets(verts, v_count, indices, i_count, m);
+  if (!primitive_build_meshlets(verts, v_count, indices, i_count, m)) {
+    m->meshletCount = 0;
+    m->megaBaseMeshlet = UINT32_MAX;
+    m->megaBaseMeshletVertex = UINT32_MAX;
+    m->megaBaseMeshletTriangle = UINT32_MAX;
+  }
 
   flushUploadStagingBuffer(&context);
   flushUploadStagingBuffer(&context);
@@ -1770,6 +1836,80 @@ static void primitive_commit(Mesh *m, const char *name, Vertex *verts,
   inspector_select_mesh(new_idx);
   markMeshesSSBODirty(&context);
   scene_topology_dirty = true;
+}
+
+bool obs_renderer_restore_static_mesh(Scene *owner, const char *name,
+                                      const Mesh *metadata,
+                                      const Vertex *vertices,
+                                      const uint32_t *indices) {
+  if (!owner || owner != scene || !name || !*name || !metadata || !vertices ||
+      !metadata->vertexCount || (metadata->indexCount && !indices) ||
+      owner->tree.count > SCENE_TREE_MAX_NODES - 2 ||
+      owner->meshes.count >= INT_MAX ||
+      !meshes_reserve(&owner->meshes, owner->meshes.count + 1))
+    return false;
+
+  Mesh restored = *metadata;
+  restored.name = strdup(name);
+  if (!restored.name)
+    return false;
+  restored.foreign_identity = 0;
+  restored.node = NULL;
+  restored.texture = NULL;
+  restored.morph_data = NULL;
+  restored.bone_overrides = NULL;
+  restored.bone_override_capacity = 0;
+  restored.physics_body_id = 0;
+  restored.megaBaseVertex = UINT32_MAX;
+  restored.megaBaseIndex = UINT32_MAX;
+  restored.dynamicBaseVertex = UINT32_MAX;
+  restored.megaBaseMeshlet = UINT32_MAX;
+  restored.megaBaseMeshletVertex = UINT32_MAX;
+  restored.megaBaseMeshletTriangle = UINT32_MAX;
+  restored.morphDeltaOffset = UINT32_MAX;
+  restored.morphWeightOffset = UINT32_MAX;
+  restored.jointOffset = -1;
+  restored.jointCount = 0;
+  restored.morphCount = 0;
+  restored.megaBaseVertex =
+      megaBufferAllocate(&context, (Vertex *)vertices, metadata->vertexCount);
+  if (restored.megaBaseVertex == UINT32_MAX) {
+    free(restored.name);
+    return false;
+  }
+  if (metadata->indexCount) {
+    restored.megaBaseIndex = megaIndexBufferAllocate(
+        &context, (uint32_t *)indices, metadata->indexCount);
+    if (restored.megaBaseIndex == UINT32_MAX) {
+      free(restored.name);
+      return false;
+    }
+  }
+  if (!primitive_build_meshlets((Vertex *)vertices, metadata->vertexCount,
+                                (uint32_t *)indices, metadata->indexCount,
+                                &restored)) {
+    free(restored.name);
+    return false;
+  }
+  flushUploadStagingBuffer(&context);
+
+  const size_t mesh_index = owner->meshes.count;
+  if (!meshes_append_prepared(&owner->meshes, &restored, 1)) {
+    free(restored.name);
+    return false;
+  }
+  const int32_t node_index = scene_tree_add_node(
+      &owner->tree, name, owner->tree.root, (int32_t)mesh_index);
+  if (node_index < 0) {
+    meshes_remove(&owner->meshes, mesh_index);
+    return false;
+  }
+  owner->meshes.items[mesh_index].node = (void *)(uintptr_t)node_index;
+  (void)scene_tree_add_node(&owner->tree, "Material", node_index, -1);
+  scene_bump_mesh_revision(owner);
+  markMeshesSSBODirty(&context);
+  scene_topology_dirty = true;
+  return true;
 }
 
 // ─── Public primitive API
@@ -1804,6 +1944,144 @@ void plane(vec3 origin, vec2 size, Color color) {
   };
   uint32_t indices[] = {0, 1, 2, 0, 2, 3};
   primitive_commit(&m, "Plane", verts, 4, indices, 6);
+}
+
+void grid(vec3 origin, float size, int subdivisions, Color color) {
+  if (subdivisions < 1 || subdivisions > 128)
+    return;
+  const uint32_t side = (uint32_t)subdivisions + 1;
+  const uint32_t vertex_count = side * side;
+  const uint32_t index_count =
+      (uint32_t)subdivisions * (uint32_t)subdivisions * 6u;
+  Vertex *verts = calloc(vertex_count, sizeof(*verts));
+  uint32_t *indices = malloc(index_count * sizeof(*indices));
+  if (!verts || !indices) {
+    free(verts);
+    free(indices);
+    return;
+  }
+  const float half = size * 0.5f;
+  for (uint32_t z = 0; z < side; ++z) {
+    for (uint32_t x = 0; x < side; ++x) {
+      const uint32_t i = z * side + x;
+      const float u = (float)x / (float)subdivisions;
+      const float v = (float)z / (float)subdivisions;
+      verts[i] = (Vertex){.pos = {-half + size * u, 0.0f, half - size * v},
+                          .normal = {0.0f, 1.0f, 0.0f},
+                          .texCoord = {u, v},
+                          .color = {color.r, color.g, color.b, color.a},
+                          .tangent = {1.0f, 0.0f, 0.0f, 1.0f}};
+    }
+  }
+  uint32_t cursor = 0;
+  for (uint32_t z = 0; z < (uint32_t)subdivisions; ++z) {
+    for (uint32_t x = 0; x < (uint32_t)subdivisions; ++x) {
+      const uint32_t a = z * side + x;
+      const uint32_t b = a + 1;
+      const uint32_t d = (z + 1) * side + x;
+      const uint32_t c = d + 1;
+      indices[cursor++] = a;
+      indices[cursor++] = b;
+      indices[cursor++] = c;
+      indices[cursor++] = a;
+      indices[cursor++] = c;
+      indices[cursor++] = d;
+    }
+  }
+  Mesh m;
+  primitive_init_mesh(&m, "Grid", origin, color);
+  primitive_commit(&m, "Grid", verts, vertex_count, indices, index_count);
+  free(verts);
+  free(indices);
+}
+
+void ico_sphere(vec3 origin, float radius, int subdivisions, Color color) {
+  if (subdivisions < 0 || subdivisions > 4)
+    return;
+  static const float base[12][3] = {
+      {-1, 1.6180339887498948f, 0},  {1, 1.6180339887498948f, 0},
+      {-1, -1.6180339887498948f, 0}, {1, -1.6180339887498948f, 0},
+      {0, -1, 1.6180339887498948f},  {0, 1, 1.6180339887498948f},
+      {0, -1, -1.6180339887498948f}, {0, 1, -1.6180339887498948f},
+      {1.6180339887498948f, 0, -1},  {1.6180339887498948f, 0, 1},
+      {-1.6180339887498948f, 0, -1}, {-1.6180339887498948f, 0, 1}};
+  static const uint32_t faces[20][3] = {
+      {0, 11, 5}, {0, 5, 1},  {0, 1, 7},   {0, 7, 10}, {0, 10, 11},
+      {1, 5, 9},  {5, 11, 4}, {11, 10, 2}, {10, 7, 6}, {7, 1, 8},
+      {3, 9, 4},  {3, 4, 2},  {3, 2, 6},   {3, 6, 8},  {3, 8, 9},
+      {4, 9, 5},  {2, 4, 11}, {6, 2, 10},  {8, 6, 7},  {9, 8, 1}};
+  const uint32_t triangle_count = 20u << (2 * (uint32_t)subdivisions);
+  const uint32_t vertex_count = triangle_count * 3u;
+  Vertex *verts = calloc(vertex_count, sizeof(*verts));
+  uint32_t *indices = malloc(vertex_count * sizeof(*indices));
+  if (!verts || !indices) {
+    free(verts);
+    free(indices);
+    return;
+  }
+  uint32_t cursor = 0;
+  for (uint32_t f = 0; f < 20; ++f) {
+    vec3 stack[3] = {
+        {base[faces[f][0]][0], base[faces[f][0]][1], base[faces[f][0]][2]},
+        {base[faces[f][1]][0], base[faces[f][1]][1], base[faces[f][1]][2]},
+        {base[faces[f][2]][0], base[faces[f][2]][1], base[faces[f][2]][2]}};
+    /* Per-face recursive subdivision is expanded iteratively into triangles. */
+    vec3 triangles[1024][3];
+    uint32_t count = 1;
+    glm_vec3_copy(stack[0], triangles[0][0]);
+    glm_vec3_copy(stack[1], triangles[0][1]);
+    glm_vec3_copy(stack[2], triangles[0][2]);
+    for (int level = 0; level < subdivisions; ++level) {
+      vec3 next[1024][3];
+      for (uint32_t i = 0; i < count; ++i) {
+        vec3 ab, bc, ca;
+        glm_vec3_add(triangles[i][0], triangles[i][1], ab);
+        glm_vec3_add(triangles[i][1], triangles[i][2], bc);
+        glm_vec3_add(triangles[i][2], triangles[i][0], ca);
+        glm_vec3_normalize(ab);
+        glm_vec3_normalize(bc);
+        glm_vec3_normalize(ca);
+        const vec3 sub[4][3] = {
+            {{triangles[i][0][0], triangles[i][0][1], triangles[i][0][2]},
+             {ab[0], ab[1], ab[2]},
+             {ca[0], ca[1], ca[2]}},
+            {{ab[0], ab[1], ab[2]},
+             {triangles[i][1][0], triangles[i][1][1], triangles[i][1][2]},
+             {bc[0], bc[1], bc[2]}},
+            {{ca[0], ca[1], ca[2]},
+             {bc[0], bc[1], bc[2]},
+             {triangles[i][2][0], triangles[i][2][1], triangles[i][2][2]}},
+            {{ab[0], ab[1], ab[2]},
+             {bc[0], bc[1], bc[2]},
+             {ca[0], ca[1], ca[2]}}};
+        for (uint32_t j = 0; j < 4; ++j)
+          memcpy(next[i * 4 + j], sub[j], sizeof(sub[j]));
+      }
+      count *= 4;
+      memcpy(triangles, next, count * sizeof(triangles[0]));
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+      for (uint32_t j = 0; j < 3; ++j) {
+        vec3 normal;
+        glm_vec3_normalize_to(triangles[i][j], normal);
+        const uint32_t index = cursor++;
+        verts[index] = (Vertex){
+            .pos = {normal[0] * radius, normal[1] * radius, normal[2] * radius},
+            .normal = {normal[0], normal[1], normal[2]},
+            .texCoord = {0.5f + atan2f(normal[2], normal[0]) / 6.2831853f,
+                         0.5f - asinf(normal[1]) / 3.14159265f},
+            .color = {color.r, color.g, color.b, color.a},
+            .tangent = {1.0f, 0.0f, 0.0f, 1.0f}};
+        indices[index] = index;
+      }
+    }
+  }
+  Mesh m;
+  primitive_init_mesh(&m, "Ico Sphere", origin, color);
+  primitive_commit(&m, "Ico Sphere", verts, vertex_count, indices,
+                   vertex_count);
+  free(verts);
+  free(indices);
 }
 
 //    h-------g
@@ -2266,13 +2544,14 @@ void emit_draw_with_slot(uint32_t firstVertex, uint32_t count, int slot) {
   cmds[slot].indexCount = count;
   cmds[slot].instanceCount = 1;
   cmds[slot].firstIndex = 0;
-  uint32_t dynamicBase =
-      context.megaVertexBufferOffset + (frame_index * OBS_DYNAMIC_VERTEX_STRIDE(&context));
+  uint32_t dynamicBase = context.megaVertexBufferOffset +
+                         (frame_index * OBS_DYNAMIC_VERTEX_STRIDE(&context));
   cmds[slot].vertexOffset = dynamicBase + firstVertex;
   cmds[slot].firstInstance = slot;
 
   dynamic_draw_count++;
-  context.indirectDrawCount = (uint32_t)scene->meshes.count + dynamic_draw_count;
+  context.indirectDrawCount =
+      (uint32_t)scene->meshes.count + dynamic_draw_count;
 }
 
 void renderer_clear() {
@@ -2283,7 +2562,8 @@ void renderer_clear() {
 uint32_t get_dynamic_vertex_count(void) { return vertex_count; }
 
 Vertex *get_dynamic_vertices(void) {
-  if (!ensure_dynamic_vertex_storage(vertex_count ? vertex_count : 1)) return NULL;
+  if (!ensure_dynamic_vertex_storage(vertex_count ? vertex_count : 1))
+    return NULL;
   Vertex *dynVerts = (Vertex *)context.dynamicStagingMapped;
   return &dynVerts[frame_index * OBS_DYNAMIC_VERTEX_STRIDE(&context)];
 }
@@ -2411,7 +2691,8 @@ void mesh(VkCommandBuffer cmd, Mesh *mesh) {
       (mesh->megaBaseVertex != UINT32_MAX)
           ? mesh->megaBaseVertex
           : (context.megaVertexBufferOffset +
-             (frame_index * OBS_DYNAMIC_VERTEX_STRIDE(&context)) + mesh->dynamicBaseVertex);
+             (frame_index * OBS_DYNAMIC_VERTEX_STRIDE(&context)) +
+             mesh->dynamicBaseVertex);
   obs_profile_count_draw(&context, 1, mesh->vertexCount, 0);
   vkCmdDraw(cmd, mesh->vertexCount, 1, first_vertex, 0);
 }
@@ -2426,6 +2707,9 @@ void mesh_update_morph(Mesh *mesh) {
 void mesh_destroy(VkDevice device, Mesh *mesh) {
   (void)device;
   mesh_bone_overrides_clear(mesh);
+  free(mesh->looseEdges);
+  mesh->looseEdges = NULL;
+  mesh->looseEdgeCount = 0;
   if (mesh->morph_data) {
     if (mesh->morph_data->weights)
       free(mesh->morph_data->weights);
@@ -2448,22 +2732,26 @@ void meshes_init(Meshes *meshes) {
 
 /// Mesh array publication — prepare allocations before GPU submission
 bool meshes_reserve(Meshes *meshes, size_t needed) {
-  if (!meshes) return false;
-  return obs_mesh_storage_reserve((void **)&meshes->items,
-                                  &meshes->draw_indices, &meshes->capacity,
-                                  meshes->count, needed, sizeof(Mesh),
-                                  NULL, NULL, NULL);
+  if (!meshes)
+    return false;
+  return obs_mesh_storage_reserve(
+      (void **)&meshes->items, &meshes->draw_indices, &meshes->capacity,
+      meshes->count, needed, sizeof(Mesh), NULL, NULL, NULL);
 }
 
 bool meshes_append_prepared(Meshes *meshes, Mesh *prepared, size_t count) {
   if (!meshes || (count && !prepared) || meshes->count > meshes->capacity ||
-      count > meshes->capacity - meshes->count) return false;
-  for (size_t i = 0; i < count; ++i) prepared[i].foreign_identity = 0;
+      count > meshes->capacity - meshes->count)
+    return false;
+  for (size_t i = 0; i < count; ++i)
+    prepared[i].foreign_identity = 0;
   if (!obs_mesh_storage_append(meshes->items, meshes->draw_indices,
                                &meshes->count, meshes->capacity, prepared,
-                               count, sizeof(Mesh))) return false;
+                               count, sizeof(Mesh)))
+    return false;
   if (count) {
-    if (meshes == &scene->meshes) scene_bump_mesh_revision(scene);
+    if (meshes == &scene->meshes)
+      scene_bump_mesh_revision(scene);
     scene_topology_dirty = true;
   }
   return true;
@@ -2485,7 +2773,8 @@ void meshes_remove(Meshes *meshes, size_t index) {
   for (size_t i = index; i < meshes->count - 1; ++i)
     meshes->items[i] = meshes->items[i + 1];
   meshes->count--;
-  if (meshes == &scene->meshes) scene_bump_mesh_revision(scene);
+  if (meshes == &scene->meshes)
+    scene_bump_mesh_revision(scene);
   for (size_t i = 0; i < meshes->count; i++) {
     meshes->draw_indices[i] = (uint32_t)i;
   }
@@ -2529,14 +2818,16 @@ void meshes_draw(VkCommandBuffer cmd, Meshes *meshes) {
         (m->megaBaseVertex != UINT32_MAX)
             ? m->megaBaseVertex
             : (context.megaVertexBufferOffset +
-               (frame_index * OBS_DYNAMIC_VERTEX_STRIDE(&context)) + m->dynamicBaseVertex);
+               (frame_index * OBS_DYNAMIC_VERTEX_STRIDE(&context)) +
+               m->dynamicBaseVertex);
     obs_profile_count_draw(&context, 1, m->vertexCount, 0);
     vkCmdDraw(cmd, m->vertexCount, 1, first_vertex, 0);
   }
 }
 
 void meshes_destroy(VkDevice device, Meshes *meshes) {
-  if (meshes == &scene->meshes) scene_bump_mesh_revision(scene);
+  if (meshes == &scene->meshes)
+    scene_bump_mesh_revision(scene);
   for (size_t i = 0; i < meshes->count; ++i) {
     mesh_destroy(device, &meshes->items[i]);
   }
@@ -3989,9 +4280,11 @@ void line(vec3 start, vec3 end, Color color) {
 
   if (lineVertexCount + 2 > lineVertexCapacity) {
     size_t capacity = lineVertexCapacity ? lineVertexCapacity * 2 : 64;
-    if (capacity > MAX_LINE_VERTICES) capacity = MAX_LINE_VERTICES;
+    if (capacity > MAX_LINE_VERTICES)
+      capacity = MAX_LINE_VERTICES;
     Vertex *vertices = realloc(lineVertices, capacity * sizeof(Vertex));
-    if (!vertices) return;
+    if (!vertices)
+      return;
     memset(vertices + lineVertexCapacity, 0,
            (capacity - lineVertexCapacity) * sizeof(Vertex));
     lineVertices = vertices;
@@ -4034,16 +4327,18 @@ void line_renderer_upload() {
   if (lineVertexCount == 0)
     return;
   if (lineVertexCount > lineGpuCapacity[frame_index]) {
-    size_t capacity = lineGpuCapacity[frame_index]
-        ? lineGpuCapacity[frame_index] : 64;
-    while (capacity < lineVertexCount) capacity *= 2;
-    if (capacity > MAX_LINE_VERTICES) capacity = MAX_LINE_VERTICES;
+    size_t capacity =
+        lineGpuCapacity[frame_index] ? lineGpuCapacity[frame_index] : 64;
+    while (capacity < lineVertexCount)
+      capacity *= 2;
+    if (capacity > MAX_LINE_VERTICES)
+      capacity = MAX_LINE_VERTICES;
     VkBuffer buffer;
     VkDeviceMemory memory;
     void *mapped;
-    if (!create_mapped_buffer_checked(device, physicalDevice,
-          capacity * sizeof(Vertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-          &buffer, &memory, &mapped))
+    if (!create_mapped_buffer_checked(
+            device, physicalDevice, capacity * sizeof(Vertex),
+            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &buffer, &memory, &mapped))
       return;
     VkBufferDeviceAddressInfo info = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO,
@@ -4118,7 +4413,8 @@ void line_renderer_draw(VkCommandBuffer cmd) {
   cmds[slot].firstInstance = 0;
 
   dynamic_draw_count++;
-  context.indirectDrawCount = (uint32_t)scene->meshes.count + dynamic_draw_count;
+  context.indirectDrawCount =
+      (uint32_t)scene->meshes.count + dynamic_draw_count;
 
   set_material(&oldMat);
 

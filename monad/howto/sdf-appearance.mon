@@ -6,9 +6,26 @@
 
 ;;; Commentary:
 
-Boot: OBSIDIAN_MONAD_BOOT=monad/howto/sdf-appearance.mon ./obsidian
-Value-only transfer: geometry, transform, CSG and terrain octaves of the
-target are preserved. The clipboard is engine-owned, never a pointer.
+Question. Which part of an SDF object should an appearance clipboard transfer,
+and which parts should remain owned by the target?
+
+Mechanism. On frame 2, the callback selects ticket 0 for inspection, copies
+appearance by SDF index 0, then selects ticket 1 and pastes the clipboard
+onto SDF index 1. The host copies material and emission values only; the
+target's geometry, transform, CSG mode, and terrain octave parameters remain
+target-owned.
+
+Assumptions and boundary. Both tickets must refer to live SDF primitives.
+The clipboard is host-owned state, not a pointer or an independently
+mutable Monad record.
+
+Verification. `NOT VERIFIED`: the headless `--eval-file` attempt failed before
+evaluation with “could not create environment snapshot.” Clipboard and paste
+behavior remain unverified.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/sdf-appearance.mon ./obsidian
+#+end_src
 
 ;;; Code:
 (module Main)
@@ -26,9 +43,9 @@ target are preserved. The clipboard is engine-owned, never a pointer.
   (if (= (frame-number f) 2)
       (begin
         (sdf-inspect-select! (sdf-ticket 0))
-        (sdf-appearance-copy!)
+        (sdf-appearance-copy! 0)
         (sdf-inspect-select! (sdf-ticket 1))
-        (sdf-appearance-paste!)
+        (sdf-appearance-paste! 1)
         True)
       True))
 

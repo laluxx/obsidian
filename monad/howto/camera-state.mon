@@ -6,10 +6,25 @@
 
 ;;; Commentary:
 
-Boot: OBSIDIAN_MONAD_BOOT=monad/howto/camera-state.mon ./obsidian
-Frame 1 parks the camera at (6, 4, 6); every frame reports position XYZ
-plus yaw and pitch in degrees. Relative nudges live in camera-fly.mon and
-key-command.mon; the 360 tour lives in gltf-orbit-360.mon.
+Question. What is the distinction between setting an absolute camera
+position and reading the camera's current pose?
+
+Mechanism. The callback writes position `(6, 4, 6)` on frame 1 and then
+reads position X/Y/Z and yaw/pitch on each frame. The returned list is an
+observation; it does not itself move or orient the camera. Relative movement
+and key-dispatched movement are treated separately in `camera-fly.mon` and
+`key-command.mon`.
+
+Assumptions and boundary. Position is expressed in world units and angles in
+degrees, as defined by the host camera API. The example requires a live
+frame callback and a valid camera foreign value.
+
+Verification. `NOT VERIFIED`: the callback path is not verified here; the
+scalar-only camera-policy smoke does not cover it.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/camera-state.mon ./obsidian
+#+end_src
 
 ;;; Code:
 

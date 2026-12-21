@@ -6,9 +6,24 @@
 
 ;;; Commentary:
 
-Boot: OBSIDIAN_MONAD_BOOT=monad/howto/render-toggles.mon ./obsidian
-Frame 1 requests AO + IBL and freezes culling; the readers confirm the
-committed mode. Sample counts live in render-quality.mon.
+Question. Which renderer choices are runtime settings, and how does a script
+read back the state it requested?
+
+Mechanism. On frame 1, the callback enables ambient occlusion and image-based
+lighting and freezes culling, then reads all three flags from the same render
+policy. These are boolean policy settings; multisample count is a separate
+contract in `render-quality.mon`.
+
+Assumptions and boundary. The render policy is an opaque host capability.
+This example does not imply that every material uses AO/IBL or that culling
+freezing improves performance.
+
+Verification. `NOT VERIFIED`: the callbacks and GPU-visible effects have not been verified
+through the live embedded runtime here.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/render-toggles.mon ./obsidian
+#+end_src
 
 ;;; Code:
 (module Main)

@@ -42,8 +42,25 @@ No new scene graph, button-state mirror, C interpretation of Monad programs,
 or independent editor journal was introduced. The existing Cycle 53/54
 inspector undo and Cycle 50 per-frame SDF upload paths remain the owners.
 
+The editor free-fly controller is gated by a held right mouse button. Its
+movement path must query the live GLFW button state with =getMouseButton=;
+=isMouseButtonDown= reads a polled state array, but =update_input= is not
+called by the current desktop frame loop. Using that stale array made the
+right-button movement gate stay false even while the mouse-look callback had
+captured the cursor. WASD and vertical movement now share the live right-button
+gate; mouse-look capture and the editor's camera ownership rules are unchanged.
+While right mouse is held, unmodified WASD key presses and repeats bypass
+editor keymaps, so movement keys such as =d= cannot also invoke editor commands.
+Without right-mouse capture, those keys retain their normal editor bindings.
+
 * Executed evidence
 
+- Camera-flight change: =make src/platform/window.o= passes, and
+  =make test-native= passes. Neither test injects the held-right-button +
+  WASD sequence. A full =make -j2= is currently blocked by unrelated
+  =CLEANUP_BUFFER= array-assignment errors in =src/graphics/vulkan_setup.c=.
+- Live camera flight is NOT VERIFIED: this workstation has no mapped Obsidian
+  window for an interactive mouse/keyboard scenario.
 - =make test-viewport-coordinates=: 1x, 1.5x, 2x, nonuniform scale, edges,
   out-of-bounds capture, invalid dimensions and inputs, 4,000 resize cases.
 - =make test-sdf-viewport=: production SDF scene + inspector + mapper's owning

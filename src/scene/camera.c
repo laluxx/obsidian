@@ -1,6 +1,7 @@
 #include "camera.h"
 #include "easing.h"
 #include "editor.h"
+#include <math.h>
 
 /// Implementation
 
@@ -73,6 +74,8 @@ void camera_frame_transition_begin(Camera *cam, vec3 target,
     camera_update(cam);
     if (distance < 0.01f) distance = 0.01f;
     glm_vec3_copy(cam->position, transition->start_position);
+    transition->start_yaw = transition->target_yaw = cam->yaw;
+    transition->start_pitch = transition->target_pitch = cam->pitch;
     if (cam->use_look_at) {
         glm_vec3_copy(cam->look_at, transition->start_look_at);
     } else {
@@ -97,6 +100,19 @@ void camera_frame_transition_apply(Camera *cam,
     if (amount > 1.0f) amount = 1.0f;
     glm_vec3_lerp(transition->start_position, transition->target_position,
                   amount, cam->position);
+    float yaw_delta =
+        fmodf(transition->target_yaw - transition->start_yaw, 360.0f);
+    if (yaw_delta > 180.0f)
+        yaw_delta -= 360.0f;
+    else if (yaw_delta < -180.0f)
+        yaw_delta += 360.0f;
+    cam->yaw = transition->start_yaw + yaw_delta * amount;
+    if (cam->yaw > 180.0f)
+        cam->yaw -= 360.0f;
+    else if (cam->yaw < -180.0f)
+        cam->yaw += 360.0f;
+    cam->pitch = transition->start_pitch +
+                 (transition->target_pitch - transition->start_pitch) * amount;
     vec3 look_at;
     glm_vec3_lerp(transition->start_look_at, transition->target_look_at,
                   amount, look_at);

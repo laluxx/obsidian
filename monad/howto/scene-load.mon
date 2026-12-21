@@ -6,14 +6,19 @@
 
 ;;; Commentary:
 
-Boot: OBSIDIAN_MONAD_BOOT=monad/howto/scene-load.mon ./obsidian
-No host binding exists yet: loading is editor-owned (scene buffers).
-Proposed surface: (scene-load! path) validates the path and queues one
-pending scene through the existing owner-thread admission, returning a
-ticket; (scene-load-ready? ticket) polls without blocking the frame.
-Stale tickets and missing files fail closed; the visible scene is never
-torn down by a failed request. Compare gltf-orbit-360.mon, which waits
-for an editor-side load instead.
+Question. How could a script request a scene load without blocking a frame
+or replacing the visible scene before a new asset is ready?
+
+Proposed mechanism. A future `scene-load!(path)` would validate the path,
+queue owner-thread work, and return a request ticket. A
+`scene-load-ready?(ticket)` query would poll completion. Invalid paths,
+stale tickets, and failed loads should fail closed while preserving the
+current scene.
+
+Boundary and status. No Monad scene-load binding exists: loading is
+editor-owned through scene buffers. The signatures and callback below are
+an API proposal and are not runnable. `gltf-orbit-360.mon` instead waits for
+the editor to load a scene.
 
 ;;; Code:
 

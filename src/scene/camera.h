@@ -48,6 +48,10 @@ typedef struct {
     vec3 target_position;
     vec3 start_look_at;
     vec3 target_look_at;
+    float start_yaw;
+    float target_yaw;
+    float start_pitch;
+    float target_pitch;
 } CameraFrameTransition;
 
 extern Camera camera;

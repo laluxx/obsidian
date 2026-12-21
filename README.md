@@ -10,6 +10,31 @@ input, audio, and an integrated editor.  Its original C runtime is preserved.
 The new `src/monad/` bridge gradually enables typed engine capabilities from
 compiled Monad code, following the embedding approach proven in Glemax.
 
+### Local Linux game shelf
+
+Set `OBSIDIAN_GAME_SHELF=1` to launch the animated local game shelf instead of
+the editor sample. Left/Right browse covers with eased tilt and scale; Return
+starts the selected executable as a separate process; Escape exits the shelf.
+This launches host-native Linux games only. It does not install or run PS5
+packages.
+
+```sh
+OBSIDIAN_GAME_SHELF=1 ./obsidian
+```
+
+Entries come from `$XDG_DATA_HOME/obsidian/games.tsv`, or
+`~/.local/share/obsidian/games.tsv` when `XDG_DATA_HOME` is unset. Override the
+file with `OBSIDIAN_GAME_SHELF_MANIFEST`. Each UTF-8 row has three
+tab-separated fields: display title, absolute executable path, and absolute
+cover-image path. Use `-` when no cover is available. For example:
+
+```text
+My Game	/home/me/Games/my-game/run	/home/me/Games/my-game/cover.png
+```
+
+Only executable regular files that resolve locally are listed. Paths containing
+tabs are not supported; launch arguments are not accepted.
+
 It is *not* currently a completed live game language or a complete REPL.
 Cycle 1 introduced the persistent Monad host. Cycle 2 added structurally
 invalidated scene-node foreign objects, guarded camera and read-only input
@@ -207,8 +232,12 @@ OBSIDIAN_MONAD_BOOT=monad/obsidian/live-demo.mon ./obsidian
 Press `C-M-<right>` to apply camera movement computed by a compiled
 Monad `Int -> Int` function; F5 queues compilation of the configured boot file
 at the next explicit event-loop checkpoint.
-Actual in-process same-symbol reload semantics need verification against MonadC.  This is currently a *development reload*, not an
-atomic rollback-safe production hot-swap.
+The global editor keymap is loaded from `monad/obsidian/editor.mon`; F5 is a
+host binding for the configured Monad source module, not a shader or asset
+reload command. File-drop/import and preview paths load assets, but do not
+provide live asset replacement. Actual in-process same-symbol reload semantics
+need verification against MonadC. This is currently a *development reload*,
+not an atomic rollback-safe production hot-swap.
 
 Without `OBSIDIAN_MONAD_BOOT`, the engine loads
 `monad/obsidian/editor-orbit.mon` as its default editor policy module.
@@ -397,7 +426,7 @@ source archive, and a complete engine run remains unverified.
 
 The engine registers the compact Monad foreign-object API directly:
 
-```scheme
+```monad
 (let ([world (scene)])
   (if (> (mesh-count world) 0)
       (let ([m (mesh 0)])
@@ -405,6 +434,12 @@ The engine registers the compact Monad foreign-object API directly:
         (mesh-name m))
       "empty scene"))
 ```
+
+This is Monad source syntax, not a Scheme interpreter. The engine's `F5` key
+queues compilation of the configured Monad boot module; it does not reload
+shaders or assets, and it is not an interactive code-patching transaction.
+The experimental REPL also compiles and publishes definitions; it does not
+evaluate arbitrary expressions.
 
 `(mesh index)` is an engine-owned **borrow**, not a new mesh allocation. Read
 `docs/LANGUAGE.org` and `monad/obsidian/language.mon` for the complete
@@ -458,10 +493,14 @@ current in-place loader is explicitly non-transactional. Test with
 ## Experimental native Monad REPL (Cycle 9)
 
 With the engine and the actual MonadC SDK linked, toggle Obsidian's REPL
-overlay with `C-c r`. It uses the existing GPU-backed 2D font renderer,
-not a second scripting VM. Submit source **definitions** with Enter, use
-Ctrl-J for a source newline, Ctrl-P/N for history and Ctrl-G to close.
-`:check <source>` requests semantic preparation without publication.
+bottom dock with `C-c r`. Its text cursor blinks; `C-c R` detaches the REPL
+into a draggable window, and pressing `C-c R` there docks it again. The REPL
+uses the existing GPU-backed 2D font renderer, not a second scripting VM.
+Submit source **definitions** with Enter, use Ctrl-J for a source newline,
+Ctrl-P/N for history and Ctrl-G to close. `:check <source>` requests semantic
+preparation without publication. Monad's embedded API does not currently
+provide a general expression evaluator, so this REPL compiles and publishes
+definitions rather than evaluating arbitrary expressions.
 
 Native compile presently runs synchronously at the engine checkpoint, so
 this isn't yet a nonblocking hot-reload UI. The compiler extension requests

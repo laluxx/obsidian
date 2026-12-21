@@ -6,7 +6,26 @@
 
 ;;; Commentary:
 
-(No commentary yet.)
+Question. How does a material asset differ from either a borrowed material
+view or a second mesh sharing a material slot?
+
+Mechanism. With two meshes and no existing preset, the callback recolors the
+source mesh, snapshots its values into an independent asset, changes the
+asset's roughness/metallic factors, and applies that asset to the target.
+The order matters: the color change occurs before capture, so the snapshot
+contains the intended ember color.
+
+Assumptions and boundary. The asset is scene-owned and persists independently
+of later source-mesh edits, but a scene reset invalidates it. Both meshes
+must exist. This sample changes the source material and the target material;
+`material-reads.mon` is read-only.
+
+Verification. `NOT VERIFIED`: this callback and material-asset path have
+not been verified in the embedded runtime.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/material-on-mesh.mon ./obsidian
+#+end_src
 
 ;;; Code:
 (module Main)

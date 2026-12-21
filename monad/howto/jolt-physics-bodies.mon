@@ -1,0 +1,50 @@
+;;; jolt-physics-bodies.mon --- configure scene-owned Jolt collision bodies
+
+:author Laluxx
+:version 0.1.0
+:keywords obsidian howto jolt physics bodies
+
+;;; Commentary:
+
+Question. How does Monad configure Jolt collision bodies for scene meshes?
+
+Mechanism. Press =C-c j b= after loading a scene with a floor at mesh index
+0 and a dynamic mesh at index 1. The command assigns a static box collider
+to the floor and a dynamic sphere collider to the second mesh, places the
+dynamic body above the floor, and clears its initial linear velocity.
+Collider kinds are =0= none, =1= box and =2= sphere. Sphere radius and box
+half-extents are derived from each mesh's local bounds and transform scale.
+
+Assumptions and boundary. Jolt must be initialized (=physics-ready?=), and
+the scene must contain both meshes. Meshes and their Jolt bodies remain owned
+by the active scene; no raw Jolt pointer or body ID escapes to Monad. Mass is
+in kilograms; friction and restitution are finite coefficients in [0,1].
+This mesh bridge derives collider dimensions and transform from the selected
+scene mesh. For standalone engine-owned sphere/box bodies, see
+=jolt-physics-language.mon=.
+
+Verification. `NOT VERIFIED` for this module's publication or bound command.
+The focused headless editor contract exercises the physics host bindings
+against an actual Jolt PhysicsSystem, including body creation and removal.
+The attempted `--eval-file` check stopped before source evaluation because
+the engine could not create its environment snapshot. The visual falling-body
+result also requires an interactive scene with suitable mesh indices.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/jolt-physics-bodies.mon ./obsidian
+#+end_src
+
+;;; Code:
+(module Main)
+
+(define (configure-jolt-bodies)
+  (if (and (physics-ready?) (> (mesh-count (scene)) 1))
+      (begin
+        (mesh-physics-configure! (mesh 0) 1 0.0 0.5 0.0)
+        (mesh-physics-configure! (mesh 1) 2 2.0 0.35 0.15)
+        (transform-position! (transform (mesh 1)) 0.0 3.0 0.0)
+        (mesh-linear-velocity! (mesh 1) 0.0 0.0 0.0)
+        True)
+      False))
+
+(bind-key! "C-c j b" configure-jolt-bodies)

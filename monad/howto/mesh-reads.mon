@@ -6,11 +6,26 @@
 
 ;;; Commentary:
 
-Boot: OBSIDIAN_MONAD_BOOT=monad/howto/mesh-reads.mon ./obsidian
-Snapshots mesh 0 through every read-only mesh view in one frame: live
-index, visibility flag, assigned material-table index, and borrowed
-material/transform views. Writes live in mesh-visibility.mon and
-transform-place.mon; views borrow, never copy.
+Question. Which observations can a Monad module make about a live mesh
+without copying engine-owned state or requesting a mutation?
+
+Mechanism. For mesh 0, the example reads its index, visibility, material
+index, name, transform view, and material view. These accessors expose
+borrowed views; the scene remains the owner of the underlying mesh and
+material. The companion modules `mesh-visibility.mon` and
+`transform-place.mon` demonstrate writes.
+
+Assumptions and boundary. A mesh must exist before index 0 is accessed.
+Borrow validity follows the host's foreign-handle lifetime rules; retaining
+a derived view beyond its valid scope is not supported.
+
+Verification. `NOT VERIFIED`: the frame/mesh host path is not verified in
+the live embedded runtime here. This source is not a substitute for a
+lifetime regression.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/mesh-reads.mon ./obsidian
+#+end_src
 
 ;;; Code:
 
@@ -25,14 +40,12 @@ transform-place.mon; views borrow, never copy.
 (define (obsidian_middle_orbit_pitch_urad delta_millipixels)
   (* delta_millipixels 10))
 
-(define (mesh-snapshot m)
-  (list (mesh-index m)
-        (mesh-visible? m)
-        (mesh-material-index m)
-        (mesh-name m)))
+(define (mesh-snapshot m) -> [Bool]
+  '((m.index) (m.visible?)
+    (m.material-index) (m.name)))
 
-(define (reads-frame f)
-  (if (> (mesh-count (scene)) 0)
+(define (reads-frame f) -> 
+  (if ((mesh-count (scene)) > 0)
       (begin
         (mesh-snapshot (mesh 0))
         (mesh-transform (mesh 0))

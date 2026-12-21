@@ -6,9 +6,24 @@
 
 ;;; Commentary:
 
-Boot: OBSIDIAN_MONAD_BOOT=monad/howto/scene-stats.mon ./obsidian
-Borrowed views only: counts and names cross no lifetime boundary, and a
-mesh borrow is engine-owned, never an allocation.
+Question. Which scene facts can a script sample without owning scene
+storage?
+
+Mechanism. Each frame reads mesh count, SDF count, material-asset count, and
+the first mesh's name when one exists. The empty-scene branch returns a
+literal label instead of indexing an absent mesh. The list is a transient
+report value; counts and names remain engine-owned.
+
+Assumptions and boundary. Queries apply to the current scene on the owner
+thread. A mesh or returned view must not be treated as an independently
+owned allocation.
+
+Verification. `NOT VERIFIED`: this live scene-query example is not verified through
+the embedded callback path here.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/scene-stats.mon ./obsidian
+#+end_src
 
 ;;; Code:
 (module Main)

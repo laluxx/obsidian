@@ -6,10 +6,26 @@
 
 ;;; Commentary:
 
-Run: OBSIDIAN_MONAD_BOOT=monad/howto/frame-telemetry.mon ./obsidian
-Status: DOCUMENTS INTENT. Frame callback hits the MONAD-C0004 gate; the
-read forms below are the exact health-reporting surface from live-reload.
-With OBSIDIAN_MONAD_PROFILE_FFI=1 the p95 buckets fill from real frames.
+Question. Which frame-level observations are safe to expose to a script
+without confusing them with GPU timing?
+
+Mechanism. `describe-frame` reads frame number, delta, width, and height.
+`frame-dispatch-health` reads guest dispatch counts and a p95 duration
+bucket. Setting `OBSIDIAN_MONAD_PROFILE_FFI=1` enables optional CPU-side
+profiling; it does not turn these values into GPU timestamps. The current
+callback invokes only `describe-frame`; `frame-dispatch-health` is a
+separate helper and is not part of the callback's returned report.
+
+Assumptions and boundary. Frame values are valid only for the callback
+scope. Timing counters are instrumentation data and should not be used as a
+renderer benchmark.
+
+Verification. `DOCUMENTS INTENT`: this frame callback is blocked by the
+current `MONAD-C0004` compiler gate.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/frame-telemetry.mon ./obsidian
+#+end_src
 
 ;;; Code:
 (module Main)

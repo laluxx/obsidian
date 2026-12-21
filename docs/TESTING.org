@@ -28,12 +28,40 @@
 | =make test-headless-matcap= | Vulkan-capable GPU | PBR and studio-matcap pixels differ on rendered geometry |
 | =make test-headless-async-obj= | Vulkan-capable GPU | Worker-parsed OBJ uploads and publishes a triangle into the scene |
 | =make test-headless-editor-keymaps= | Vulkan-capable GPU | Editor keymaps, Monad hierarchy selection/anchor/range-bounds/selection-effects/glTF group promotion/shared hierarchy/skeleton/search auto-scroll/beam interpolation/navigation and cubic scroll animation (including text and animation editors)/animation titlebar and full panel click precedence for stop/play/close/ruler/keyframes/track rows, draggable-message lifecycle, transport/playback auto-follow/playhead scrub, duration bounds and drag transitions/image-preview drag, zoom clamping and pointer-anchored pan/color-picker hit precedence/hue-SV drag and release transitions/text pointer placement/selection-drag routing/text-editor wheel target/gizmo hover, drag/release and press precedence, popup-window and bottom-panel pointer policies, tree-click-drag/expansion/visibility/inspector-mode/Delete, Shift-additive SDF picks, marquee direction/bounds/3px-drag and mesh/SDF focus result, filesystem wheel-step/clamping and animation track-scroll/view-pan/keyframe-toggle policies, selected-SDF framing and viewport marquee selection |
-| =make test-headless-editor-materials= | Vulkan-capable GPU | Headless editor material/texture surface, Monad file-activation/double-click and viewport-selection policies, glTF complete-group promotion/demotion, missing-material wireframe picking, JPG/PNG mesh texture drops, async GLB/glTF/OBJ scene drops, Vertico layout and image editing |
+| =make test-headless-editor-materials= | Vulkan-capable GPU | Headless editor material/texture surface, camera hierarchy and .scn camera roundtrip, static-mesh .scn roundtrip, Monad file-activation/double-click and viewport-selection policies, glTF complete-group promotion/demotion, missing-material wireframe picking, JPG/PNG mesh texture drops, async GLB/glTF/OBJ scene drops, Vertico layout and image editing |
 | =make test-headless-sponza= | Vulkan-capable GPU + Sponza assets | Real glTF scene texture upload and teardown |
 | =make test-headless-pbr-ao= | Vulkan GPU + A Beautiful Game glTF assets | Five independent 60-frame AO-mapped PBR GPU benchmarks with per-run report assertions |
 | =make test-headless-pbr-lighting= | Vulkan GPU | One-mesh 60-frame sun-on/off A/B; requires the zero-sun report and shader path to omit cascaded shadow work |
 | =make test-vulkan-dynamic-headless= | Vulkan GPU + validation layer | Dynamic vertex growth/frame slicing through offscreen frames |
 | =make test-vulkan-dynamic-window= | Vulkan GPU + validation layer + display | Dynamic vertex growth/frame slicing across two windows |
+
+The editor keymap and gizmo policies are loaded from =monad/obsidian/editor.mon=.
+The live-source reader skips its =:author=, =:version= and =:keywords= header
+metadata; a boot failure leaves those policies unavailable, so headless editor
+tests must assert successful Monad publication before exercising input.
+
+The headless editor keymap test deletes a >20 KiB text region containing a
+four-byte UTF-8 scalar, verifies a kill-ring/yank round trip, then checks undo
+and redo restore the exact bytes. A malformed/truncated UTF-8 sequence is
+deleted and restored byte-for-byte, then all 128 possible non-ASCII leading
+byte values are swept through deletion undo/redo. A subsequent branch edit
+must discard stale redo records. This covers both the former 4 KiB undo
+snapshot and 16 KiB kill-region stack-buffer limits, character-to-byte conversion,
+read-only refusal, and empty-selection mark clearing.
+
+The same headless editor target temporarily initializes Jolt when the normal
+window startup path has not done so, borrows a scene mesh through Monad, and
+exercises real box-body creation/removal, collider and material configuration,
+linear velocity round-trip, force/impulse/torque calls, body activation,
+sensor state, gravity factor, motion quality, and world-gravity round-trip.
+It also exercises the Monad object-space standalone-body surface: sphere and
+box creation, position/velocity, forces and impulses, activation, raycast hit
+distance, point-overlap count at a body center and zero at a distant point,
+destroy invalidation, and cleanup. It cleans up temporary bodies
+and restores world gravity. This is a host-contract test, not evidence that
+the separate live-editor FFI wrappers or interactive physics how-to key
+dispatch work end-to-end. JoltC's =PhysicsSystem_Destroy= owns its configured
+filter interfaces; the test also covers their single-owner teardown path.
 
 * Run on the development workstation
 
@@ -79,14 +107,26 @@ it is separate from =make test=, which remains GPU-independent.
 =make test-headless-matcap= renders the same cube once in PBR and once in
 studio-matcap mode, then requires a consumer-visible pixel difference. It
 requires a working Vulkan device and is not part of the GPU-independent suite.
+=make test-headless-editor-keymaps= moves a UV-mapped Edit Mode face, checks
+tangent direction/handedness from GPU readback during preview and after commit,
+then extrudes the face and checks normalized orthogonal basis vectors plus
+exact vertex restoration on =C-g=. It also dispatches the physical Delete key
+against a built-in mesh and checks =C-z= restores its mesh and tree state. The
+target uses the offscreen Vulkan path and does not show an editor window.
 =make test-headless-async-obj= sends a triangle OBJ through the real worker
 parser and renderer-thread upload/publication path; it asserts that the scene
 publishes one three-vertex mesh. It requires a working Vulkan device.
 =make test-headless-editor-materials= exercises the editor's shared drop-path
 dispatcher and Monad filesystem activation classifier without creating a native
-window: scene-preview extensions map to asset previews, supported image
-extensions map to image previews, unknown extensions map to text editing, and
-directories/no-extension files do not activate. Monad's double-click policy
+window. It also round-trips the scene camera and a static mesh through an
+atomic =.scn= save and fresh scene load, and renders the selected Camera node
+through the hierarchy/inspector path. Scene-preview extensions map to asset
+previews, supported image extensions map to image previews, unknown extensions
+map to text editing, and directories/no-extension files do not activate.
+The same test round-trips glTF references from version 5 scene files, invokes
+the Monad next/previous scene keybindings and checks eased camera endpoints,
+and routes an OS-style dropped =.scn= path into the active scene buffer.
+Monad's double-click policy
 matches the same file row within 300 ms and rejects a different row or a click
 outside the timeout. JPG and PNG drops must assign
 different uploaded texture handles to the picked mesh, and GLB, glTF and OBJ

@@ -6,12 +6,25 @@
 
 ;;; Commentary:
 
-Boot: OBSIDIAN_MONAD_BOOT=monad/howto/reload-self.mon ./obsidian
-Frame 30 re-queues this very module through the owner-thread checkpoint;
-compilation still runs synchronously and can stall a frame. Reload
-releases script key closures, so replacement modules must rebind commands
-(key-command.mon rebinds every load for exactly this reason). Atomic
-rollback and state migration remain open work.
+Question. What does a root-module self-reload actually do at the engine's
+safe point, and which properties does it not provide?
+
+Mechanism. At frame 30 the callback queues a reload request for the boot
+module, then reads reload state and generation. Admission is queued, but
+source compilation/publication still runs synchronously at the owner-thread
+checkpoint and can stall a frame.
+
+Lifetime and failure boundary. Reload releases script-owned key closures;
+replacement source must register them again, as in `key-command.mon`.
+Publication is not an atomic rollback of arbitrary host effects, and this
+example does not migrate module state.
+
+Verification. `NOT VERIFIED`: self-reload and its status reads are not verified through the
+embedded runtime here.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/reload-self.mon ./obsidian
+#+end_src
 
 ;;; Code:
 

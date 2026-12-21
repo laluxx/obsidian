@@ -8,6 +8,9 @@ void obs_repl_panel_toggle(void);
 void obs_repl_panel_update(float dt, double mx, double my);
 bool obs_repl_panel_mouse_move(double mx, double my);
 bool obs_repl_panel_mouse_button(int button, int action, double mx, double my);
+bool obs_repl_panel_wants_mouse(double mx, double my);
 void obs_repl_panel_render(Font *font);
 bool obs_repl_panel_active(void);
+void obs_repl_panel_toggle_detached(void);
+bool obs_repl_panel_show_diagnostic(const char *path, const char *reason);
 #endif

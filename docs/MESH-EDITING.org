@@ -1,0 +1,86 @@
+#+TITLE: Mesh selection and extrusion
+#+STARTUP: overview
+
+* Scope
+
+The editor's mesh Edit Mode changes topology owned by the active scene buffer.
+It is deliberately distinct from Object Mode: Object Mode transforms a mesh
+object, while Edit Mode selects and changes the vertices, edges, and triangular
+faces that make up one mesh. The renderer remains native; Monad binds the
+interactive commands to the editor operations.
+
+* Entering Edit Mode and choosing a domain
+
+Select a mesh, then press =TAB=. The editor loads a private CPU working copy of
+that mesh's vertices, triangle indices, and loose edges. =1= selects the vertex
+domain, =2= the edge domain, and =3= the face domain. Switching domains maps
+the current selection to the new domain where possible; the domain switch does
+not alter the mesh geometry.
+
+In vertex mode, a click selects the nearest visible vertex within the pick
+radius. Edge mode picks a visible edge by its projected segment. Face mode
+picks the triangle containing the pointer. The active selection is drawn in
+the corresponding domain: vertex markers, highlighted edge segments, or an
+orange selected triangle. Faces are triangles in the current mesh index
+topology; this is not an n-gon modeling layer.
+
+Picking and marker placement use the active scene viewport's rectangle, not
+the primary frame's dimensions. This matters when the scene is split into
+multiple panes or shown in a secondary frame: the same world-space vertex must
+project to the corresponding pixel in that pane. Hold =Shift= while
+left-clicking to add an unselected element or remove an already selected one.
+A plain click replaces the domain selection. The highlighted vertex is the
+active element; other selected vertices use the orange selection color.
+
+* Extruding a selection
+
+In Edit Mode, select vertices, edges, or faces and press =e=. Obsidian
+duplicates the selected region and starts a constrained translation along its
+normal. Move the pointer to set distance. A click or =RET= confirms; =ESC= or
+=C-g= cancels. The operation appends geometry to the shared GPU geometry
+arenas, updates the mesh topology, and records one topology undo snapshot.
+Press the scene undo command after leaving Edit Mode to restore the prior
+vertex/index/loose-edge references.
+
+Vertex extrusion duplicates selected vertices and creates connecting loose
+edges. Edge extrusion creates a side quad for each selected edge. Face
+extrusion duplicates selected triangle caps and builds boundary walls. The
+geometry model is triangle-based; it does not yet provide Blender's
+full dissolve, inset, merge, loop, or non-manifold editing operations.
+
+Press =g= in Edit Mode to move the selected component set. Selecting a vertex
+moves that vertex; an edge moves its endpoints; a face moves its vertices.
+When selections overlap, each source vertex is transformed once. =RET= or a
+left click commits the edit, while =ESC= or =C-g= restores the original
+positions. An empty component selection does not fall back to moving the whole
+object. The editor snapshots the current working geometry at the start of each
+transform. On commit, that snapshot becomes the undo record; a later transform
+in the same Edit Mode session obtains a fresh snapshot. A scene switch or mesh
+revision change invalidates the edit session before a transform can use its
+working copy.
+
+For standalone meshes, scene-buffer saves include the edited vertices,
+triangles, and loose edges. A glTF-backed mesh edit is an in-memory scene
+override; saving does not rewrite the referenced glTF/GLB asset. Keep the
+original asset unchanged or export/bake the edited geometry through a supported
+asset workflow before relying on it as a durable source.
+
+Outside Edit Mode, =e= retains its Object Mode behavior and selects the scale
+gizmo. It does not create topology.
+
+* Scene and resource ownership
+
+Each scene buffer owns its own mesh list, selection indices, and mesh revision.
+Activating another buffer replaces the active scene before an editor command
+runs. GPU geometry allocations are shared by the renderer and append-only;
+changing a mesh's geometry must not rewind a global arena because another
+scene may still reference later allocations. Mesh-local base offsets and counts
+identify the owning scene's geometry.
+
+* Notifications
+
+Click a visible message toast to copy its complete displayed text to the
+system clipboard. A pointer movement beyond the small click threshold keeps
+the existing drag-to-reposition behavior instead. The short =COPIED= badge
+confirms a click without replacing the message text. Clipboard ownership comes
+from the primary native window; the headless renderer has no system clipboard.

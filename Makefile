@@ -52,7 +52,7 @@ LDFLAGS = -fuse-ld=mold -rdynamic -lvulkan -lglfw -lX11 -lcglm -lm -lminiz -lmes
 MSDFGEN_SOURCE_DIR ?=
 MSDF_BUILD_DIR ?= build/msdf
 
-.PHONY: all internal_build msdf-tool test-headless-middle-orbit
+.PHONY: all internal_build msdf-tool test-headless-middle-orbit test-cursor-control
 .PHONY: clean distclean rebuild
 msdf-tool:
 	cmake -S tools/msdf -B $(MSDF_BUILD_DIR) $(if $(MSDFGEN_SOURCE_DIR),-DMSDFGEN_SOURCE_DIR=$(abspath $(MSDFGEN_SOURCE_DIR)))
@@ -267,15 +267,21 @@ $(TEST_BUILD)/headless-job: tests/native/headless_job.c src/app/headless_job.c s
 	$(CC) $(TEST_NATIVE_CFLAGS) -Isrc/app -Isrc/core \
 		tests/native/headless_job.c src/app/headless_job.c src/core/atomic_file.c -o $@
 
-.PHONY: test test-native test-monad test-frame test-all bench-font test-tooling test-editor-keymaps test-headless-editor-keymaps
+.PHONY: test test-native test-monad test-frame test-all bench-font test-tooling test-editor-keymaps test-headless-editor-keymaps test-editor-window-manager test-scene-modeline-format
 
-$(TEST_BUILD)/repl-model: tests/native/repl_model.c src/monad/repl_model.c src/monad/repl_model.h
+$(TEST_BUILD)/buffer: tests/native/buffer.c src/editor/buffer.c src/editor/buffer.h
 	@mkdir -p $(TEST_BUILD)
-	$(CC) $(TEST_NATIVE_CFLAGS) -Isrc/monad tests/native/repl_model.c src/monad/repl_model.c -o $@
+	$(CC) $(TEST_NATIVE_CFLAGS) -Isrc/editor tests/native/buffer.c src/editor/buffer.c -o $@
 
-$(TEST_BUILD)/publication-queue-repl: tests/native/publication_queue_repl.c src/monad/publication_queue.c src/monad/publication_queue.h src/monad/repl_model.c src/monad/repl_model.h
+test-native: $(TEST_BUILD)/buffer
+
+$(TEST_BUILD)/repl-model: tests/native/repl_model.c src/monad/repl_model.c src/monad/repl_model.h src/editor/buffer.c src/editor/buffer.h
 	@mkdir -p $(TEST_BUILD)
-	$(CC) $(TEST_NATIVE_CFLAGS) -Isrc/monad tests/native/publication_queue_repl.c src/monad/publication_queue.c src/monad/repl_model.c -o $@
+	$(CC) $(TEST_NATIVE_CFLAGS) -Isrc/monad -Isrc/editor tests/native/repl_model.c src/monad/repl_model.c src/editor/buffer.c -o $@
+
+$(TEST_BUILD)/publication-queue-repl: tests/native/publication_queue_repl.c src/monad/publication_queue.c src/monad/publication_queue.h src/monad/repl_model.c src/monad/repl_model.h src/editor/buffer.c src/editor/buffer.h
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(TEST_NATIVE_CFLAGS) -Isrc/monad -Isrc/editor tests/native/publication_queue_repl.c src/monad/publication_queue.c src/monad/repl_model.c src/editor/buffer.c -o $@
 
 # Cycle 40: compile the actual async production controller body with a fake
 # device/scene seam. The controller itself is not reimplemented in the test.
@@ -529,6 +535,15 @@ $(TEST_BUILD)/mesh-properties: tests/native/mesh_properties.c src/scene/mesh_pro
 	@mkdir -p $(TEST_BUILD)
 	$(CC) $(TEST_NATIVE_CFLAGS) -Isrc/scene tests/native/mesh_properties.c src/scene/mesh_properties.c -lm -o $@
 
+$(TEST_BUILD)/mesh-extrude: tests/native/mesh_extrude.c src/editor/mesh_extrude.c src/editor/mesh_extrude.h
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(TEST_NATIVE_CFLAGS) $(INCLUDES) -Isrc/editor -Isrc/graphics \
+		tests/native/mesh_extrude.c src/editor/mesh_extrude.c -lm -o $@
+
+.PHONY: test-mesh-extrude
+test-mesh-extrude: $(TEST_BUILD)/mesh-extrude
+	@$(TEST_BUILD)/mesh-extrude
+
 $(TEST_BUILD)/object-identity: tests/native/object_identity.c src/scene/object_identity.c src/scene/object_identity.h
 	@mkdir -p $(TEST_BUILD)
 	$(CC) $(TEST_NATIVE_CFLAGS) -Isrc/scene tests/native/object_identity.c src/scene/object_identity.c -o $@
@@ -713,6 +728,47 @@ test-native: test-native-profile test-agent-api-compile test-antialiasing-policy
 
 test-native: $(TEST_BUILD)/shadow-cache-key
 
+$(TEST_BUILD)/async-scene-buffer: tests/native/async_scene_buffer.c tests/native/scene_buffer_monad_stubs.c src/editor/scene_buffers.c src/editor/scene_buffers.h
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(TEST_NATIVE_CFLAGS) -D_GNU_SOURCE \
+		$(shell pkg-config --cflags freetype2) \
+		$(INCLUDES) -Isrc/editor -Isrc/scene \
+		tests/native/async_scene_buffer.c tests/native/scene_buffer_monad_stubs.c src/editor/scene_buffers.c -lm -o $@
+
+test-native: $(TEST_BUILD)/async-scene-buffer
+
+$(TEST_BUILD)/model-view-camera: tests/native/model_view_camera.c src/editor/model_view_camera.c src/editor/model_view_camera.h
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(TEST_NATIVE_CFLAGS) $(INCLUDES) \
+		tests/native/model_view_camera.c src/editor/model_view_camera.c -lm -o $@
+
+.PHONY: test-model-view-camera
+test-model-view-camera: $(TEST_BUILD)/model-view-camera
+	@$(TEST_BUILD)/model-view-camera
+
+test-native: test-model-view-camera
+
+$(TEST_BUILD)/editor-window-manager: tests/native/editor_window_manager.c src/editor/editor_window_manager.c src/editor/editor_window_manager.h
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(TEST_NATIVE_CFLAGS) -Isrc/editor -Isrc/scene \
+		tests/native/editor_window_manager.c src/editor/editor_window_manager.c \
+		-lm -o $@
+
+test-editor-window-manager: $(TEST_BUILD)/editor-window-manager
+	@$(TEST_BUILD)/editor-window-manager
+
+test-native: test-editor-window-manager
+
+$(TEST_BUILD)/scene-modeline-format: tests/native/modeline_format.c src/editor/modeline_format.c src/editor/modeline_format.h
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(TEST_NATIVE_CFLAGS) -Isrc/editor \
+		tests/native/modeline_format.c src/editor/modeline_format.c -o $@
+
+test-scene-modeline-format: $(TEST_BUILD)/scene-modeline-format
+	@$(TEST_BUILD)/scene-modeline-format
+
+test-native: test-scene-modeline-format
+
 $(TEST_BUILD)/selection-visibility: tests/native/selection_visibility.c src/scene/selection.c src/scene/scene.h
 	@mkdir -p $(TEST_BUILD)
 	$(CC) $(TEST_NATIVE_CFLAGS) $(INCLUDES) tests/native/selection_visibility.c src/scene/selection.c -o $@
@@ -749,6 +805,7 @@ test-native: $(TEST_BUILD)/scene-gesture $(TEST_BUILD)/emacs-scene-undo $(TEST_B
 	@$(TEST_BUILD)/texture-refs
 	@$(TEST_BUILD)/render-graph-contract
 	@$(TEST_BUILD)/shadow-cache-key
+	@$(TEST_BUILD)/async-scene-buffer
 	@$(TEST_BUILD)/selection-visibility
 	@$(TEST_BUILD)/gltf-cook-static
 	@$(TEST_BUILD)/gltf-source-plan
@@ -780,6 +837,7 @@ test-native: $(TEST_BUILD)/scene-gesture $(TEST_BUILD)/emacs-scene-undo $(TEST_B
 	@$(TEST_BUILD)/live-binding-txn
 	@$(TEST_BUILD)/source-stage
 	@$(TEST_BUILD)/source-preflight
+	@$(TEST_BUILD)/buffer
 	@$(TEST_BUILD)/repl-model
 	@$(TEST_BUILD)/publication
 	@$(TEST_BUILD)/publication-queue
@@ -959,6 +1017,13 @@ test-headless-editor-keymaps: $(EXECUTABLE)
 $(TEST_BUILD)/editor-material-surface: tests/native/editor_material_surface.c $(LIB_OBJECTS) $(JOLTC_STATIC)
 	@mkdir -p $(TEST_BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) $< $(LIB_OBJECTS) -o $@ $(LDFLAGS)
+
+$(TEST_BUILD)/cursor-control: tests/native/cursor_control.c tests/monad/cursor-control-smoke.mon $(LIB_OBJECTS) $(JOLTC_STATIC)
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) $< $(LIB_OBJECTS) -o $@ $(LDFLAGS)
+
+test-cursor-control: $(TEST_BUILD)/cursor-control
+	env -u OBSIDIAN_MONAD_BOOT $(TEST_BUILD)/cursor-control
 
 .PHONY: test-headless-editor-materials
 test-headless-editor-materials: $(TEST_BUILD)/editor-material-surface

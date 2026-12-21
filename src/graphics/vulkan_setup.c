@@ -659,13 +659,13 @@ void createLogicalDevice(VulkanContext *ctx) {
   vkGetPhysicalDeviceFeatures(ctx->physicalDevice, &supported_features);
   ctx->shaderStorageImageExtendedFormatsEnabled =
       supported_features.shaderStorageImageExtendedFormats == VK_TRUE;
-  VkPhysicalDeviceFeatures features = {.wideLines = VK_TRUE,
-                                       .multiDrawIndirect = VK_TRUE,
-                                       .samplerAnisotropy = VK_TRUE,
-                                       .fillModeNonSolid = VK_TRUE,
-                                       .shaderStorageImageExtendedFormats =
-                                           supported_features
-                                               .shaderStorageImageExtendedFormats};
+  VkPhysicalDeviceFeatures features = {
+      .wideLines = VK_TRUE,
+      .multiDrawIndirect = VK_TRUE,
+      .samplerAnisotropy = VK_TRUE,
+      .fillModeNonSolid = VK_TRUE,
+      .shaderStorageImageExtendedFormats =
+          supported_features.shaderStorageImageExtendedFormats};
 
   VkPhysicalDeviceVulkan11Features features11 = {
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,
@@ -902,12 +902,13 @@ void create2DDescriptorSetLayout(VulkanContext *ctx) {
 
 void createDescriptorPool(VulkanContext *ctx) {
   VkDescriptorPoolSize ps = {.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                             .descriptorCount = MAX_FRAMES_IN_FLIGHT};
+                             .descriptorCount =
+                                 MAX_FRAMES_IN_FLIGHT * OBS_MAX_RENDER_VIEWS};
   VkDescriptorPoolCreateInfo ci = {
       .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
       .poolSizeCount = 1,
       .pPoolSizes = &ps,
-      .maxSets = MAX_FRAMES_IN_FLIGHT};
+      .maxSets = MAX_FRAMES_IN_FLIGHT * OBS_MAX_RENDER_VIEWS};
   if (vkCreateDescriptorPool(ctx->device, &ci, NULL, &ctx->descriptorPool) !=
       VK_SUCCESS) {
     fprintf(stderr, "Failed to create descriptor pool\n");
@@ -931,33 +932,35 @@ void create2DDescriptorPool(VulkanContext *ctx) {
 }
 
 void createDescriptorSet(VulkanContext *ctx) {
-  VkDescriptorSetLayout layouts[MAX_FRAMES_IN_FLIGHT];
-  for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++)
+  VkDescriptorSetLayout layouts[MAX_FRAMES_IN_FLIGHT * OBS_MAX_RENDER_VIEWS];
+  for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT * OBS_MAX_RENDER_VIEWS; i++)
     layouts[i] = ctx->descriptorSetLayout;
 
   VkDescriptorSetAllocateInfo ai = {
       .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
       .descriptorPool = ctx->descriptorPool,
-      .descriptorSetCount = MAX_FRAMES_IN_FLIGHT,
+      .descriptorSetCount = MAX_FRAMES_IN_FLIGHT * OBS_MAX_RENDER_VIEWS,
       .pSetLayouts = layouts};
-  if (vkAllocateDescriptorSets(ctx->device, &ai, ctx->descriptorSets) !=
+  if (vkAllocateDescriptorSets(ctx->device, &ai, &ctx->descriptorSets[0][0]) !=
       VK_SUCCESS) {
     fprintf(stderr, "Failed to allocate descriptor sets\n");
     exit(EXIT_FAILURE);
   }
 
-  for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-    VkDescriptorBufferInfo bi = {.buffer = ctx->uniformBuffers[i],
-                                 .offset = 0,
-                                 .range = sizeof(UniformBufferObject)};
-    VkWriteDescriptorSet w = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                              .dstSet = ctx->descriptorSets[i],
-                              .dstBinding = 0,
-                              .descriptorType =
-                                  VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                              .descriptorCount = 1,
-                              .pBufferInfo = &bi};
-    vkUpdateDescriptorSets(ctx->device, 1, &w, 0, NULL);
+  for (uint32_t frame = 0; frame < MAX_FRAMES_IN_FLIGHT; frame++) {
+    for (uint32_t view = 0; view < OBS_MAX_RENDER_VIEWS; view++) {
+      VkDescriptorBufferInfo bi = {.buffer = ctx->uniformBuffers[frame][view],
+                                   .offset = 0,
+                                   .range = sizeof(UniformBufferObject)};
+      VkWriteDescriptorSet w = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                                .dstSet = ctx->descriptorSets[frame][view],
+                                .dstBinding = 0,
+                                .descriptorType =
+                                    VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                                .descriptorCount = 1,
+                                .pBufferInfo = &bi};
+      vkUpdateDescriptorSets(ctx->device, 1, &w, 0, NULL);
+    }
   }
 }
 
@@ -1044,8 +1047,8 @@ static const char *get_pipeline_cache_path() {
   return cache_path;
 }
 
-static bool save_pipeline_cache_atomically(const char *path,
-                                           const void *data, size_t size) {
+static bool save_pipeline_cache_atomically(const char *path, const void *data,
+                                           size_t size) {
   char temp_path[OBS_PIPELINE_CACHE_PATH_CAPACITY + 32];
   const int path_length =
       snprintf(temp_path, sizeof(temp_path), "%s.tmp.XXXXXX", path);
@@ -1103,9 +1106,10 @@ void createGraphicsPipelines(VulkanContext *ctx) {
         if (cacheData && fread(cacheData, 1, cacheSize, f) == cacheSize) {
           cacheCI.initialDataSize = cacheSize;
           cacheCI.pInitialData = cacheData;
-          fprintf(stdout,
-                  "\033[32m[PIPELINE] Cache Hit: Loaded %zu bytes from %s\033[0m\n",
-                  cacheSize, cachePath);
+          fprintf(
+              stdout,
+              "\033[32m[PIPELINE] Cache Hit: Loaded %zu bytes from %s\033[0m\n",
+              cacheSize, cachePath);
         } else {
           free(cacheData);
           cacheData = NULL;
@@ -1852,7 +1856,7 @@ static void execute_shadow_pass(VkCommandBuffer cmd, void *user_data) {
   vkCmdSetDepthBias(cmd, 1.25f, 0.0f, 1.75f); // Constant, clamp, slope
 
   VkDescriptorSet gltfSets[4] = {
-      ctx->descriptorSets[ctx->currentFrame], ctx->bindlessSet,
+      ctx->descriptorSets[ctx->currentFrame][0], ctx->bindlessSet,
       ctx->bindlessSet, /* set=2 placeholder — no shader reads this slot */
       ctx->lightingSets[ctx->currentFrame]};
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -1910,6 +1914,19 @@ static void execute_shadow_pass(VkCommandBuffer cmd, void *user_data) {
   profile_stage(ctx, cmd, OBS_GPU_PROFILE_SHADOWS, 1);
 }
 
+static VkRect2D render_view_scissor(const ObsRenderView *view,
+                                    VkExtent2D extent) {
+  if (!view)
+    return (VkRect2D){{0, 0}, extent};
+  const int32_t left = (int32_t)floorf(view->x);
+  const int32_t top = (int32_t)floorf(view->y);
+  const uint32_t right = (uint32_t)ceilf(view->x + view->width);
+  const uint32_t bottom = (uint32_t)ceilf(view->y + view->height);
+  return (VkRect2D){{left, top},
+                    {right > (uint32_t)left ? right - (uint32_t)left : 0,
+                     bottom > (uint32_t)top ? bottom - (uint32_t)top : 0}};
+}
+
 static void execute_main_pass(VkCommandBuffer cmd, void *user_data) {
   VulkanContext *ctx = (VulkanContext *)user_data;
   profile_stage(ctx, cmd, OBS_GPU_PROFILE_MAIN_FORWARD, 0);
@@ -1921,15 +1938,11 @@ static void execute_main_pass(VkCommandBuffer cmd, void *user_data) {
     CTX_LIGHTING(ctx)->cullCameraPos[1] = camera.position[1];
     CTX_LIGHTING(ctx)->cullCameraPos[2] = camera.position[2];
   }
+  const uint32_t view_count = ctx->renderViewCount ? ctx->renderViewCount : 1;
   CTX_LIGHTING(ctx)->freezeCulling = cullingFrozen ? 1 : 0;
-
-  VkViewport viewport = {.width = (float)ctx->drawExtent.width,
-                         .height = (float)ctx->drawExtent.height,
-                         .minDepth = 0.0f,
-                         .maxDepth = 1.0f};
-  vkCmdSetViewport(cmd, 0, 1, &viewport);
-  VkRect2D scissor = {{0, 0}, ctx->drawExtent};
-  vkCmdSetScissor(cmd, 0, 1, &scissor);
+  CTX_LIGHTING(ctx)->multiViewCullingDisabled = view_count > 1 ? 1 : 0;
+  if (view_count > 1)
+    CTX_LIGHTING(ctx)->hzbValid = 0;
 
   pushConstants.ambientOcclusionEnabled = ambientOcclusionEnabled ? 1 : 0;
   pushConstants.iblEnabled = (ctx->iblLoaded && iblLightingEnabled) ? 1 : 0;
@@ -1942,115 +1955,27 @@ static void execute_main_pass(VkCommandBuffer cmd, void *user_data) {
 
   updateLightingUBO(ctx);
 
-  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                    ctx->graphicsPipeline);
+  for (uint32_t view = 0; view < view_count; view++) {
+    const ObsRenderView *render_view =
+        ctx->renderViewCount ? &ctx->renderViews[view] : NULL;
+    VkViewport viewport = {.x = render_view ? render_view->x : 0.0f,
+                           .y = render_view ? render_view->y : 0.0f,
+                           .width = render_view ? render_view->width
+                                                : (float)ctx->drawExtent.width,
+                           .height = render_view
+                                         ? render_view->height
+                                         : (float)ctx->drawExtent.height,
+                           .minDepth = 0.0f,
+                           .maxDepth = 1.0f};
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    VkRect2D scissor = render_view_scissor(render_view, ctx->drawExtent);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
 
-  VkDescriptorSet gltfSets[4] = {
-      ctx->descriptorSets[ctx->currentFrame],
-      ctx->bindlessSet,
-      ctx->bindlessSet, /* set=2 placeholder — no shader reads this slot */
-      ctx->lightingSets[ctx->currentFrame],
-  };
-  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                          ctx->pipelineLayout, 0, 4, gltfSets, 0, NULL);
-
-  pushConstants.cascadeIndex = -1; //  CRITICAL FIX: Reset from shadow pass!
-  pushConstants.meshIndex = -1;
-  fill_gpu_addresses(ctx);
-
-  if (scene->meshes.count > 0 && pfnCmdDrawMeshTasksEXT) {
-    for (uint32_t i = 0; i < scene->meshes.count; i++) {
-      Mesh *m = &scene->meshes.items[i];
-      if (!m->visible || m->meshletCount == 0 || m->alpha_mode == 2 ||
-          m->transmissionFactor > 0.0f || m->wireframe)
-        continue;
-      if (m->megaBaseMeshlet == UINT32_MAX)
-        continue;
-      if (m->megaBaseVertex == UINT32_MAX)
-        continue;
-
-      pushConstants.meshIndex = i;
-      vkCmdPushConstants(
-          cmd, ctx->pipelineLayout,
-          VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT |
-              VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-          0, sizeof(PushConstants), &pushConstants);
-
-      // Dispatch 1 task workgroup per 32 meshlets!
-      uint32_t taskGroups = (m->meshletCount + 31) / 32;
-      obs_profile_count_mesh_tasks(ctx, taskGroups, 1, 1);
-      pfnCmdDrawMeshTasksEXT(cmd, taskGroups, 1, 1);
-    }
-  }
-
-  // --- Immediate Mode / Legacy Primitives (Sphere, Cube, etc.) ---
-  if (ctx->indirectDrawCount > 0) {
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                      ctx->graphicsPipelineTextured3D);
-    vkCmdBindIndexBuffer(cmd, ctx->megaIndexBuffer, 0, VK_INDEX_TYPE_UINT32);
+                      ctx->graphicsPipeline);
 
-    pushConstants.cascadeIndex = -1;
-    pushConstants.meshIndex = -1; // Use indirect instance ID
-    fill_gpu_addresses(ctx);      // Inherently binds the megaVertexBufferAddr
-                                  // containing the dynamic uploads
-
-    vkCmdPushConstants(
-        cmd, ctx->pipelineLayout,
-        VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT |
-            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-        0, sizeof(PushConstants), &pushConstants);
-
-    VkDeviceSize drawSize =
-        (16384 + 4096) * sizeof(VkDrawIndexedIndirectCommand);
-    VkDeviceSize offset =
-        (ctx->currentFrame *
-         drawSize); // Start from 0 to include non-meshlet scene meshes!
-
-    obs_profile_count_indirect_draws(ctx, ctx->indirectDrawCount);
-    vkCmdDrawIndexedIndirect(cmd, ctx->indirectBuffer, offset,
-                             ctx->indirectDrawCount,
-                             sizeof(VkDrawIndexedIndirectCommand));
-  }
-
-  if (skyboxEnabled && iblSkyboxView != VK_NULL_HANDLE) {
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyboxPipeline);
-    VkDescriptorSet skyboxSets[2] = {ctx->descriptorSets[ctx->currentFrame],
-                                     ctx->lightingSets[ctx->currentFrame]};
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            skyboxPipelineLayout, 0, 2, skyboxSets, 0, NULL);
-    obs_profile_count_draw(ctx, 1, 36, 0);
-    vkCmdDraw(cmd, 36, 1, 0, 0);
-  }
-
-  extern uint32_t active_sdf_count;
-  if (active_sdf_count > 0 && sdfPipeline != VK_NULL_HANDLE) {
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sdfPipeline);
-    VkDescriptorSet sdfSets[4] = {ctx->descriptorSets[ctx->currentFrame],
-                                  ctx->bindlessSet, ctx->bindlessSet,
-                                  ctx->lightingSets[ctx->currentFrame]};
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            ctx->pipelineLayout, 0, 4, sdfSets, 0, NULL);
-
-    pushConstants.cascadeIndex = -1;
-    pushConstants.meshIndex = -1;
-    fill_gpu_addresses(ctx);
-
-    vkCmdPushConstants(
-        cmd, ctx->pipelineLayout,
-        VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT |
-            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-        0, sizeof(PushConstants), &pushConstants);
-    obs_profile_count_draw(ctx, 1, 3, 0);
-    vkCmdDraw(cmd, 3, 1, 0, 0); // Raymarch Fullscreen Triangle!
-  }
-
-  if (lineVertexCount > 0) {
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                      ctx->graphicsPipelineLine);
-
-    // RE-BIND descriptor sets because the skybox pipeline disrupted them!
     VkDescriptorSet gltfSets[4] = {
-        ctx->descriptorSets[ctx->currentFrame],
+        ctx->descriptorSets[ctx->currentFrame][view],
         ctx->bindlessSet,
         ctx->bindlessSet, /* set=2 placeholder — no shader reads this slot */
         ctx->lightingSets[ctx->currentFrame],
@@ -2058,20 +1983,134 @@ static void execute_main_pass(VkCommandBuffer cmd, void *user_data) {
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                             ctx->pipelineLayout, 0, 4, gltfSets, 0, NULL);
 
-    line_renderer_draw(cmd);
+    pushConstants.cascadeIndex = -1; //  CRITICAL FIX: Reset from shadow pass!
+    pushConstants.meshIndex = -1;
+    fill_gpu_addresses(ctx);
+
+    if (scene->meshes.count > 0 && pfnCmdDrawMeshTasksEXT) {
+      for (uint32_t i = 0; i < scene->meshes.count; i++) {
+        Mesh *m = &scene->meshes.items[i];
+        if (!m->visible || m->meshletCount == 0 || m->alpha_mode == 2 ||
+            m->transmissionFactor > 0.0f || m->wireframe)
+          continue;
+        if (m->megaBaseMeshlet == UINT32_MAX)
+          continue;
+        if (m->megaBaseVertex == UINT32_MAX)
+          continue;
+
+        pushConstants.meshIndex = i;
+        vkCmdPushConstants(
+            cmd, ctx->pipelineLayout,
+            VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT |
+                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+            0, sizeof(PushConstants), &pushConstants);
+
+        // Dispatch 1 task workgroup per 32 meshlets!
+        uint32_t taskGroups = (m->meshletCount + 31) / 32;
+        obs_profile_count_mesh_tasks(ctx, taskGroups, 1, 1);
+        pfnCmdDrawMeshTasksEXT(cmd, taskGroups, 1, 1);
+      }
+    }
+
+    // --- Immediate Mode / Legacy Primitives (Sphere, Cube, etc.) ---
+    if (ctx->indirectDrawCount > 0) {
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        ctx->graphicsPipelineTextured3D);
+      vkCmdBindIndexBuffer(cmd, ctx->megaIndexBuffer, 0, VK_INDEX_TYPE_UINT32);
+
+      pushConstants.cascadeIndex = -1;
+      pushConstants.meshIndex = -1; // Use indirect instance ID
+      fill_gpu_addresses(ctx);      // Inherently binds the megaVertexBufferAddr
+                                    // containing the dynamic uploads
+
+      vkCmdPushConstants(
+          cmd, ctx->pipelineLayout,
+          VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT |
+              VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+          0, sizeof(PushConstants), &pushConstants);
+
+      VkDeviceSize drawSize =
+          (16384 + 4096) * sizeof(VkDrawIndexedIndirectCommand);
+      VkDeviceSize offset =
+          (ctx->currentFrame *
+           drawSize); // Start from 0 to include non-meshlet scene meshes!
+
+      obs_profile_count_indirect_draws(ctx, ctx->indirectDrawCount);
+      vkCmdDrawIndexedIndirect(cmd, ctx->indirectBuffer, offset,
+                               ctx->indirectDrawCount,
+                               sizeof(VkDrawIndexedIndirectCommand));
+    }
+
+    if (skyboxEnabled && iblSkyboxView != VK_NULL_HANDLE) {
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyboxPipeline);
+      VkDescriptorSet skyboxSets[2] = {
+          ctx->descriptorSets[ctx->currentFrame][view],
+          ctx->lightingSets[ctx->currentFrame]};
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                              skyboxPipelineLayout, 0, 2, skyboxSets, 0, NULL);
+      obs_profile_count_draw(ctx, 1, 36, 0);
+      vkCmdDraw(cmd, 36, 1, 0, 0);
+    }
+
+    extern uint32_t active_sdf_count;
+    if (active_sdf_count > 0 && sdfPipeline != VK_NULL_HANDLE) {
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sdfPipeline);
+      VkDescriptorSet sdfSets[4] = {
+          ctx->descriptorSets[ctx->currentFrame][view], ctx->bindlessSet,
+          ctx->bindlessSet, ctx->lightingSets[ctx->currentFrame]};
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                              ctx->pipelineLayout, 0, 4, sdfSets, 0, NULL);
+
+      pushConstants.cascadeIndex = -1;
+      pushConstants.meshIndex = -1;
+      fill_gpu_addresses(ctx);
+
+      vkCmdPushConstants(
+          cmd, ctx->pipelineLayout,
+          VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT |
+              VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+          0, sizeof(PushConstants), &pushConstants);
+      obs_profile_count_draw(ctx, 1, 3, 0);
+      vkCmdDraw(cmd, 3, 1, 0, 0); // Raymarch Fullscreen Triangle!
+    }
+
+    if (lineVertexCount > 0) {
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        ctx->graphicsPipelineLine);
+
+      // RE-BIND descriptor sets because the skybox pipeline disrupted them!
+      VkDescriptorSet gltfSets[4] = {
+          ctx->descriptorSets[ctx->currentFrame][view],
+          ctx->bindlessSet,
+          ctx->bindlessSet, /* set=2 placeholder — no shader reads this slot */
+          ctx->lightingSets[ctx->currentFrame],
+      };
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                              ctx->pipelineLayout, 0, 4, gltfSets, 0, NULL);
+
+      line_renderer_draw(cmd);
+    }
   }
   profile_stage(ctx, cmd, OBS_GPU_PROFILE_MAIN_FORWARD, 1);
 }
 
-static void execute_2d_editor_pass(VkCommandBuffer cmd, void *user_data) {
-  VulkanContext *ctx = user_data;
-  VkViewport viewport = {.width = (float)ctx->drawExtent.width,
-                         .height = (float)ctx->drawExtent.height,
-                         .minDepth = 0.0f,
-                         .maxDepth = 1.0f};
-  VkRect2D scissor = {{0, 0}, ctx->drawExtent};
+static void set_full_frame_viewport_scissor(VkCommandBuffer cmd,
+                                            VkExtent2D extent) {
+  const VkViewport viewport = {.width = (float)extent.width,
+                               .height = (float)extent.height,
+                               .minDepth = 0.0f,
+                               .maxDepth = 1.0f};
+  const VkRect2D scissor = {{0, 0}, extent};
   vkCmdSetViewport(cmd, 0, 1, &viewport);
   vkCmdSetScissor(cmd, 0, 1, &scissor);
+}
+
+static void execute_2d_editor_pass(VkCommandBuffer cmd, void *user_data) {
+  VulkanContext *ctx = user_data;
+  /* Scene views use pane-sized Vulkan viewports. Editor panels, selection
+   * marquees, toasts, and modelines are frame-wide UI and must not inherit
+   * the final pane's viewport or scissor. */
+  set_full_frame_viewport_scissor(cmd, ctx->drawExtent);
   profile_stage(ctx, cmd, OBS_GPU_PROFILE_UI, 0);
   renderer2D_draw(cmd);
   profile_stage(ctx, cmd, OBS_GPU_PROFILE_UI, 1);
@@ -2649,14 +2688,17 @@ static void createBuffer(VulkanContext *ctx, VkDeviceSize size,
 }
 
 void createUniformBuffer(VulkanContext *ctx) {
-  for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-    createBuffer(ctx, sizeof(UniformBufferObject),
-                 VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                     VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                 &ctx->uniformBuffers[i], &ctx->uniformBuffersMemory[i]);
-    vkMapMemory(ctx->device, ctx->uniformBuffersMemory[i], 0,
-                sizeof(UniformBufferObject), 0, &ctx->uboMapped[i]);
+  for (uint32_t frame = 0; frame < MAX_FRAMES_IN_FLIGHT; frame++) {
+    for (uint32_t view = 0; view < OBS_MAX_RENDER_VIEWS; view++) {
+      createBuffer(ctx, sizeof(UniformBufferObject),
+                   VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                       VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                   &ctx->uniformBuffers[frame][view],
+                   &ctx->uniformBuffersMemory[frame][view]);
+      vkMapMemory(ctx->device, ctx->uniformBuffersMemory[frame][view], 0,
+                  sizeof(UniformBufferObject), 0, &ctx->uboMapped[frame][view]);
+    }
   }
 }
 
@@ -2666,21 +2708,38 @@ void updateUniformBuffer(VulkanContext *ctx) {
   uint32_t prevFrame =
       (ctx->currentFrame + MAX_FRAMES_IN_FLIGHT - 1) % MAX_FRAMES_IN_FLIGHT;
   UniformBufferObject *prev_ubo =
-      (UniformBufferObject *)ctx->uboMapped[prevFrame];
+      (UniformBufferObject *)ctx->uboMapped[prevFrame][0];
   glm_mat4_copy(prev_ubo->vp, CTX_LIGHTING(ctx)->prev_vp);
   CTX_LIGHTING(ctx)->hzbValid =
       ctx->primary && ctx->primary->hzbValid[prevFrame];
 
-  UniformBufferObject ubo;
-  glm_mat4_copy(camera.view_matrix, ubo.view);
-  glm_mat4_copy(camera.projection_matrix, ubo.proj);
-  glm_mat4_mul(camera.projection_matrix, camera.view_matrix, ubo.vp);
-  ubo.cameraPos[0] = camera.position[0];
-  ubo.cameraPos[1] = camera.position[1];
-  ubo.cameraPos[2] = camera.position[2];
-  ubo.cameraPos[3] = 0.0f;
-  ubo.time = ctx->headless ? 0.0f : (float)glfwGetTime();
-  memcpy(ctx->uboMapped[ctx->currentFrame], &ubo, sizeof(ubo));
+  uint32_t view_count = ctx->renderViewCount ? ctx->renderViewCount : 1;
+  if (view_count > OBS_MAX_RENDER_VIEWS)
+    view_count = OBS_MAX_RENDER_VIEWS;
+  for (uint32_t view = 0; view < view_count; view++) {
+    UniformBufferObject ubo;
+    const mat4 *view_matrix = ctx->renderViewCount
+                                  ? &ctx->renderViews[view].view
+                                  : &camera.view_matrix;
+    const mat4 *projection_matrix = ctx->renderViewCount
+                                        ? &ctx->renderViews[view].projection
+                                        : &camera.projection_matrix;
+    const vec3 *position = ctx->renderViewCount
+                               ? &ctx->renderViews[view].position
+                               : &camera.position;
+    glm_mat4_copy(*view_matrix, ubo.view);
+    glm_mat4_copy(*projection_matrix, ubo.proj);
+    glm_mat4_mul(*projection_matrix, *view_matrix, ubo.vp);
+    ubo.cameraPos[0] = (*position)[0];
+    ubo.cameraPos[1] = (*position)[1];
+    ubo.cameraPos[2] = (*position)[2];
+    ubo.cameraPos[3] = 0.0f;
+    ubo.time = ctx->headless ? 0.0f : (float)glfwGetTime();
+    memcpy(ctx->uboMapped[ctx->currentFrame][view], &ubo, sizeof(ubo));
+  }
+  for (uint32_t view = view_count; view < OBS_MAX_RENDER_VIEWS; view++)
+    memcpy(ctx->uboMapped[ctx->currentFrame][view],
+           ctx->uboMapped[ctx->currentFrame][0], sizeof(UniformBufferObject));
 }
 
 /// Record command buffer
@@ -2708,10 +2767,11 @@ static void finish_color_output(VulkanContext *ctx, ObsWindow *w,
     profile_stage(ctx, cmd, OBS_GPU_PROFILE_READBACK, 0);
     VkBufferImageCopy copy = {
         .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-        .imageExtent = {w->swapChainExtent.width, w->swapChainExtent.height, 1}};
+        .imageExtent = {w->swapChainExtent.width, w->swapChainExtent.height,
+                        1}};
     vkCmdCopyImageToBuffer(cmd, w->swapChainImages[imageIndex],
-                          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                          w->rawReadbackBuffer[ctx->currentFrame], 1, &copy);
+                           VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           w->rawReadbackBuffer[ctx->currentFrame], 1, &copy);
     VkBufferMemoryBarrier host_read = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
         .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -2721,8 +2781,8 @@ static void finish_color_output(VulkanContext *ctx, ObsWindow *w,
         .buffer = w->rawReadbackBuffer[ctx->currentFrame],
         .size = VK_WHOLE_SIZE};
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         VK_PIPELINE_STAGE_HOST_BIT, 0, 0, NULL, 1,
-                         &host_read, 0, NULL);
+                         VK_PIPELINE_STAGE_HOST_BIT, 0, 0, NULL, 1, &host_read,
+                         0, NULL);
     profile_stage(ctx, cmd, OBS_GPU_PROFILE_READBACK, 1);
   }
 }
@@ -2782,10 +2842,10 @@ void recordCommandBuffer(VulkanContext *ctx, ObsWindow *w,
     }
     rg_reset(ctx->renderGraph);
     RgResId swapchain = rg_import_acquired_image(
-        ctx->renderGraph, "2DEditorSwapchain",
-        w->swapChainImages[imageIndex], w->swapChainImageViews[imageIndex],
-        w->swapChainImageFormat, w->swapChainExtent.width,
-        w->swapChainExtent.height, VK_IMAGE_LAYOUT_UNDEFINED);
+        ctx->renderGraph, "2DEditorSwapchain", w->swapChainImages[imageIndex],
+        w->swapChainImageViews[imageIndex], w->swapChainImageFormat,
+        w->swapChainExtent.width, w->swapChainExtent.height,
+        VK_IMAGE_LAYOUT_UNDEFINED);
     RgPass *ui = rg_add_pass(ctx->renderGraph, "2DEditor");
     bool admitted = ui && swapchain != RG_INVALID_ID;
     if (admitted && ctx->rasterizationSamples != VK_SAMPLE_COUNT_1_BIT) {
@@ -2796,15 +2856,14 @@ void recordCommandBuffer(VulkanContext *ctx, ObsWindow *w,
           w->swapChainExtent.width, w->swapChainExtent.height,
           VK_IMAGE_LAYOUT_UNDEFINED, ctx->rasterizationSamples);
       admitted = multisample != RG_INVALID_ID &&
-          rg_pass_color_attachment_resolve(ui, multisample, swapchain, true,
-                                           ctx->clearColor);
+                 rg_pass_color_attachment_resolve(ui, multisample, swapchain,
+                                                  true, ctx->clearColor);
     } else if (admitted) {
       admitted = rg_pass_color_attachment(ui, swapchain, true, ctx->clearColor);
     }
     if (admitted)
       rg_pass_execute(ui, execute_2d_editor_pass, ctx);
-    if (!admitted ||
-        !rg_execute_checked(ctx->renderGraph, cmd)) {
+    if (!admitted || !rg_execute_checked(ctx->renderGraph, cmd)) {
       fprintf(stderr, "Invalid 2D frame render graph: %s\n",
               rg_result_name(rg_status(ctx->renderGraph)));
       exit(EXIT_FAILURE);
@@ -2865,8 +2924,8 @@ void recordCommandBuffer(VulkanContext *ctx, ObsWindow *w,
       if (m->megaBaseVertex == UINT32_MAX &&
           m->dynamicBaseVertex != UINT32_MAX) {
         cmds[i].vertexOffset =
-            (int32_t)(ctx->megaVertexBufferOffset +
-                      dynamic_frame_base + m->dynamicBaseVertex);
+            (int32_t)(ctx->megaVertexBufferOffset + dynamic_frame_base +
+                      m->dynamicBaseVertex);
       }
     }
   }
@@ -2990,9 +3049,8 @@ void recordCommandBuffer(VulkanContext *ctx, ObsWindow *w,
   const bool shadowKeyValid =
       obs_shadow_cache_build_key(scene, CTX_LIGHTING(ctx), shadow_map_enabled,
                                  ctx->indirectDrawCount, &shadowKey);
-  ctx->shadowCacheReuse =
-      shadowKeyValid && ctx->shadowCacheValid[frameSlot] &&
-      ctx->shadowCacheKey[frameSlot] == shadowKey;
+  ctx->shadowCacheReuse = shadowKeyValid && ctx->shadowCacheValid[frameSlot] &&
+                          ctx->shadowCacheKey[frameSlot] == shadowKey;
   ctx->shadowCachePending = true;
   ctx->shadowCachePendingInvalidate = !shadowKeyValid;
   ctx->shadowCachePendingFrameSlot = frameSlot;
@@ -3007,8 +3065,7 @@ void recordCommandBuffer(VulkanContext *ctx, ObsWindow *w,
   rg_pass_read_buffer(shadowPass, indirectBuf,
                       VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
                       VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
-  rg_pass_depth_attachment(shadowPass, shadowAtlasId,
-                           !ctx->shadowCacheReuse);
+  rg_pass_depth_attachment(shadowPass, shadowAtlasId, !ctx->shadowCacheReuse);
   rg_pass_execute(shadowPass, execute_shadow_pass, ctx);
   // 4. Define Main Geometry Pass
 
@@ -3146,118 +3203,135 @@ void recordCommandBuffer(VulkanContext *ctx, ObsWindow *w,
                                   .pDepthAttachment = &depthAtt};
 
     profile_stage(ctx, cmd, OBS_GPU_PROFILE_TRANSPARENT_WIREFRAME, 0);
-    vkCmdBeginRendering(cmd, &renderInfo);
 
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                      ctx->graphicsPipeline);
-    VkDescriptorSet gltfSets[4] = {ctx->descriptorSets[ctx->currentFrame],
-                                   ctx->bindlessSet, ctx->bindlessSet,
-                                   ctx->lightingSets[ctx->currentFrame]};
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            ctx->pipelineLayout, 0, 4, gltfSets, 0, NULL);
+    const uint32_t view_count = ctx->renderViewCount ? ctx->renderViewCount : 1;
+    for (uint32_t view = 0; view < view_count; view++) {
+      const ObsRenderView *render_view =
+          ctx->renderViewCount ? &ctx->renderViews[view] : NULL;
+      VkViewport viewport = {
+          .x = render_view ? render_view->x : 0.0f,
+          .y = render_view ? render_view->y : 0.0f,
+          .width = render_view ? render_view->width
+                               : (float)w->swapChainExtent.width,
+          .height = render_view ? render_view->height
+                                : (float)w->swapChainExtent.height,
+          .minDepth = 0.0f,
+          .maxDepth = 1.0f};
+      VkRect2D scissor = render_view_scissor(render_view, w->swapChainExtent);
+      vkCmdSetViewport(cmd, 0, 1, &viewport);
+      vkCmdSetScissor(cmd, 0, 1, &scissor);
+      vkCmdBeginRendering(cmd, &renderInfo);
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        ctx->graphicsPipeline);
+      VkDescriptorSet gltfSets[4] = {
+          ctx->descriptorSets[ctx->currentFrame][view], ctx->bindlessSet,
+          ctx->bindlessSet, ctx->lightingSets[ctx->currentFrame]};
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                              ctx->pipelineLayout, 0, 4, gltfSets, 0, NULL);
 
-    //  CRITICAL FIX: line_renderer_draw (executed in the main pass) corrupted
-    //  the global
-    // pushConstants state (setting meshIndex > 0 and pointing to the line
-    // vertex buffer). We MUST restore the state to use indirect instances and
-    // the mega buffer before drawing glass!
-    pushConstants.cascadeIndex = -1;
-    pushConstants.meshIndex = -1;
-    fill_gpu_addresses(ctx);
+      //  CRITICAL FIX: line_renderer_draw (executed in the main pass) corrupted
+      //  the global
+      // pushConstants state (setting meshIndex > 0 and pointing to the line
+      // vertex buffer). We MUST restore the state to use indirect instances and
+      // the mega buffer before drawing glass!
+      pushConstants.cascadeIndex = -1;
+      pushConstants.meshIndex = -1;
+      fill_gpu_addresses(ctx);
 
-    if (pfnCmdDrawMeshTasksEXT) {
-      for (uint32_t stream = 1; stream <= 2; stream++) {
-        for (uint32_t i = 0; i < scene->meshes.count; i++) {
-          Mesh *m = &scene->meshes.items[i];
-          if (!m->visible || m->meshletCount == 0)
-            continue;
-          if (m->megaBaseMeshlet == UINT32_MAX)
-            continue;
-          if (m->megaBaseVertex == UINT32_MAX)
-            continue;
+      if (pfnCmdDrawMeshTasksEXT) {
+        for (uint32_t stream = 1; stream <= 2; stream++) {
+          for (uint32_t i = 0; i < scene->meshes.count; i++) {
+            Mesh *m = &scene->meshes.items[i];
+            if (!m->visible || m->meshletCount == 0)
+              continue;
+            if (m->megaBaseMeshlet == UINT32_MAX)
+              continue;
+            if (m->megaBaseVertex == UINT32_MAX)
+              continue;
 
-          bool isTransmission = m->transmissionFactor > 0.0f;
-          bool isBlend = m->alpha_mode == 2 && !isTransmission;
+            bool isTransmission = m->transmissionFactor > 0.0f;
+            bool isBlend = m->alpha_mode == 2 && !isTransmission;
 
-          if (stream == 1 && !isTransmission)
-            continue;
-          if (stream == 2 && !isBlend)
-            continue;
-          if (m->wireframe)
-            continue;
+            if (stream == 1 && !isTransmission)
+              continue;
+            if (stream == 2 && !isBlend)
+              continue;
+            if (m->wireframe)
+              continue;
 
-          pushConstants.meshIndex = i;
-          vkCmdPushConstants(
-              cmd, ctx->pipelineLayout,
-              VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT |
-                  VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-              0, sizeof(PushConstants), &pushConstants);
+            pushConstants.meshIndex = i;
+            vkCmdPushConstants(
+                cmd, ctx->pipelineLayout,
+                VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT |
+                    VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                0, sizeof(PushConstants), &pushConstants);
 
-          uint32_t taskGroups = (m->meshletCount + 31) / 32;
-          obs_profile_count_mesh_tasks(ctx, taskGroups, 1, 1);
-          pfnCmdDrawMeshTasksEXT(cmd, taskGroups, 1, 1);
+            uint32_t taskGroups = (m->meshletCount + 31) / 32;
+            obs_profile_count_mesh_tasks(ctx, taskGroups, 1, 1);
+            pfnCmdDrawMeshTasksEXT(cmd, taskGroups, 1, 1);
+          }
         }
       }
+
+      // --- Stream 3: Wireframe Pass ---
+      // Uses the legacy vertex pipeline (pbr.vert) with polygon mode LINE.
+      // Mesh shaders do not support polygon mode overrides, so this path is
+      // intentionally kept on the traditional vertex pipeline.
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        graphicsPipelineWireframe);
+      vkCmdSetLineWidth(cmd, 1.0f);
+      // Negative depth bias floats wireframe lines in front of the surface,
+      // eliminating z-fighting without modifying actual depth writes (which are
+      // OFF).
+      vkCmdSetDepthBias(cmd, -1.0f, 0.0f, -1.0f);
+      vkCmdBindIndexBuffer(cmd, ctx->megaIndexBuffer, 0, VK_INDEX_TYPE_UINT32);
+
+      // Re-bind descriptor sets: the graphicsPipelineWireframe uses
+      // pipelineLayout (same as the main 3D layout) but the previous
+      // skybox/transmission bind may have used a different layout, corrupting
+      // the binding state.
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                              ctx->pipelineLayout, 0, 4, gltfSets, 0, NULL);
+
+      for (uint32_t i = 0; i < scene->meshes.count; i++) {
+        Mesh *m = &scene->meshes.items[i];
+        if (!m->visible || !m->wireframe)
+          continue;
+
+        // PVP wireframe: indices in the mega index buffer are LOCAL (0-based
+        // within the mesh's vertex block), not absolute mega-buffer addresses.
+        // vertexOffset = megaBaseVertex shifts every fetched index into the
+        // correct absolute slot: gl_VertexIndex = localIndex + megaBaseVertex.
+        //
+        // For dynamic/non-indexed meshes: use the pre-filled linear identity
+        // index buffer at firstIndex=0 with vertexOffset=megaBaseVertex,
+        // giving gl_VertexIndex = k + megaBaseVertex = absolute vertex address.
+        uint32_t index_count =
+            (m->indexCount > 0) ? m->indexCount : m->vertexCount;
+        uint32_t first_index =
+            (m->megaBaseIndex != UINT32_MAX) ? m->megaBaseIndex : 0;
+        int32_t vert_offset =
+            (int32_t)((m->megaBaseVertex != UINT32_MAX)
+                          ? m->megaBaseVertex
+                          : (ctx->megaVertexBufferOffset + dynamic_frame_base +
+                             m->dynamicBaseVertex));
+
+        pushConstants.meshIndex = (int)i;
+        pushConstants.cascadeIndex = -1;
+        fill_gpu_addresses(ctx);
+        vkCmdPushConstants(
+            cmd, ctx->pipelineLayout,
+            VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT |
+                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+            0, sizeof(PushConstants), &pushConstants);
+
+        // firstInstance = i so pbr.vert gl_BaseInstanceARB fallback also works
+        obs_profile_count_draw(ctx, 1, 0, index_count);
+        vkCmdDrawIndexed(cmd, index_count, 1, first_index, vert_offset, i);
+      }
+
+      vkCmdEndRendering(cmd);
     }
-
-    // --- Stream 3: Wireframe Pass ---
-    // Uses the legacy vertex pipeline (pbr.vert) with polygon mode LINE.
-    // Mesh shaders do not support polygon mode overrides, so this path is
-    // intentionally kept on the traditional vertex pipeline.
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                      graphicsPipelineWireframe);
-    vkCmdSetLineWidth(cmd, 1.0f);
-    // Negative depth bias floats wireframe lines in front of the surface,
-    // eliminating z-fighting without modifying actual depth writes (which are
-    // OFF).
-    vkCmdSetDepthBias(cmd, -1.0f, 0.0f, -1.0f);
-    vkCmdBindIndexBuffer(cmd, ctx->megaIndexBuffer, 0, VK_INDEX_TYPE_UINT32);
-
-    // Re-bind descriptor sets: the graphicsPipelineWireframe uses
-    // pipelineLayout (same as the main 3D layout) but the previous
-    // skybox/transmission bind may have used a different layout, corrupting the
-    // binding state.
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            ctx->pipelineLayout, 0, 4, gltfSets, 0, NULL);
-
-    for (uint32_t i = 0; i < scene->meshes.count; i++) {
-      Mesh *m = &scene->meshes.items[i];
-      if (!m->visible || !m->wireframe)
-        continue;
-
-      // PVP wireframe: indices in the mega index buffer are LOCAL (0-based
-      // within the mesh's vertex block), not absolute mega-buffer addresses.
-      // vertexOffset = megaBaseVertex shifts every fetched index into the
-      // correct absolute slot: gl_VertexIndex = localIndex + megaBaseVertex.
-      //
-      // For dynamic/non-indexed meshes: use the pre-filled linear identity
-      // index buffer at firstIndex=0 with vertexOffset=megaBaseVertex,
-      // giving gl_VertexIndex = k + megaBaseVertex = absolute vertex address.
-      uint32_t index_count =
-          (m->indexCount > 0) ? m->indexCount : m->vertexCount;
-      uint32_t first_index =
-          (m->megaBaseIndex != UINT32_MAX) ? m->megaBaseIndex : 0;
-      int32_t vert_offset =
-          (int32_t)((m->megaBaseVertex != UINT32_MAX)
-                        ? m->megaBaseVertex
-                        : (ctx->megaVertexBufferOffset +
-                           dynamic_frame_base + m->dynamicBaseVertex));
-
-      pushConstants.meshIndex = (int)i;
-      pushConstants.cascadeIndex = -1;
-      fill_gpu_addresses(ctx);
-      vkCmdPushConstants(
-          cmd, ctx->pipelineLayout,
-          VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT |
-              VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-          0, sizeof(PushConstants), &pushConstants);
-
-      // firstInstance = i so pbr.vert gl_BaseInstanceARB fallback also works
-      obs_profile_count_draw(ctx, 1, 0, index_count);
-      vkCmdDrawIndexed(cmd, index_count, 1, first_index, vert_offset, i);
-    }
-
-    vkCmdEndRendering(cmd);
     profile_stage(ctx, cmd, OBS_GPU_PROFILE_TRANSPARENT_WIREFRAME, 1);
   }
   obs_frame_profile_command_scope_end(OBS_FRAME_COMMAND_TRANSPARENCY,
@@ -3304,6 +3378,10 @@ void recordCommandBuffer(VulkanContext *ctx, ObsWindow *w,
   uint64_t cpu_ui_start = obs_frame_profile_command_scope_begin();
   profile_stage(ctx, cmd, OBS_GPU_PROFILE_UI, 0);
   vkCmdBeginRendering(cmd, &uiRenderInfo);
+  /* The direct command-buffer path does not pass through
+   * execute_2d_editor_pass; restore full-frame state after the final scene
+   * pane so UI geometry is neither clipped nor scaled to that pane. */
+  set_full_frame_viewport_scissor(cmd, w->swapChainExtent);
   renderer2D_draw(cmd);
   vkCmdEndRendering(cmd);
   profile_stage(ctx, cmd, OBS_GPU_PROFILE_UI, 1);
@@ -4051,12 +4129,15 @@ void cleanup(VulkanContext *ctx) {
   }
 
   /* per-frame uniform buffers - unmap then destroy */
-  for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-    if (ctx->uboMapped[i]) {
-      vkUnmapMemory(ctx->device, ctx->uniformBuffersMemory[i]);
-      ctx->uboMapped[i] = NULL;
+  for (uint32_t frame = 0; frame < MAX_FRAMES_IN_FLIGHT; frame++) {
+    for (uint32_t view = 0; view < OBS_MAX_RENDER_VIEWS; view++) {
+      if (ctx->uboMapped[frame][view]) {
+        vkUnmapMemory(ctx->device, ctx->uniformBuffersMemory[frame][view]);
+        ctx->uboMapped[frame][view] = NULL;
+      }
+      CLEANUP_BUFFER(uniformBuffers[frame][view],
+                     uniformBuffersMemory[frame][view]);
     }
-    CLEANUP_BUFFER(uniformBuffers[i], uniformBuffersMemory[i]);
   }
   if (ctx->descriptorPool) {
     vkDestroyDescriptorPool(ctx->device, ctx->descriptorPool, NULL);
@@ -4221,6 +4302,82 @@ void copyBuffer(VkDevice device, VkCommandPool pool, VkQueue queue,
       .srcOffset = srcOffset, .dstOffset = dstOffset, .size = size};
   vkCmdCopyBuffer(cmd, src, dst, 1, &region);
   endSingleTimeCommands(device, pool, queue, cmd);
+}
+
+bool megaBufferReadbackRange(VulkanContext *ctx, VkBuffer source,
+                             VkDeviceSize source_offset, VkDeviceSize size,
+                             void *out_data) {
+  if (!ctx || !ctx->device || !ctx->commandPool || !ctx->graphicsQueue ||
+      source == VK_NULL_HANDLE || !size || !out_data ||
+      vkDeviceWaitIdle(ctx->device) != VK_SUCCESS)
+    return false;
+  VkBuffer staging = VK_NULL_HANDLE;
+  VkDeviceMemory memory = VK_NULL_HANDLE;
+  createBuffer(ctx, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                   VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+               &staging, &memory);
+  if (staging == VK_NULL_HANDLE || memory == VK_NULL_HANDLE)
+    return false;
+  copyBuffer(ctx->device, ctx->commandPool, ctx->graphicsQueue, source, staging,
+             size, source_offset, 0);
+  void *mapped = NULL;
+  const VkResult result = vkMapMemory(ctx->device, memory, 0, size, 0, &mapped);
+  if (result == VK_SUCCESS && mapped)
+    memcpy(out_data, mapped, (size_t)size);
+  if (mapped)
+    vkUnmapMemory(ctx->device, memory);
+  vkDestroyBuffer(ctx->device, staging, NULL);
+  vkFreeMemory(ctx->device, memory, NULL);
+  return result == VK_SUCCESS && mapped != NULL;
+}
+
+bool megaBufferUpdateStagingCreate(VulkanContext *ctx, VkDeviceSize capacity,
+                                   MegaBufferUpdateStaging *staging) {
+  if (!ctx || !ctx->device || !capacity || !staging)
+    return false;
+  *staging = (MegaBufferUpdateStaging){0};
+  createBuffer(ctx, capacity, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                   VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+               &staging->buffer, &staging->memory);
+  if (staging->buffer == VK_NULL_HANDLE || staging->memory == VK_NULL_HANDLE ||
+      vkMapMemory(ctx->device, staging->memory, 0, capacity, 0,
+                  &staging->mapped) != VK_SUCCESS ||
+      !staging->mapped) {
+    megaBufferUpdateStagingDestroy(ctx, staging);
+    return false;
+  }
+  staging->capacity = capacity;
+  return true;
+}
+
+void megaBufferUpdateStagingDestroy(VulkanContext *ctx,
+                                    MegaBufferUpdateStaging *staging) {
+  if (!ctx || !ctx->device || !staging)
+    return;
+  if (staging->mapped && staging->memory != VK_NULL_HANDLE)
+    vkUnmapMemory(ctx->device, staging->memory);
+  if (staging->buffer != VK_NULL_HANDLE)
+    vkDestroyBuffer(ctx->device, staging->buffer, NULL);
+  if (staging->memory != VK_NULL_HANDLE)
+    vkFreeMemory(ctx->device, staging->memory, NULL);
+  *staging = (MegaBufferUpdateStaging){0};
+}
+
+bool megaBufferWriteRangeStaged(VulkanContext *ctx,
+                                MegaBufferUpdateStaging *staging,
+                                VkBuffer destination,
+                                VkDeviceSize destination_offset,
+                                VkDeviceSize size, const void *data) {
+  if (!ctx || !staging || !staging->mapped || !staging->capacity ||
+      destination == VK_NULL_HANDLE || !size || size > staging->capacity ||
+      !data || vkDeviceWaitIdle(ctx->device) != VK_SUCCESS)
+    return false;
+  memcpy(staging->mapped, data, (size_t)size);
+  copyBuffer(ctx->device, ctx->commandPool, ctx->graphicsQueue, staging->buffer,
+             destination, size, 0, destination_offset);
+  return true;
 }
 
 static VkDeviceSize geometry_growth_capacity(VkDeviceSize current,
@@ -6692,6 +6849,14 @@ void markMeshesSSBODirty(VulkanContext *ctx) {
   }
 }
 
+void markMeshSSBOFrameDirty(VulkanContext *ctx, uint32_t frame_index) {
+  if (!ctx || !ctx->meshDirtyBits || frame_index >= MAX_FRAMES_IN_FLIGHT)
+    return;
+  const uint32_t words = ctx->meshDirtyCapacity / 64;
+  for (uint32_t word = 0; word < words; ++word)
+    ctx->meshDirtyBits[word * MAX_FRAMES_IN_FLIGHT + frame_index] = UINT64_MAX;
+}
+
 void markMeshDirty(VulkanContext *ctx, uint32_t meshIndex) {
   uint32_t word = meshIndex / 64;
   uint64_t bit = 1ULL << (meshIndex % 64);
@@ -6745,8 +6910,8 @@ void updateMeshSSBOAndIndirect(VulkanContext *ctx, Meshes *meshes) {
       cmds[i].vertexOffset = (int32_t)m->megaBaseVertex;
     } else {
       cmds[i].vertexOffset =
-          (int32_t)(ctx->megaVertexBufferOffset +
-                    dynamic_frame_base + m->dynamicBaseVertex);
+          (int32_t)(ctx->megaVertexBufferOffset + dynamic_frame_base +
+                    m->dynamicBaseVertex);
     }
 
     // DOD ARCHITECTURE: The firstInstance points to the completely STATIC SSBO
@@ -7068,8 +7233,7 @@ static bool ibl_half_storage_supported(VulkanContext *ctx) {
       VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT |
       VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
       VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
-      VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
-      VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+      VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
   return (properties.optimalTilingFeatures & required) == required;
 }
 
@@ -7105,8 +7269,7 @@ bool loadIBL(VulkanContext *ctx, const char *hdr_path) {
 
   FILE *f = fopen(cache_path, "rb");
   uint32_t magic = 0;
-  if (f && fread(&magic, sizeof(magic), 1, f) == 1 &&
-      magic == cache_magic) {
+  if (f && fread(&magic, sizeof(magic), 1, f) == 1 && magic == cache_magic) {
     fprintf(stdout,
             "\033[32m[IBL] Cache Hit (ZERO-COPY Environment Map): %s\033[0m\n",
             cache_path);
@@ -7124,17 +7287,17 @@ bool loadIBL(VulkanContext *ctx, const char *hdr_path) {
                      VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                          VK_IMAGE_USAGE_SAMPLED_BIT,
                      &ctx->iblIrradianceImage, &ctx->iblIrradianceMemory);
-    ctx->iblIrradianceView = create_ibl_view(
-        ctx, ctx->iblIrradianceImage, ibl_format, VK_IMAGE_VIEW_TYPE_CUBE, 0, 1,
-        6);
+    ctx->iblIrradianceView =
+        create_ibl_view(ctx, ctx->iblIrradianceImage, ibl_format,
+                        VK_IMAGE_VIEW_TYPE_CUBE, 0, 1, 6);
 
     create_ibl_image(ctx, 128, 128, 5, 6, ibl_format,
                      VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                          VK_IMAGE_USAGE_SAMPLED_BIT,
                      &ctx->iblPrefilterImage, &ctx->iblPrefilterMemory);
-    ctx->iblPrefilterView = create_ibl_view(ctx, ctx->iblPrefilterImage,
-                                            ibl_format,
-                                            VK_IMAGE_VIEW_TYPE_CUBE, 0, 5, 6);
+    ctx->iblPrefilterView =
+        create_ibl_view(ctx, ctx->iblPrefilterImage, ibl_format,
+                        VK_IMAGE_VIEW_TYPE_CUBE, 0, 5, 6);
 
     create_ibl_image(ctx, 512, 512, 1, 1, brdfFmt,
                      VK_IMAGE_USAGE_TRANSFER_DST_BIT |
@@ -7262,12 +7425,10 @@ bool loadIBL(VulkanContext *ctx, const char *hdr_path) {
                    VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                        VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                    &envImg, &envMem);
-  VkImageView envCubeView =
-      create_ibl_view(ctx, envImg, ibl_format, VK_IMAGE_VIEW_TYPE_CUBE, 0, 1,
-                      6);
-  VkImageView envArrayView =
-      create_ibl_view(ctx, envImg, ibl_format, VK_IMAGE_VIEW_TYPE_2D_ARRAY, 0,
-                      1, 6);
+  VkImageView envCubeView = create_ibl_view(ctx, envImg, ibl_format,
+                                            VK_IMAGE_VIEW_TYPE_CUBE, 0, 1, 6);
+  VkImageView envArrayView = create_ibl_view(
+      ctx, envImg, ibl_format, VK_IMAGE_VIEW_TYPE_2D_ARRAY, 0, 1, 6);
 
   // 3. Final IBL Images
   destroyIBL(ctx);
@@ -7275,9 +7436,9 @@ bool loadIBL(VulkanContext *ctx, const char *hdr_path) {
                    VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                        VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                    &ctx->iblIrradianceImage, &ctx->iblIrradianceMemory);
-  ctx->iblIrradianceView = create_ibl_view(ctx, ctx->iblIrradianceImage,
-                                           ibl_format,
-                                           VK_IMAGE_VIEW_TYPE_CUBE, 0, 1, 6);
+  ctx->iblIrradianceView =
+      create_ibl_view(ctx, ctx->iblIrradianceImage, ibl_format,
+                      VK_IMAGE_VIEW_TYPE_CUBE, 0, 1, 6);
   VkImageView irradArrayView =
       create_ibl_view(ctx, ctx->iblIrradianceImage, ibl_format,
                       VK_IMAGE_VIEW_TYPE_2D_ARRAY, 0, 1, 6);
@@ -7286,9 +7447,9 @@ bool loadIBL(VulkanContext *ctx, const char *hdr_path) {
                    VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                        VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                    &ctx->iblPrefilterImage, &ctx->iblPrefilterMemory);
-  ctx->iblPrefilterView = create_ibl_view(ctx, ctx->iblPrefilterImage,
-                                          ibl_format,
-                                          VK_IMAGE_VIEW_TYPE_CUBE, 0, 5, 6);
+  ctx->iblPrefilterView =
+      create_ibl_view(ctx, ctx->iblPrefilterImage, ibl_format,
+                      VK_IMAGE_VIEW_TYPE_CUBE, 0, 5, 6);
   VkImageView prefArrayViews[5];
   for (uint32_t i = 0; i < 5; i++)
     prefArrayViews[i] = create_ibl_view(ctx, ctx->iblPrefilterImage, ibl_format,
@@ -7354,11 +7515,11 @@ bool loadIBL(VulkanContext *ctx, const char *hdr_path) {
   vkCreatePipelineLayout(ctx->device, &plciGen, NULL, &pipeLayoutGen);
   vkCreatePipelineLayout(ctx->device, &plciLut, NULL, &pipeLayoutLut);
 
-  const uint8_t *eq_code = use_half_storage ? equirect2cube_fp16_comp_spv
-                                             : equirect2cube_comp_spv;
-  const size_t eq_code_size =
-      use_half_storage ? sizeof(equirect2cube_fp16_comp_spv)
-                       : sizeof(equirect2cube_comp_spv);
+  const uint8_t *eq_code =
+      use_half_storage ? equirect2cube_fp16_comp_spv : equirect2cube_comp_spv;
+  const size_t eq_code_size = use_half_storage
+                                  ? sizeof(equirect2cube_fp16_comp_spv)
+                                  : sizeof(equirect2cube_comp_spv);
   const uint8_t *irr_code =
       use_half_storage ? irradiance_fp16_comp_spv : irradiance_comp_spv;
   const size_t irr_code_size = use_half_storage
@@ -7369,8 +7530,7 @@ bool loadIBL(VulkanContext *ctx, const char *hdr_path) {
   const size_t pref_code_size = use_half_storage
                                     ? sizeof(prefilter_fp16_comp_spv)
                                     : sizeof(prefilter_comp_spv);
-  VkShaderModule modEq =
-      createShaderModule(ctx->device, eq_code, eq_code_size);
+  VkShaderModule modEq = createShaderModule(ctx->device, eq_code, eq_code_size);
   VkShaderModule modIrr =
       createShaderModule(ctx->device, irr_code, irr_code_size);
   VkShaderModule modPref =

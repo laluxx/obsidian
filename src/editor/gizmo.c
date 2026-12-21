@@ -3,6 +3,7 @@
 #include "context.h"
 #include "easing.h"
 #include "editor.h"
+#include "editor_frames.h"
 #include "gltf_transform_internal.h"
 #include "live_editor.h"
 #include "physics.h"
@@ -40,11 +41,25 @@ extern void markMeshesSSBODirty(void *ctx);
 
 GizmoState gizmo = {0};
 
+bool gizmo_should_render(void) {
+  return gizmo.active && !editor_transform_active();
+}
+
+bool gizmo_scale_center_hit_test(double mouse_x, double mouse_y,
+                                 double center_x, double center_y) {
+  const double radius = GIZMO_SCREEN_SIZE * 0.08 * 1.5;
+  const double dx = mouse_x - center_x;
+  const double dy = mouse_y - center_y;
+  return dx * dx + dy * dy < radius * radius;
+}
+
 // Project a 3-D world point to 2-D screen coordinates.
 // Returns false if the point is behind the camera.
 static bool world_to_screen(vec3 world, vec2 out_screen) {
+  float sx = 0.0f, sy = 0.0f;
   float sw = (float)context.drawExtent.width;
   float sh = (float)context.drawExtent.height;
+  (void)obs_editor_frame_selected_viewport(&sx, &sy, &sw, &sh);
 
   mat4 vp;
   glm_mat4_mul(camera.projection_matrix, camera.view_matrix, vp);
@@ -61,8 +76,8 @@ static bool world_to_screen(vec3 world, vec2 out_screen) {
 
   // Vulkan NDC Y goes down (-1 top, 1 bottom). We want screen Y up (0 bottom,
   // sh top).
-  out_screen[0] = (ndcX * 0.5f + 0.5f) * sw;
-  out_screen[1] = (0.5f - ndcY * 0.5f) * sh;
+  out_screen[0] = sx + (ndcX * 0.5f + 0.5f) * sw;
+  out_screen[1] = sy + (0.5f - ndcY * 0.5f) * sh;
   return true;
 }
 
@@ -70,7 +85,14 @@ static bool world_to_screen(vec3 world, vec2 out_screen) {
 static void screen_to_ray(double sx, double sy, vec3 out_origin, vec3 out_dir) {
   float sw = (float)context.drawExtent.width;
   float sh = (float)context.drawExtent.height;
-
+  float vx = 0.0f, vy = 0.0f;
+  float vw = sw, vh = sh;
+  if (obs_editor_frame_selected_viewport(&vx, &vy, &vw, &vh)) {
+    sx -= vx;
+    sy -= vy;
+    sw = vw;
+    sh = vh;
+  }
   float ndcX = (2.0f * (float)sx / sw) - 1.0f;
   float ndcY = 1.0f - (2.0f * (float)sy / sh);
 
@@ -113,8 +135,20 @@ static bool gizmo_cursor_ray(double x, double y, bool captured, vec3 origin,
   if (!obs_viewport_cursor_pixel(x, y, ww, wh, context.drawExtent.width,
                                  context.drawExtent.height, captured, &p))
     return false;
-  screen_to_ray(p.x, (double)context.drawExtent.height - p.y, origin,
-                direction);
+  float vx = 0.0f, vy = 0.0f;
+  float vw = (float)context.drawExtent.width;
+  float vh = (float)context.drawExtent.height;
+  if (obs_editor_frame_selected_viewport(&vx, &vy, &vw, &vh)) {
+    const double bottom_y = obs_viewport_bottom_y_from_top(
+        (float)p.y, (float)context.drawExtent.height);
+    if (!captured &&
+        (p.x < vx || p.x >= vx + vw || bottom_y < vy || bottom_y > vy + vh))
+      return false;
+  }
+  screen_to_ray(p.x,
+                obs_viewport_bottom_y_from_top(
+                    (float)p.y, (float)context.drawExtent.height),
+                origin, direction);
   return isfinite(origin[0]) && isfinite(origin[1]) && isfinite(origin[2]) &&
          isfinite(direction[0]) && isfinite(direction[1]) &&
          isfinite(direction[2]) && glm_vec3_norm(direction) > 1e-8f;
@@ -170,6 +204,7 @@ static float gizmo_world_scale(vec3 origin) {
   // How many world units correspond to GIZMO_SCREEN_SIZE pixels at this
   // distance?
   float sh = (float)context.drawExtent.height;
+  (void)obs_editor_frame_selected_viewport(NULL, NULL, NULL, &sh);
   // fov_y from projection matrix: P[1][1] = 1/tan(fovy/2)
   float inv_tan_half_fov = camera.projection_matrix[1][1];
   float world_per_pixel = (2.0f * dist) / (sh * inv_tan_half_fov);
@@ -620,6 +655,16 @@ static void gizmo_update_hover(vec3 origin, float scale, double mx, double my) {
   GizmoPart best = GIZMO_PART_NONE;
 
   vec3 ax = {1, 0, 0}, ay = {0, 1, 0}, az = {0, 0, 1};
+  if (gizmo.mode == GIZMO_MODE_SCALE) {
+    vec2 center;
+    if (world_to_screen(origin, center)) {
+      if (gizmo_scale_center_hit_test(mx, my, center[0], center[1])) {
+        gizmo.hovered = GIZMO_PART_XYZ;
+        return;
+      }
+    }
+  }
+
   vec3 tip_x, tip_y, tip_z;
   glm_vec3_copy(origin, tip_x);
   glm_vec3_muladds(ax, scale * GIZMO_ARROW_TIP, tip_x);
@@ -781,8 +826,8 @@ static void gizmo_store_mesh_transform(int mesh_index, Mesh *mesh,
   for (size_t i = 0; i < scene->gltf_instance_count; ++i) {
     GLTFInstance *candidate = &scene->gltf_instances[i];
     if (mesh_index >= (int)candidate->mesh_start_index &&
-        mesh_index < (int)(candidate->mesh_start_index +
-                           candidate->mesh_count)) {
+        mesh_index <
+            (int)(candidate->mesh_start_index + candidate->mesh_count)) {
       instance = candidate;
       break;
     }
@@ -827,8 +872,9 @@ static void apply_drag(int mesh_index, double mx, double my) {
   int sdf_i = g_selected_sdf_index;
   if (mi < 0 && sdf_i < 0)
     return;
-  Mesh *m = (mi >= 0 && mi < (int)scene->meshes.count) ? &scene->meshes.items[mi]
-                                                      : NULL;
+  Mesh *m = (mi >= 0 && mi < (int)scene->meshes.count)
+                ? &scene->meshes.items[mi]
+                : NULL;
 
   OmdlSceneGraph *osg = NULL;
   int32_t bnode_idx = -1;
@@ -1330,19 +1376,20 @@ extern float renderer_read_depth_at(VulkanContext *ctx, uint32_t x, uint32_t y);
 
 static int gizmo_pick_wireframe_mesh(double mouse_x, double mouse_y) {
   vec3 ray_origin, ray_direction;
-  screen_to_ray(mouse_x, mouse_y, ray_origin, ray_direction);
+  screen_to_ray(mouse_x, (double)context.drawExtent.height - mouse_y,
+                ray_origin, ray_direction);
   int best_index = -1;
   float best_distance = INFINITY;
   for (int i = 0; i < (int)scene->meshes.count; ++i) {
-    const Mesh *mesh = &scene->meshes.items[i];
-    if (!mesh->visible || !mesh->wireframe) continue;
+    Mesh *mesh = &scene->meshes.items[i];
+    if (!mesh->visible || !mesh->wireframe)
+      continue;
     vec3 world_min = {INFINITY, INFINITY, INFINITY};
     vec3 world_max = {-INFINITY, -INFINITY, -INFINITY};
     for (int corner = 0; corner < 8; ++corner) {
-      vec4 local = {
-          (corner & 1) ? mesh->aabbMax[0] : mesh->aabbMin[0],
-          (corner & 2) ? mesh->aabbMax[1] : mesh->aabbMin[1],
-          (corner & 4) ? mesh->aabbMax[2] : mesh->aabbMin[2], 1.0f};
+      vec4 local = {(corner & 1) ? mesh->aabbMax[0] : mesh->aabbMin[0],
+                    (corner & 2) ? mesh->aabbMax[1] : mesh->aabbMin[1],
+                    (corner & 4) ? mesh->aabbMax[2] : mesh->aabbMin[2], 1.0f};
       for (int axis = 0; axis < 3; ++axis) {
         float world = 0.0f;
         for (int column = 0; column < 4; ++column)
@@ -1362,12 +1409,12 @@ static int gizmo_pick_wireframe_mesh(double mouse_x, double mouse_y) {
 }
 
 static int gizmo_pick_mesh_internal(double mouse_x, double mouse_y,
-                                    bool additive) {
+                                    bool additive, bool select) {
   float sw = (float)context.drawExtent.width;
   float sh = (float)context.drawExtent.height;
 
   if (mouse_x < 0 || mouse_y < 0 || mouse_x >= sw || mouse_y >= sh) {
-    if (!additive) {
+    if (select && !additive) {
       inspector_deselect();
       gizmo.active = false;
       gizmo.dragging = GIZMO_PART_NONE;
@@ -1381,18 +1428,19 @@ static int gizmo_pick_mesh_internal(double mouse_x, double mouse_y,
 
   // 2. If depth is exactly 1.0f, the ray hit the background sky
   if (depth >= 1.0f) {
-    const int wireframe_index =
-        gizmo_pick_wireframe_mesh(mouse_x, mouse_y);
+    const int wireframe_index = gizmo_pick_wireframe_mesh(mouse_x, mouse_y);
     if (wireframe_index >= 0) {
-      if (additive)
-        (void)hierarchy_select_additive_mesh(wireframe_index);
-      else
-        inspector_select_mesh(wireframe_index);
-      gizmo.active = true;
-      gizmo.dragging = GIZMO_PART_NONE;
+      if (select) {
+        if (additive)
+          (void)hierarchy_select_additive_mesh(wireframe_index);
+        else
+          inspector_select_mesh(wireframe_index);
+        gizmo.active = true;
+        gizmo.dragging = GIZMO_PART_NONE;
+      }
       return wireframe_index;
     }
-    if (!additive) {
+    if (select && !additive) {
       inspector_deselect();
       gizmo.active = false;
       gizmo.dragging = GIZMO_PART_NONE;
@@ -1496,7 +1544,8 @@ static int gizmo_pick_mesh_internal(double mouse_x, double mouse_y,
   int best_sdf = -1;
 
   vec3 ray_ro, ray_rd;
-  screen_to_ray(mouse_x, mouse_y, ray_ro, ray_rd);
+  screen_to_ray(mouse_x, (double)context.drawExtent.height - mouse_y, ray_ro,
+                ray_rd);
 
   for (int i = 0; i < (int)scene->sdf_count; i++) {
     SdfPrimitive *prim = &scene->sdfs[i];
@@ -1532,41 +1581,125 @@ static int gizmo_pick_mesh_internal(double mouse_x, double mouse_y,
   }
 
   if (best_idx >= 0) {
-    if (additive)
-      (void)hierarchy_select_additive_mesh(best_idx);
-    else
-      inspector_select_mesh(best_idx);
-    gizmo.active = true;
-  } else if (best_sdf >= 0) {
-    if (additive)
-      (void)hierarchy_select_additive_sdf(best_sdf);
-    else {
-      inspector_deselect(); // Deselect mesh and bones
-      g_selected_sdf_index = best_sdf;
+    if (select) {
+      if (additive)
+        (void)hierarchy_select_additive_mesh(best_idx);
+      else
+        inspector_select_mesh(best_idx);
+      gizmo.active = true;
     }
-    gizmo.active = true;
-    for (int i = 0; i < scene->tree.count; i++) {
-      if (scene->tree.nodes[i].sdf_index == best_sdf) {
-        editor.hierarchy.selected_index = i;
-        break;
+  } else if (best_sdf >= 0) {
+    if (select) {
+      if (additive)
+        (void)hierarchy_select_additive_sdf(best_sdf);
+      else {
+        inspector_deselect(); // Deselect mesh and bones
+        g_selected_sdf_index = best_sdf;
+      }
+      gizmo.active = true;
+      for (int i = 0; i < scene->tree.count; i++) {
+        if (scene->tree.nodes[i].sdf_index == best_sdf) {
+          editor.hierarchy.selected_index = i;
+          break;
+        }
       }
     }
   } else {
-    if (!additive) {
+    if (select && !additive) {
       inspector_deselect();
       gizmo.active = false;
       gizmo.dragging = GIZMO_PART_NONE;
     }
   }
+  if (!select)
+    return best_idx;
   return best_idx >= 0 ? best_idx : best_sdf;
 }
 
 int gizmo_pick_mesh(double mouse_x, double mouse_y) {
-  return gizmo_pick_mesh_internal(mouse_x, mouse_y, false);
+  return gizmo_pick_mesh_internal(mouse_x, mouse_y, false, true);
 }
 
 int gizmo_pick_mesh_additive(double mouse_x, double mouse_y) {
-  return gizmo_pick_mesh_internal(mouse_x, mouse_y, true);
+  return gizmo_pick_mesh_internal(mouse_x, mouse_y, true, true);
+}
+
+int gizmo_hit_mesh(double mouse_x, double mouse_y) {
+  if (!scene || mouse_x < 0.0 || mouse_y < 0.0 ||
+      mouse_x >= context.drawExtent.width ||
+      mouse_y >= context.drawExtent.height)
+    return -1;
+
+  vec3 ray_origin, ray_direction;
+  screen_to_ray(mouse_x, mouse_y, ray_origin, ray_direction);
+  int best_index = -1;
+  float best_distance = INFINITY;
+  for (int i = 0; i < (int)scene->meshes.count; ++i) {
+    Mesh *mesh = &scene->meshes.items[i];
+    if (!mesh->visible)
+      continue;
+    vec3 world_min = {INFINITY, INFINITY, INFINITY};
+    vec3 world_max = {-INFINITY, -INFINITY, -INFINITY};
+    for (int corner = 0; corner < 8; ++corner) {
+      vec4 local = {(corner & 1) ? mesh->aabbMax[0] : mesh->aabbMin[0],
+                    (corner & 2) ? mesh->aabbMax[1] : mesh->aabbMin[1],
+                    (corner & 4) ? mesh->aabbMax[2] : mesh->aabbMin[2], 1.0f};
+      vec4 world;
+      glm_mat4_mulv(mesh->model, local, world);
+      for (int axis = 0; axis < 3; ++axis) {
+        world_min[axis] = fminf(world_min[axis], world[axis]);
+        world_max[axis] = fmaxf(world_max[axis], world[axis]);
+      }
+    }
+    const float distance =
+        ray_aabb(ray_origin, ray_direction, world_min, world_max);
+    if (distance > 0.0f && distance < best_distance) {
+      best_distance = distance;
+      best_index = i;
+    }
+  }
+  return best_index;
+}
+
+GizmoTarget gizmo_hit_target(double mouse_x, double mouse_y) {
+  GizmoTarget hit = {GIZMO_TARGET_NONE, -1, INFINITY};
+  if (!scene || mouse_x < 0.0 || mouse_y < 0.0 ||
+      mouse_x >= context.drawExtent.width ||
+      mouse_y >= context.drawExtent.height)
+    return hit;
+
+  vec3 origin, direction;
+  screen_to_ray(mouse_x, mouse_y, origin, direction);
+  for (int i = 0; i < (int)scene->meshes.count; ++i) {
+    Mesh *mesh = &scene->meshes.items[i];
+    if (!mesh->visible)
+      continue;
+    vec3 world_min = {INFINITY, INFINITY, INFINITY};
+    vec3 world_max = {-INFINITY, -INFINITY, -INFINITY};
+    for (int corner = 0; corner < 8; ++corner) {
+      vec4 local = {(corner & 1) ? mesh->aabbMax[0] : mesh->aabbMin[0],
+                    (corner & 2) ? mesh->aabbMax[1] : mesh->aabbMin[1],
+                    (corner & 4) ? mesh->aabbMax[2] : mesh->aabbMin[2], 1.0f};
+      vec4 world;
+      glm_mat4_mulv(mesh->model, local, world);
+      for (int axis = 0; axis < 3; ++axis) {
+        world_min[axis] = fminf(world_min[axis], world[axis]);
+        world_max[axis] = fmaxf(world_max[axis], world[axis]);
+      }
+    }
+    const float distance = ray_aabb(origin, direction, world_min, world_max);
+    if (distance > 0.0f && distance < hit.distance)
+      hit = (GizmoTarget){GIZMO_TARGET_MESH, i, distance};
+  }
+
+  const double ray_origin[3] = {origin[0], origin[1], origin[2]};
+  const double ray_direction[3] = {direction[0], direction[1], direction[2]};
+  ObsSculptRayHit sdf_hit;
+  if (obs_sculpt_ray_cast_primitive(ray_origin, ray_direction, hit.distance,
+                                    &sdf_hit))
+    hit = (GizmoTarget){GIZMO_TARGET_SDF, (int)sdf_hit.index,
+                        (float)sdf_hit.distance};
+  return hit;
 }
 
 // dt for spring-back animation — updated from gizmo_render each frame
@@ -1574,7 +1707,7 @@ static float s_gizmo_dt = 0.016f;
 static double s_gizmo_last_time = 0.0;
 
 void gizmo_render(int mesh_index) {
-  if (!gizmo.active)
+  if (!gizmo_should_render())
     return;
   extern int g_selected_sdf_index;
   int mi = editor.inspector.selected_mesh_index;
@@ -1608,8 +1741,9 @@ void gizmo_render(int mesh_index) {
     }
   }
 
-  Mesh *m = (mi >= 0 && mi < (int)scene->meshes.count) ? &scene->meshes.items[mi]
-                                                      : NULL;
+  Mesh *m = (mi >= 0 && mi < (int)scene->meshes.count)
+                ? &scene->meshes.items[mi]
+                : NULL;
 
   if (m && editor.inspector.show_aabb) {
     vec3 bmin_l, bmax_l;
@@ -1909,13 +2043,12 @@ void gizmo_render(int mesh_index) {
     ObsViewportPixel cursor_pixel;
     glfwGetCursorPos(context.window, &cursor_x, &cursor_y);
     glfwGetWindowSize(context.window, &window_width, &window_height);
-    if (obs_viewport_cursor_pixel(
-            cursor_x, cursor_y, window_width, window_height,
-            context.drawExtent.width, context.drawExtent.height, false,
-            &cursor_pixel)) {
-      gizmo_update_hover(
-          origin, true_scale, cursor_pixel.x,
-          (double)context.drawExtent.height - cursor_pixel.y);
+    if (obs_viewport_cursor_pixel(cursor_x, cursor_y, window_width,
+                                  window_height, context.drawExtent.width,
+                                  context.drawExtent.height, false,
+                                  &cursor_pixel)) {
+      gizmo_update_hover(origin, true_scale, cursor_pixel.x,
+                         (double)context.drawExtent.height - cursor_pixel.y);
     }
   }
 
@@ -2370,6 +2503,8 @@ void gizmo_render(int mesh_index) {
 }
 
 extern void editor_mouse_move(double xpos, double ypos);
+static bool gizmo_pointer_pixel(double x, double y, bool allow_outside,
+                                ObsViewportPixel *pixel);
 
 void gizmo_mouse_move(double xpos, double ypos) {
   if (obs_sdf_viewport_dragging()) {
@@ -2381,8 +2516,14 @@ void gizmo_mouse_move(double xpos, double ypos) {
     }
     return;
   }
+  ObsViewportPixel pointer_pixel;
+  if (!gizmo_pointer_pixel(xpos, ypos, gizmo.dragging != GIZMO_PART_NONE,
+                           &pointer_pixel))
+    return;
+  xpos = pointer_pixel.x;
+  ypos = pointer_pixel.y;
   editor_mouse_move(xpos, ypos);
-  // Convert to bottom-left Y-up
+  // Internal gizmo geometry uses framebuffer pixels, bottom-left origin.
   float sh = (float)context.drawExtent.height;
   double my = sh - ypos;
 
@@ -2404,13 +2545,14 @@ void gizmo_mouse_move(double xpos, double ypos) {
   s_curr_scale_v[1] = 1.0f;
   s_curr_scale_v[2] = 1.0f;
 
-  if (!gizmo.active)
+  if (!gizmo_should_render())
     return;
   if (mi < 0 && sdf_i < 0)
     return;
 
-  Mesh *m = (mi >= 0 && mi < (int)scene->meshes.count) ? &scene->meshes.items[mi]
-                                                      : NULL;
+  Mesh *m = (mi >= 0 && mi < (int)scene->meshes.count)
+                ? &scene->meshes.items[mi]
+                : NULL;
   OmdlSceneGraph *osg = NULL;
   int32_t bnode_idx = -1;
   mat4 *bone_mat = get_bone_world_matrix(mi, &osg, &bnode_idx);
@@ -2537,20 +2679,21 @@ void gizmo_mouse_move(double xpos, double ypos) {
   }
 }
 
-extern void editor_mouse_button(int button, int action);
+extern void editor_mouse_button(int button, int action, int mods);
 extern bool editor_wants_mouse(void);
 
-static void gizmo_pointer_to_framebuffer(double *x, double *y) {
+static bool gizmo_pointer_pixel(double x, double y, bool allow_outside,
+                                ObsViewportPixel *pixel) {
   int window_width = 0, window_height = 0;
-  int framebuffer_width = 0, framebuffer_height = 0;
-  if (!context.window) return;
-  glfwGetWindowSize(context.window, &window_width, &window_height);
-  glfwGetFramebufferSize(context.window, &framebuffer_width,
-                         &framebuffer_height);
-  if (window_width > 0)
-    *x *= (double)framebuffer_width / (double)window_width;
-  if (window_height > 0)
-    *y *= (double)framebuffer_height / (double)window_height;
+  if (context.window)
+    glfwGetWindowSize(context.window, &window_width, &window_height);
+  else {
+    window_width = (int)context.drawExtent.width;
+    window_height = (int)context.drawExtent.height;
+  }
+  return obs_viewport_cursor_pixel(
+      x, y, window_width, window_height, context.drawExtent.width,
+      context.drawExtent.height, allow_outside, pixel);
 }
 
 void gizmo_mouse_button(int button, int action, int mods, double xpos,
@@ -2562,10 +2705,22 @@ void gizmo_mouse_button(int button, int action, int mods, double xpos,
       message(MSG_ERROR, "SDF drag commit refused; Escape to cancel");
     return;
   }
-  editor_mouse_button(button, action);
+  if (editor_mesh_edit_mode_active())
+    return;
   if (button != GLFW_MOUSE_BUTTON_LEFT)
     return;
 
+  const double logical_x = xpos;
+  const double logical_y = ypos;
+  ObsViewportPixel pointer_pixel;
+  const bool pointer_inside =
+      gizmo_pointer_pixel(xpos, ypos, action == GLFW_RELEASE, &pointer_pixel);
+  if (!pointer_inside && action == GLFW_PRESS)
+    return;
+  if (pointer_inside) {
+    xpos = pointer_pixel.x;
+    ypos = pointer_pixel.y;
+  }
   float sh = (float)context.drawExtent.height;
   double my = sh - ypos;
 
@@ -2573,19 +2728,15 @@ void gizmo_mouse_button(int button, int action, int mods, double xpos,
   s_curr_my = my;
 
   if (action == GLFW_RELEASE && editor_selection_box_active()) {
-    double box_x = xpos, box_y = ypos;
-    gizmo_pointer_to_framebuffer(&box_x, &box_y);
-    editor_selection_box_end((float)box_x,
-                             (float)context.drawExtent.height -
-                                 (float)box_y);
+    if (pointer_inside)
+      editor_selection_box_end((float)xpos, (float)(sh - ypos));
     return;
   }
 
   int next_drag = (int)gizmo.dragging;
   if (!obs_monad_live_editor_gizmo_pointer_transition(
-          (int)gizmo.dragging, (int)gizmo.hovered,
-          action == GLFW_PRESS, action == GLFW_RELEASE, gizmo.active,
-          &next_drag)) {
+          (int)gizmo.dragging, (int)gizmo.hovered, action == GLFW_PRESS,
+          action == GLFW_RELEASE, gizmo.active, &next_drag)) {
     fprintf(stderr, "Monad gizmo pointer transition policy failed\n");
     next_drag = action == GLFW_RELEASE ? GIZMO_PART_NONE : gizmo.dragging;
   }
@@ -2594,7 +2745,7 @@ void gizmo_mouse_button(int button, int action, int mods, double xpos,
       return; // Block scene picking/gizmo click when interacting with UI panels
     if (obs_sdf_viewport_enabled() && gizmo.dragging == GIZMO_PART_NONE) {
       vec3 ro, rd;
-      if (gizmo_screen_ray(xpos, ypos, ro, rd)) {
+      if (gizmo_screen_ray(logical_x, logical_y, ro, rd)) {
         const double origin[3] = {ro[0], ro[1], ro[2]};
         const double direction[3] = {rd[0], rd[1], rd[2]};
         const double normal[3] = {camera.front[0], camera.front[1],
@@ -2802,17 +2953,11 @@ void gizmo_mouse_button(int button, int action, int mods, double xpos,
     } else if (press_action == 3) {
       // Not over gizmo -> pick mesh
       const bool additive = (mods & GLFW_MOD_SHIFT) != 0;
-      int picked = additive
-                       ? gizmo_pick_mesh_additive(xpos, ypos)
-                       : gizmo_pick_mesh(
-                             xpos, ypos); // top-left coords; picker flips Y
+      int picked = additive ? gizmo_pick_mesh_additive(xpos, ypos)
+                            : gizmo_pick_mesh(xpos, ypos);
       if (picked < 0 && !obs_sdf_viewport_enabled()) {
         if (!additive) {
-          double box_x = xpos, box_y = ypos;
-          gizmo_pointer_to_framebuffer(&box_x, &box_y);
-          editor_selection_box_begin(
-              (float)box_x,
-              (float)context.drawExtent.height - (float)box_y);
+          editor_selection_box_begin((float)xpos, (float)my);
         }
       }
     }

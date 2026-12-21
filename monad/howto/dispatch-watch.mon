@@ -6,10 +6,24 @@
 
 ;;; Commentary:
 
-Boot: OBSIDIAN_MONAD_BOOT=monad/howto/dispatch-watch.mon ./obsidian
-Attempts, failures and commit/rejection counts are admission diagnostics
-for the live image, not GPU or JIT proofs. Enable per-frame CPU buckets
-with OBSIDIAN_MONAD_PROFILE_FFI=1 before launch.
+Question. What can publication and dispatch counters establish about a live
+Monad image, and what do they not establish?
+
+Mechanism. `publication-health` reads binding commit/rejection totals and
+frame dispatch call/failure totals. Optional per-frame CPU buckets are
+enabled before startup with `OBSIDIAN_MONAD_PROFILE_FFI=1`.
+
+Interpretation. These are host admission and call diagnostics. They do not
+prove GPU work, shader correctness, JIT quality, or absence of semantic
+errors in guest code. Counters describe the current runtime's observed
+activity, not a complete test suite.
+
+Verification. `NOT VERIFIED`: the frame callback and counter reads are not
+verified in the current embedded host.
+
+#+begin_src sh
+OBSIDIAN_MONAD_PROFILE_FFI=1 OBSIDIAN_MONAD_BOOT=monad/howto/dispatch-watch.mon ./obsidian
+#+end_src
 
 ;;; Code:
 (module Main)

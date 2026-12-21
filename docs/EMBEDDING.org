@@ -41,6 +41,26 @@ MonadC embed API directly: there is no invented Lua/Scheme/Elisp layer.
 | obs-bind-key             |     2 | Bind compiled Monad procedure      |
 | obs-unbind-key           |     1 | Unbind Monad-owned chord only      |
 
+** Canonical Camera facade
+
+=monad/Foreign/Camera.mon= is the single camera facade module. It owns the
+method wrappers (=current=, =position=, =yaw=, =pitch=, =speed=,
+=translate=, =move-right=, =change-speed=, =angles!=, =move!=,
+=translate-atomic=, =orient=); the former lowercase
+=monad/obsidian/camera.mon= scratch module has been removed. These wrappers
+delegate to the existing C-registered camera operations.
+
+The MonadC reader now lowers =type ◯ :: {...}= in =Camera.mon= to a refinement
+alias of the type module's name, =Camera=, instead of Core's process-global
+=Int= refinement. Top-level methods are specialized into separate member
+implementations for the declared set. Parsing this alias does not prove that
+=Camera= is a registered nominal foreign type. This source
+consolidation does **not** prove compiled invocation. The C operations are
+currently registered as object-space dynamic procedures, while
+the native source loader imports only certified native scalar bindings. The
+real =Foreign.Camera= integration remains part of OBS-C005/OBS-C012 and must be
+executed in an embedded host before it is called working.
+
 * Live demo
 
 From Obsidian root directory with MonadC built alongside:

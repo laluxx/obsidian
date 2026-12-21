@@ -1,4 +1,4 @@
-;;; sdf-sculpt.mon --- build five spheres inside compiled Monad, drift the center
+;;; sdf-sculpt.mon --- build a five-sphere sculpture with bounded center motion
 
 :author Laluxx
 :version 0.1.0
@@ -6,10 +6,44 @@
 
 ;;; Commentary:
 
-Run: OBSIDIAN_MONAD_BOOT=monad/howto/sdf-sculpt.mon ./obsidian
-Status: DOCUMENTS INTENT. Publication currently rejects the Frame
-callback with MONAD-C0004 (no closed native ABI for polymorphic
-definitions). Host names and arities below match the registered C API.
+Question. How can a Monad module create and animate analytic SDF primitives
+through a narrow engine API without retaining renderer pointers?
+
+Mechanism. The first callback creates five colored spheres only when the
+scene's SDF count is zero. Scene index 0 is the warm center; indices 1–4 are
+smaller satellites. The creation calls return host tickets, but this study
+does not retain those return values: each update obtains a fresh ticket for
+index 0 with `sdf-ticket`. Subsequent callbacks move the center through a
+periodic, piecewise-linear X offset bounded to `[-1.2, 1.2]` world units.
+For frame number `n`, `p = (n + 30) mod 120`; the triangle value is `p` for
+`p < 60` and `120 - p` otherwise, and X is `0.04 * (triangle - 30)`.
+The phase comes from frame number, so the path is deterministic and does
+not accumulate floating-point position error. Creation returns host-managed
+ticket identities; later operations address those objects by ticket instead
+of retaining renderer pointers.
+
+Visual reading. The center crosses the two X-aligned satellites while the
+other two remain offset above and below the path. That contrast makes the
+initial composition and ticket-based update legible. This is a five-primitive
+composition, not a mesh, Boolean CSG graph, or shader effect.
+
+Assumptions and boundary. The starting SDF scene must be empty. If it is not,
+the code skips creation and then treats existing index 0 as its center.
+Scene ordering must remain unchanged so index 0 continues to designate the
+center. Tickets are scene/runtime capabilities and must remain valid for
+the operations shown. The example does not implement mesh CSG editing, a
+custom shader, or an undo transaction.
+
+Verification. `NOT VERIFIED`: the latest embedded `--eval-file` attempt
+failed before evaluation with “could not create environment snapshot.”
+Earlier attempts reported `MONAD-C0004` for the frame callback, but the
+current run does not establish whether this revision publishes. The host
+binding names/arities are documented here; ticket movement and the resulting
+image remain unverified.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/sdf-sculpt.mon ./obsidian
+#+end_src
 
 ;;; Code:
 (module Main)
@@ -31,14 +65,18 @@ definitions). Host names and arities below match the registered C API.
     (sdf-sphere!  0.0  1.6 -0.3  0.54  1.00  0.60  0.20)
     (sdf-sphere!  0.0 -1.6 -0.3  0.54  0.65  0.30  1.00)))
 
-(define (drift-center n)
+(define (center-offset n)
+  (def phase (% (+ n 30) 120))
+  (* (- (if (< phase 60) phase (- 120 phase)) 30) 0.04))
+
+(define (animate-center n)
   (begin
-    (sdf-move! (sdf-ticket 0) (* n 0.12) 0.0 0.0)
+    (sdf-move! (sdf-ticket 0) (center-offset n) 0.0 0.0)
     (sdf-tint! (sdf-ticket 0) 0.95 0.35 0.15)))
 
 (define (sculpture-frame f)
   (if (= (sdf-count (scene)) 0)
       (begin (build-sculpture) True)
-      (begin (drift-center (frame-number f)) True)))
+      (begin (animate-center (frame-number f)) True)))
 
 (on-frame! sculpture-frame)

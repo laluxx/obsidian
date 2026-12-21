@@ -9,8 +9,10 @@
 #include "editor.h"
 #include "editor_frames.h"
 #include "font.h"
+#include "game_shelf.h"
 #include "gizmo.h"
 #include "keychords.h"
+#include "physics.h"
 #include "renderer.h"
 #include "theme.h"
 #include "vertico.h"
@@ -20,6 +22,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
 
+#include "../monad/foreign.h"
 #include "../monad/runtime.h"
 #include "benchmark_manifest.h"
 #include "engine_bench.h"
@@ -27,11 +30,13 @@
 #include "gltf_loader.h"
 #include "headless_job.h"
 #include "live_editor.h"
+#include "live_eval.h"
 #include "middle_orbit.h"
 #include "obj.h"
 #include "repl_panel.h"
 #include "scene_buffers.h"
 #include "sdf.h"
+#include "text_editor.h"
 #include <errno.h>
 #include <inttypes.h>
 #include <math.h>
@@ -409,10 +414,688 @@ static bool headless_editor_host_i64(const char *name, size_t argc,
   return valid;
 }
 
+static bool headless_editor_host_f64(const char *name, size_t argc,
+                                     monad_value_t *const *args,
+                                     double *value) {
+  monad_value_t *result = NULL;
+  monad_error_t error = {0};
+  if (!value || !headless_editor_host_call(name, argc, args, &result))
+    return false;
+  const bool valid = monad_value_as_f64(result, value, &error) == MONAD_OK;
+  monad_value_release(result);
+  if (!valid)
+    fprintf(stderr, "Headless editor host call %s did not return Float: %s\n",
+            name, error.message ? error.message : "no diagnostic");
+  return valid;
+}
+
+static bool headless_monad_physics_contract(size_t mesh_index) {
+  ObsMonadRuntime *host = obs_monad_engine();
+  if (!host || !host->space || mesh_index > INT64_MAX)
+    return false;
+  const bool initialized_here = !physics_is_initialized();
+  if (initialized_here)
+    physics_init();
+  if (!physics_is_initialized())
+    return false;
+  monad_value_t *owned[64] = {0};
+  size_t owned_count = 0;
+  monad_value_t *mesh = NULL;
+  monad_value_t *mesh_index_value = NULL;
+  monad_value_t *collider_box = NULL, *mass_two = NULL, *friction_035 = NULL;
+  monad_value_t *restitution_025 = NULL, *collider_none = NULL;
+  monad_value_t *mass_zero = NULL, *friction_half = NULL;
+  monad_value_t *restitution_zero = NULL;
+  monad_value_t *friction_045 = NULL, *restitution_055 = NULL;
+  monad_value_t *vx = NULL, *vy = NULL, *vz = NULL;
+  monad_value_t *factor_half = NULL, *sensor_value = NULL;
+  monad_value_t *linear_cast = NULL, *inactive_value = NULL;
+  monad_value_t *active_value = NULL, *zero = NULL, *one = NULL;
+  monad_value_t *gravity_x_value = NULL, *gravity_y_value = NULL;
+  monad_value_t *gravity_z_value = NULL, *restore_gravity_x = NULL;
+  monad_value_t *restore_gravity_y = NULL, *restore_gravity_z = NULL;
+  monad_value_t *script_shape = NULL, *script_z = NULL;
+  monad_value_t *script_neg_z = NULL, *script_distance = NULL;
+  monad_value_t *script_far_point = NULL;
+  monad_value_t *script_body = NULL;
+  monad_value_t *result = NULL;
+  bool ok = false;
+  bool script_body_live = false;
+  bool body_exists = false, sensor = false, active = false;
+  bool physics_ready = false;
+  bool gravity_saved = false;
+  int64_t collider = -1, quality = -1;
+  int64_t overlap_count = -1;
+  double observed = 0.0, gravity[3] = {0};
+  monad_error_t error = {0};
+#define MAKE_I64(value, number)                                                \
+  do {                                                                         \
+    if (monad_value_make_i64(host->space, (number), &(value), &error) !=       \
+        MONAD_OK)                                                              \
+      goto cleanup;                                                            \
+    owned[owned_count++] = (value);                                            \
+  } while (0)
+#define MAKE_F64(value, number)                                                \
+  do {                                                                         \
+    if (monad_value_make_f64(host->space, (number), &(value), &error) !=       \
+        MONAD_OK)                                                              \
+      goto cleanup;                                                            \
+    owned[owned_count++] = (value);                                            \
+  } while (0)
+#define MAKE_BOOL(value, truth)                                                \
+  do {                                                                         \
+    (value) = monad_value_bool(host->space, (truth));                          \
+    if (!(value))                                                              \
+      goto cleanup;                                                            \
+    owned[owned_count++] = (value);                                            \
+  } while (0)
+  MAKE_I64(mesh_index_value, (int64_t)mesh_index);
+  monad_value_t *mesh_args[] = {mesh_index_value};
+  if (!headless_editor_host_call("mesh", 1, mesh_args, &mesh))
+    goto cleanup;
+  MAKE_I64(collider_box, 1);
+  MAKE_F64(mass_two, 2.0);
+  MAKE_F64(friction_035, 0.35);
+  MAKE_F64(restitution_025, 0.25);
+  MAKE_I64(collider_none, 0);
+  MAKE_F64(mass_zero, 0.0);
+  MAKE_F64(friction_half, 0.5);
+  MAKE_F64(restitution_zero, 0.0);
+  MAKE_F64(friction_045, 0.45);
+  MAKE_F64(restitution_055, 0.55);
+  if (!headless_editor_host_bool("physics-ready?", 0, NULL, &physics_ready) ||
+      !physics_ready)
+    goto cleanup;
+  monad_value_t *configure_args[] = {mesh, collider_box, mass_two, friction_035,
+                                     restitution_025};
+  monad_value_t *mesh_only[] = {mesh};
+  if (!headless_editor_host_call("mesh-physics-configure!", 5, configure_args,
+                                 &result))
+    goto cleanup;
+  monad_value_release(result);
+  result = NULL;
+  if (!headless_editor_host_bool("mesh-physics-body?", 1, mesh_only,
+                                 &body_exists) ||
+      !body_exists)
+    goto cleanup;
+  if (!headless_editor_host_i64("mesh-collider-type", 1, mesh_only,
+                                &collider) ||
+      collider != 1)
+    goto cleanup;
+  if (!headless_editor_host_f64("mesh-mass", 1, mesh_only, &observed) ||
+      fabs(observed - 2.0) > 0.0001 ||
+      !headless_editor_host_f64("mesh-friction", 1, mesh_only, &observed) ||
+      fabs(observed - 0.35) > 0.0001 ||
+      !headless_editor_host_f64("mesh-restitution", 1, mesh_only, &observed) ||
+      fabs(observed - 0.25) > 0.0001)
+    goto cleanup;
+
+  MAKE_F64(vx, 1.25);
+  MAKE_F64(vy, 2.5);
+  MAKE_F64(vz, 3.75);
+  monad_value_t *velocity_args[] = {mesh, vx, vy, vz};
+  if (!headless_editor_host_call("mesh-linear-velocity!", 4, velocity_args,
+                                 &result))
+    goto cleanup;
+  monad_value_release(result);
+  result = NULL;
+  const char *linear_readers[] = {"mesh-linear-velocity-x",
+                                  "mesh-linear-velocity-y",
+                                  "mesh-linear-velocity-z"};
+  for (int i = 0; i < 3; ++i)
+    if (!headless_editor_host_f64(linear_readers[i], 1, mesh_only, &observed) ||
+        fabs(observed - (double)(i + 1) * 1.25) > 0.0001)
+      goto cleanup;
+  if (!headless_editor_host_call("mesh-angular-velocity!", 4, velocity_args,
+                                 &result))
+    goto cleanup;
+  monad_value_release(result);
+  result = NULL;
+  const char *angular_readers[] = {"mesh-angular-velocity-x",
+                                   "mesh-angular-velocity-y",
+                                   "mesh-angular-velocity-z"};
+  for (int i = 0; i < 3; ++i)
+    if (!headless_editor_host_f64(angular_readers[i], 1, mesh_only,
+                                  &observed) ||
+        fabs(observed - (double)(i + 1) * 1.25) > 0.0001)
+      goto cleanup;
+
+  monad_value_t *friction_set_args[] = {mesh, friction_045};
+  monad_value_t *restitution_set_args[] = {mesh, restitution_055};
+  if (!headless_editor_host_call("mesh-physics-friction!", 2, friction_set_args,
+                                 &result))
+    goto cleanup;
+  monad_value_release(result);
+  result = NULL;
+  if (!headless_editor_host_call("mesh-physics-restitution!", 2,
+                                 restitution_set_args, &result))
+    goto cleanup;
+  monad_value_release(result);
+  result = NULL;
+  if (!headless_editor_host_f64("mesh-friction", 1, mesh_only, &observed) ||
+      fabs(observed - 0.45) > 0.0001 ||
+      !headless_editor_host_f64("mesh-restitution", 1, mesh_only, &observed) ||
+      fabs(observed - 0.55) > 0.0001)
+    goto cleanup;
+
+  MAKE_F64(factor_half, 0.5);
+  monad_value_t *gravity_factor_args[] = {mesh, factor_half};
+  if (!headless_editor_host_call("mesh-gravity-factor!", 2, gravity_factor_args,
+                                 &result))
+    goto cleanup;
+  monad_value_release(result);
+  result = NULL;
+  if (!headless_editor_host_f64("mesh-gravity-factor", 1, mesh_only,
+                                &observed) ||
+      fabs(observed - 0.5) > 0.0001)
+    goto cleanup;
+
+  MAKE_BOOL(sensor_value, true);
+  monad_value_t *sensor_args[] = {mesh, sensor_value};
+  if (!headless_editor_host_call("mesh-physics-sensor!", 2, sensor_args,
+                                 &result))
+    goto cleanup;
+  monad_value_release(result);
+  result = NULL;
+  if (!headless_editor_host_bool("mesh-physics-sensor?", 1, mesh_only,
+                                 &sensor) ||
+      !sensor)
+    goto cleanup;
+
+  MAKE_I64(linear_cast, 1);
+  monad_value_t *quality_args[] = {mesh, linear_cast};
+  if (!headless_editor_host_call("mesh-motion-quality!", 2, quality_args,
+                                 &result))
+    goto cleanup;
+  monad_value_release(result);
+  result = NULL;
+  if (!headless_editor_host_i64("mesh-motion-quality", 1, mesh_only,
+                                &quality) ||
+      quality != 1)
+    goto cleanup;
+
+  active = false;
+  MAKE_BOOL(inactive_value, false);
+  MAKE_BOOL(active_value, true);
+  monad_value_t *active_args[] = {mesh, inactive_value};
+  if (!headless_editor_host_call("mesh-physics-active!", 2, active_args,
+                                 &result))
+    goto cleanup;
+  monad_value_release(result);
+  result = NULL;
+  active = true;
+  if (!headless_editor_host_bool("mesh-physics-active?", 1, mesh_only,
+                                 &active) ||
+      active)
+    goto cleanup;
+  active_args[1] = active_value;
+  if (!headless_editor_host_call("mesh-physics-active!", 2, active_args,
+                                 &result))
+    goto cleanup;
+  monad_value_release(result);
+  result = NULL;
+  if (!headless_editor_host_bool("mesh-physics-active?", 1, mesh_only,
+                                 &active) ||
+      !active)
+    goto cleanup;
+
+  MAKE_F64(zero, 0.0);
+  MAKE_F64(one, 1.0);
+  const char *vector_ops[] = {"mesh-apply-force!", "mesh-apply-impulse!",
+                              "mesh-apply-torque!",
+                              "mesh-apply-angular-impulse!"};
+  for (size_t op = 0; op < sizeof(vector_ops) / sizeof(vector_ops[0]); ++op) {
+    monad_value_t *apply_args[] = {mesh, zero, one, zero};
+    if (!headless_editor_host_call(vector_ops[op], 4, apply_args, &result))
+      goto cleanup;
+    monad_value_release(result);
+    result = NULL;
+  }
+
+  gravity[0] = gravity[1] = gravity[2] = 0.0;
+  const char *gravity_readers[] = {"physics-gravity-x", "physics-gravity-y",
+                                   "physics-gravity-z"};
+  for (int axis = 0; axis < 3; ++axis)
+    if (!headless_editor_host_f64(gravity_readers[axis], 0, NULL,
+                                  &gravity[axis]))
+      goto cleanup;
+  gravity_saved = true;
+  MAKE_F64(gravity_x_value, 0.0);
+  MAKE_F64(gravity_y_value, -1.0);
+  MAKE_F64(gravity_z_value, 0.0);
+  monad_value_t *gravity_args[] = {gravity_x_value, gravity_y_value,
+                                   gravity_z_value};
+  if (!headless_editor_host_call("physics-gravity!", 3, gravity_args, &result))
+    goto cleanup;
+  monad_value_release(result);
+  result = NULL;
+  if (!headless_editor_host_f64("physics-gravity-y", 0, NULL, &observed) ||
+      fabs(observed + 1.0) > 0.0001)
+    goto cleanup;
+
+  MAKE_F64(restore_gravity_x, gravity[0]);
+  MAKE_F64(restore_gravity_y, gravity[1]);
+  MAKE_F64(restore_gravity_z, gravity[2]);
+  monad_value_t *restore_gravity_args[] = {restore_gravity_x, restore_gravity_y,
+                                           restore_gravity_z};
+  if (!headless_editor_host_call("physics-gravity!", 3, restore_gravity_args,
+                                 &result))
+    goto cleanup;
+  monad_value_release(result);
+  result = NULL;
+
+  MAKE_I64(script_shape, 1);
+  MAKE_F64(script_z, 3.0);
+  MAKE_F64(script_neg_z, -1.0);
+  MAKE_F64(script_distance, 10.0);
+  monad_value_t *script_create_args[] = {
+      script_shape, zero, zero, zero,          one,
+      zero,         zero, one,  friction_half, restitution_zero};
+  if (!headless_editor_host_call("physics-body-create!", 10, script_create_args,
+                                 &script_body))
+    goto cleanup;
+  script_body_live = true;
+  monad_value_t *script_body_only[] = {script_body};
+  if (!headless_editor_host_f64("physics-body-x", 1, script_body_only,
+                                &observed) ||
+      fabs(observed) > 0.0001)
+    goto cleanup;
+  monad_value_t *script_position_args[] = {script_body, zero, zero, one};
+  if (!headless_editor_host_call("physics-body-position!", 4,
+                                 script_position_args, &result))
+    goto cleanup;
+  monad_value_release(result);
+  result = NULL;
+  if (!headless_editor_host_f64("physics-body-z", 1, script_body_only,
+                                &observed) ||
+      fabs(observed - 1.0) > 0.0001)
+    goto cleanup;
+  monad_value_t *script_point_args[] = {zero, zero, one};
+  if (!headless_editor_host_i64("physics-point-overlap-count", 3,
+                                script_point_args, &overlap_count) ||
+      overlap_count < 1)
+    goto cleanup;
+  MAKE_F64(script_far_point, 100.0);
+  monad_value_t *script_far_point_args[] = {script_far_point, script_far_point,
+                                            script_far_point};
+  if (!headless_editor_host_i64("physics-point-overlap-count", 3,
+                                script_far_point_args, &overlap_count) ||
+      overlap_count != 0)
+    goto cleanup;
+  monad_value_t *script_velocity_args[] = {script_body, one, zero, zero};
+  if (!headless_editor_host_call("physics-body-velocity!", 4,
+                                 script_velocity_args, &result))
+    goto cleanup;
+  monad_value_release(result);
+  result = NULL;
+  if (!headless_editor_host_f64("physics-body-vx", 1, script_body_only,
+                                &observed) ||
+      fabs(observed - 1.0) > 0.0001)
+    goto cleanup;
+  monad_value_t *script_ray_args[] = {zero, zero,         script_z,       zero,
+                                      zero, script_neg_z, script_distance};
+  if (!headless_editor_host_bool("physics-raycast-hit?", 7, script_ray_args,
+                                 &body_exists) ||
+      !body_exists ||
+      !headless_editor_host_f64("physics-raycast-distance", 7, script_ray_args,
+                                &observed) ||
+      fabs(observed - 1.0) > 0.05)
+    goto cleanup;
+  monad_value_t *script_apply_args[] = {script_body, zero, one, zero};
+  const char *script_ops[] = {
+      "physics-body-apply-force!", "physics-body-apply-impulse!",
+      "physics-body-apply-torque!", "physics-body-apply-angular-impulse!"};
+  for (size_t op = 0; op < sizeof(script_ops) / sizeof(script_ops[0]); ++op) {
+    if (!headless_editor_host_call(script_ops[op], 4, script_apply_args,
+                                   &result))
+      goto cleanup;
+    monad_value_release(result);
+    result = NULL;
+  }
+  if (!headless_editor_host_call("physics-body-destroy!", 1, script_body_only,
+                                 &result))
+    goto cleanup;
+  script_body_live = false;
+  monad_value_release(result);
+  result = NULL;
+  if (headless_editor_host_f64("physics-body-x", 1, script_body_only,
+                               &observed))
+    goto cleanup;
+
+  {
+    static const char counter_source[] =
+        "(define headless-physics-position-evaluations 0)";
+    static const char constructor_source[] =
+        "(define headless-physics-keyword-constructors-ok\n"
+        "  (let ([sphere-body\n"
+        "         (sphere :radius 0.5\n"
+        "                 :position\n"
+        "                 (begin\n"
+        "                   (set! headless-physics-position-evaluations\n"
+        "                         (+ headless-physics-position-evaluations "
+        "1))\n"
+        "                   (list 301.0 302.0 303.0))\n"
+        "                 :mass 0.0 :friction 0.3 :restitution 0.4)])\n"
+        "    (let ([box-body\n"
+        "           (box :half-extents (list 0.25 0.5 0.75)\n"
+        "                :position (list 311.0 312.0 313.0)\n"
+        "                :mass 0.0 :friction 0.6 :restitution 0.2)])\n"
+        "      (let ([default-body (sphere :radius 0.2)])\n"
+        "        (let ([valid\n"
+        "               (and\n"
+        "                 (and (> (physics-body-x sphere-body) 300.999) "
+        "(< (physics-body-x sphere-body) 301.001))\n"
+        "                 (and (> (physics-body-y sphere-body) 301.999) "
+        "(< (physics-body-y sphere-body) 302.001))\n"
+        "                 (and (> (physics-body-z sphere-body) 302.999) "
+        "(< (physics-body-z sphere-body) 303.001))\n"
+        "                 (and (> (physics-body-x box-body) 310.999) "
+        "(< (physics-body-x box-body) 311.001))\n"
+        "                 (and (> (physics-body-y box-body) 311.999) "
+        "(< (physics-body-y box-body) 312.001))\n"
+        "                 (and (> (physics-body-z box-body) 312.999) "
+        "(< (physics-body-z box-body) 313.001))\n"
+        "                 (= (physics-body-x default-body) 0.0)\n"
+        "                 (= (physics-body-y default-body) 0.0)\n"
+        "                 (= (physics-body-z default-body) 0.0)\n"
+        "                 (= headless-physics-position-evaluations 1)\n"
+        "                 (> (physics-point-overlap-count 301.4 302.0 303.0) "
+        "0)\n"
+        "                 (> (physics-point-overlap-count 311.2 312.4 313.6) "
+        "0))])\n"
+        "          (physics-body-destroy! sphere-body)\n"
+        "          (physics-body-destroy! box-body)\n"
+        "          (physics-body-destroy! default-body)\n"
+        "          valid)))))\n";
+    MonadLiveEvaluator *evaluator = host->live_evaluator;
+    if (!evaluator || !monad_live_evaluator_run_named_quiet(
+                          evaluator, counter_source,
+                          "<headless-physics-constructor-counter>")) {
+      fprintf(stderr, "Monad Jolt keyword constructor evaluation failed: %s\n",
+              monad_live_evaluator_last_diagnostic(evaluator));
+      goto cleanup;
+    }
+    if (!monad_live_evaluator_run_named_quiet(
+            evaluator, constructor_source, "<headless-physics-constructors>")) {
+      fprintf(stderr, "Monad Jolt keyword constructor evaluation failed: %s\n",
+              monad_live_evaluator_last_diagnostic(evaluator));
+      goto cleanup;
+    }
+    RuntimeValue *constructor_result = NULL;
+    if (!monad_live_evaluator_binding_value(
+            evaluator, "headless-physics-keyword-constructors-ok",
+            &constructor_result) ||
+        !constructor_result || constructor_result->type != RT_BOOL ||
+        !constructor_result->data.int_val) {
+      fprintf(stderr,
+              "Monad Jolt keyword constructor behavior assertion failed\n");
+      if (constructor_result)
+        rt_value_free(constructor_result);
+      goto cleanup;
+    }
+    rt_value_free(constructor_result);
+    const char *invalid_forms[] = {
+        "(sphere :radius 0.5 :unknown 1.0)", "(sphere :radius 0.5 :radius 1.0)",
+        "(sphere :position (list 0.0 0.0 0.0))", "(box :radius 0.5)"};
+    for (size_t i = 0; i < sizeof(invalid_forms) / sizeof(invalid_forms[0]);
+         ++i)
+      if (monad_live_evaluator_run_named_quiet(
+              evaluator, invalid_forms[i], "<headless-invalid-physics-form>")) {
+        fprintf(stderr, "Monad Jolt constructor accepted invalid form: %s\n",
+                invalid_forms[i]);
+        goto cleanup;
+      }
+    printf("Monad Jolt keyword constructors: sphere/box options, defaults, "
+           "single evaluation and invalid-key rejection PASS\n");
+  }
+
+  configure_args[1] = collider_none;
+  configure_args[2] = mass_zero;
+  configure_args[3] = friction_half;
+  configure_args[4] = restitution_zero;
+  if (!headless_editor_host_call("mesh-physics-configure!", 5, configure_args,
+                                 &result))
+    goto cleanup;
+  monad_value_release(result);
+  result = NULL;
+  if (!headless_editor_host_bool("mesh-physics-body?", 1, mesh_only,
+                                 &body_exists) ||
+      body_exists)
+    goto cleanup;
+  ok = true;
+
+cleanup:
+  if (result)
+    monad_value_release(result);
+  if (script_body_live && script_body) {
+    monad_value_t *destroy_args[] = {script_body};
+    monad_value_t *destroy_result = NULL;
+    if (headless_editor_host_call("physics-body-destroy!", 1, destroy_args,
+                                  &destroy_result) &&
+        destroy_result)
+      monad_value_release(destroy_result);
+  }
+  if (script_body)
+    monad_value_release(script_body);
+  if (gravity_saved) {
+    const float restore_gravity[] = {(float)gravity[0], (float)gravity[1],
+                                     (float)gravity[2]};
+    (void)physics_set_gravity(restore_gravity);
+  }
+  if (mesh) {
+    if (restore_gravity_x && restore_gravity_y && restore_gravity_z) {
+      monad_value_t *restore_args[] = {restore_gravity_x, restore_gravity_y,
+                                       restore_gravity_z};
+      monad_value_t *restore_result = NULL;
+      if (headless_editor_host_call("physics-gravity!", 3, restore_args,
+                                    &restore_result) &&
+          restore_result)
+        monad_value_release(restore_result);
+    }
+    monad_value_t *cleanup_args[] = {mesh, collider_none, mass_zero,
+                                     friction_half, restitution_zero};
+    monad_value_t *cleanup_result = NULL;
+    if (collider_none && mass_zero && friction_half && restitution_zero &&
+        headless_editor_host_call("mesh-physics-configure!", 5, cleanup_args,
+                                  &cleanup_result) &&
+        cleanup_result)
+      monad_value_release(cleanup_result);
+  }
+  for (size_t i = 0; i < owned_count; ++i)
+    monad_value_release(owned[i]);
+  if (mesh)
+    monad_value_release(mesh);
+  if (initialized_here)
+    physics_cleanup();
+#undef MAKE_I64
+#undef MAKE_F64
+#undef MAKE_BOOL
+  return ok;
+}
+
+static bool headless_set_live_bool(const char *name, bool value) {
+  char source[160];
+  const int length =
+      snprintf(source, sizeof(source), "(set! %s %s)", name, value ? "t" : "f");
+  return length > 0 && (size_t)length < sizeof(source) &&
+         monad_live_evaluator_run_named_quiet(
+             obs_monad_engine()->live_evaluator, source,
+             "<headless-grab-options>");
+}
+
+static bool headless_get_live_bool(const char *name, bool *out) {
+  RuntimeValue *value = NULL;
+  if (!out ||
+      !monad_live_evaluator_binding_value(obs_monad_engine()->live_evaluator,
+                                          name, &value) ||
+      !value || value->type != RT_BOOL)
+    return false;
+  *out = value->data.int_val != 0;
+  rt_value_free(value);
+  return true;
+}
+
+static bool headless_scene_local_variable_contract(void) {
+  ObsMonadRuntime *host = obs_monad_engine();
+  if (!host || !host->space)
+    return false;
+  monad_error_t error = {0};
+  monad_value_t *symbol = NULL;
+  monad_value_t *initial = NULL;
+  monad_value_t *changed = NULL;
+  monad_value_t *result = NULL;
+  bool ok =
+      monad_value_intern_symbol(host->space, "headless-scene-local-test",
+                                &symbol, &error) == MONAD_OK &&
+      monad_value_make_i64(host->space, 17, &initial, &error) == MONAD_OK &&
+      monad_value_make_i64(host->space, 29, &changed, &error) == MONAD_OK;
+  monad_value_t *default_args[] = {symbol, initial};
+  if (ok)
+    ok = headless_editor_host_call("set-default!", 2, default_args, &result);
+  if (result) {
+    monad_value_release(result);
+    result = NULL;
+  }
+  monad_value_t *read_args[] = {symbol};
+  int64_t observed = 0;
+  if (ok)
+    ok = headless_editor_host_call("buffer-local-value", 1, read_args, &result);
+  if (ok)
+    ok = monad_value_as_i64(result, &observed, &error) == MONAD_OK &&
+         observed == 17;
+  if (result) {
+    monad_value_release(result);
+    result = NULL;
+  }
+  if (ok)
+    ok = headless_editor_host_call("local-variable?", 1, read_args, &result);
+  if (ok)
+    ok = monad_value_kind(result) == MONAD_VALUE_BOOL &&
+         !monad_value_is_true(result);
+  if (result) {
+    monad_value_release(result);
+    result = NULL;
+  }
+  if (ok)
+    ok =
+        headless_editor_host_call("make-local-variable", 1, read_args, &result);
+  if (result) {
+    monad_value_release(result);
+    result = NULL;
+  }
+  monad_value_t *set_args[] = {symbol, changed};
+  if (ok)
+    ok = headless_editor_host_call("buffer-set!", 2, set_args, &result);
+  if (result) {
+    monad_value_release(result);
+    result = NULL;
+  }
+  if (ok)
+    ok = headless_editor_host_call("buffer-local-value", 1, read_args, &result);
+  if (ok)
+    ok = monad_value_as_i64(result, &observed, &error) == MONAD_OK &&
+         observed == 29;
+  if (result) {
+    monad_value_release(result);
+    result = NULL;
+  }
+  ObsSceneBuffer *other_buffer =
+      ok ? obs_scene_buffer_create("Headless variable isolation") : NULL;
+  uint64_t other_generation = 0;
+  monad_value_t *other_ref = NULL;
+  if (ok)
+    ok = other_buffer &&
+         obs_scene_buffer_token_generation(other_buffer, &other_generation) &&
+         monad_value_intern_host_ref(host->space, "obsidian.scene-buffer",
+                                     other_buffer,
+                                     obs_host_epoch(host, other_generation),
+                                     &other_ref, &error) == MONAD_OK;
+  monad_value_t *other_read_args[] = {symbol, other_ref};
+  if (ok)
+    ok = headless_editor_host_call("buffer-local-value", 2, other_read_args,
+                                   &result);
+  if (ok)
+    ok = monad_value_as_i64(result, &observed, &error) == MONAD_OK &&
+         observed == 17;
+  if (result) {
+    monad_value_release(result);
+    result = NULL;
+  }
+  if (ok)
+    ok = headless_editor_host_call("local-variable?", 2, other_read_args,
+                                   &result);
+  if (ok)
+    ok = monad_value_kind(result) == MONAD_VALUE_BOOL &&
+         !monad_value_is_true(result);
+  if (result) {
+    monad_value_release(result);
+    result = NULL;
+  }
+  if (ok)
+    ok =
+        headless_editor_host_call("kill-local-variable", 1, read_args, &result);
+  if (result) {
+    monad_value_release(result);
+    result = NULL;
+  }
+  if (ok)
+    ok = headless_editor_host_call("buffer-local-value", 1, read_args, &result);
+  if (ok)
+    ok = monad_value_as_i64(result, &observed, &error) == MONAD_OK &&
+         observed == 17;
+  if (result)
+    monad_value_release(result);
+  if (other_ref)
+    monad_value_release(other_ref);
+  if (changed)
+    monad_value_release(changed);
+  if (initial)
+    monad_value_release(initial);
+  if (symbol)
+    monad_value_release(symbol);
+  return ok;
+}
+
+static void draw_headless_editor_contract_frame(void *unused) {
+  (void)unused;
+  editor_update();
+  editor_render();
+}
+
+static bool headless_project_world(vec3 world, vec2 screen) {
+  const float framebuffer_height = (float)context.drawExtent.height;
+  float viewport_x = 0.0f;
+  float viewport_y = 0.0f;
+  float viewport_width = (float)context.drawExtent.width;
+  float viewport_height = framebuffer_height;
+  (void)obs_editor_frame_selected_viewport(&viewport_x, &viewport_y,
+                                           &viewport_width, &viewport_height);
+  mat4 view_projection;
+  glm_mat4_mul(camera.projection_matrix, camera.view_matrix, view_projection);
+  vec4 point = {world[0], world[1], world[2], 1.0f};
+  vec4 clip;
+  glm_mat4_mulv(view_projection, point, clip);
+  if (clip[3] <= 0.0f)
+    return false;
+  screen[0] = viewport_x + (clip[0] / clip[3] * 0.5f + 0.5f) * viewport_width;
+  screen[1] = framebuffer_height - viewport_y -
+              (0.5f - clip[1] / clip[3] * 0.5f) * viewport_height;
+  return true;
+}
+
+extern bool editor_is_grabbing_mesh(int mesh_index);
+
 static bool headless_editor_transform_contract(void) {
   const Camera original_camera = camera;
   const float viewport_width = (float)context.drawExtent.width;
   const float viewport_height = (float)context.drawExtent.height;
+  bool original_grab_select_under_cursor = false;
+  bool original_grab_selected_only = false;
+  const bool grab_options_saved =
+      headless_get_live_bool("editor-grab-select-under-cursor",
+                             &original_grab_select_under_cursor) &&
+      headless_get_live_bool("editor-grab-selected-only",
+                             &original_grab_selected_only);
   vec3 camera_position = {0.0f, 0.0f, 10.0f};
   camera_init(&camera, camera_position, -90.0f, 0.0f,
               viewport_width / viewport_height);
@@ -423,7 +1106,25 @@ static bool headless_editor_transform_contract(void) {
   glm_translate(fixture.model, initial_position);
   glm_translate(fixture.local_transform, initial_position);
   fixture.visible = true;
-  fixture.megaBaseVertex = UINT32_MAX;
+  Vertex edit_fixture_vertices[3] = {0};
+  glm_vec3_copy((vec3){-0.6f, -0.5f, 0.0f}, edit_fixture_vertices[0].pos);
+  glm_vec3_copy((vec3){0.6f, -0.5f, 0.0f}, edit_fixture_vertices[1].pos);
+  glm_vec3_copy((vec3){0.0f, 0.6f, 0.0f}, edit_fixture_vertices[2].pos);
+  uint32_t edit_fixture_indices[3] = {0, 1, 2};
+  fixture.megaBaseVertex =
+      megaBufferAllocate(&context, edit_fixture_vertices, 3);
+  fixture.megaBaseIndex =
+      megaIndexBufferAllocate(&context, edit_fixture_indices, 3);
+  fixture.vertexCount = 3;
+  fixture.indexCount = 3;
+  glm_vec3_copy((vec3){-0.6f, -0.5f, 0.0f}, fixture.aabbMin);
+  glm_vec3_copy((vec3){0.6f, 0.6f, 0.0f}, fixture.aabbMax);
+  if (fixture.megaBaseVertex == UINT32_MAX ||
+      fixture.megaBaseIndex == UINT32_MAX) {
+    camera = original_camera;
+    return false;
+  }
+  flushUploadStagingBuffer(&context);
 
   const size_t mesh_index = scene->meshes.count;
   if (mesh_index > INT64_MAX) {
@@ -433,6 +1134,54 @@ static bool headless_editor_transform_contract(void) {
   meshes_add(&scene->meshes, fixture);
   if (scene->meshes.count != mesh_index + 1) {
     fprintf(stderr, "Headless editor transform fixture mesh append failed\n");
+    camera = original_camera;
+    return false;
+  }
+  if (!headless_monad_physics_contract(mesh_index)) {
+    fprintf(stderr, "Monad Jolt mesh-physics API contract failed\n");
+    camera = original_camera;
+    return false;
+  }
+  printf("Monad Jolt physics: scene and standalone bodies, forces/impulses, "
+         "activation, raycast and point-overlap queries, material/gravity "
+         "configuration PASS\n");
+  Mesh cursor_fixture = {0};
+  glm_mat4_identity(cursor_fixture.model);
+  glm_mat4_identity(cursor_fixture.local_transform);
+  glm_vec3_copy((vec3){-2.0f, -2.0f, -2.0f}, cursor_fixture.aabbMin);
+  glm_vec3_copy((vec3){2.0f, 2.0f, 2.0f}, cursor_fixture.aabbMax);
+  cursor_fixture.visible = true;
+  cursor_fixture.wireframe = true;
+  Vertex cursor_vertices[3] = {0};
+  glm_vec3_copy((vec3){-0.7f, -0.6f, 0.0f}, cursor_vertices[0].pos);
+  glm_vec3_copy((vec3){0.7f, -0.6f, 0.0f}, cursor_vertices[1].pos);
+  glm_vec3_copy((vec3){0.0f, 0.7f, 0.0f}, cursor_vertices[2].pos);
+  cursor_vertices[0].texCoord[0] = 0.0f;
+  cursor_vertices[0].texCoord[1] = 0.0f;
+  cursor_vertices[1].texCoord[0] = 1.0f;
+  cursor_vertices[1].texCoord[1] = 0.0f;
+  cursor_vertices[2].texCoord[0] = 0.0f;
+  cursor_vertices[2].texCoord[1] = 1.0f;
+  uint32_t cursor_indices[3] = {0, 1, 2};
+  cursor_fixture.megaBaseVertex =
+      megaBufferAllocate(&context, cursor_vertices, 3);
+  cursor_fixture.megaBaseIndex =
+      megaIndexBufferAllocate(&context, cursor_indices, 3);
+  cursor_fixture.vertexCount = 3;
+  cursor_fixture.indexCount = 3;
+  glm_vec3_copy((vec3){-0.7f, -0.6f, 0.0f}, cursor_fixture.aabbMin);
+  glm_vec3_copy((vec3){0.7f, 0.7f, 0.0f}, cursor_fixture.aabbMax);
+  if (cursor_fixture.megaBaseVertex == UINT32_MAX ||
+      cursor_fixture.megaBaseIndex == UINT32_MAX) {
+    meshes_remove(&scene->meshes, mesh_index);
+    camera = original_camera;
+    return false;
+  }
+  flushUploadStagingBuffer(&context);
+  const size_t cursor_fixture_index = scene->meshes.count;
+  meshes_add(&scene->meshes, cursor_fixture);
+  if (scene->meshes.count != cursor_fixture_index + 1) {
+    meshes_remove(&scene->meshes, mesh_index);
     camera = original_camera;
     return false;
   }
@@ -473,6 +1222,306 @@ static bool headless_editor_transform_contract(void) {
     ok = false;
     goto cleanup;
   }
+  monad_value_release(mesh_index_value);
+  mesh_index_value = NULL;
+  if (monad_value_make_i64(obs_monad_engine()->space,
+                           (int64_t)cursor_fixture_index, &mesh_index_value,
+                           &error) != MONAD_OK) {
+    ok = false;
+    goto cleanup;
+  }
+  select_args[1] = mesh_index_value;
+  if (!headless_editor_host_bool("selection-mesh!", 2, select_args,
+                                 &selected) ||
+      !selected) {
+    fprintf(stderr, "Monad selection-mesh! did not select edit fixture\n");
+    ok = false;
+    goto cleanup;
+  }
+  KeyChordBinding *edit_mode = keychord_find_binding(&keymap, "TAB");
+  bool edit_mode_command_registered = false;
+  for (size_t i = 0; i < obs_monad_interactive_command_count(); ++i) {
+    const ObsInteractiveCommand *command = obs_monad_interactive_command_at(i);
+    if (command &&
+        strcmp(command->name, "toggle-mesh-edit-mode-command") == 0) {
+      edit_mode_command_registered = true;
+      break;
+    }
+  }
+  if (!edit_mode || edit_mode->action_type != ACTION_MONAD_PROC ||
+      !edit_mode_command_registered || editor_mesh_edit_mode_active()) {
+    fprintf(stderr,
+            "TAB does not expose an interactive Monad Object/Edit command\n");
+    ok = false;
+    goto cleanup;
+  }
+  keychord_invoke_binding(edit_mode);
+  if (!editor_mesh_edit_mode_active()) {
+    fprintf(stderr, "TAB failed to enter mesh Edit Mode\n");
+    ok = false;
+    goto cleanup;
+  }
+  const char *const edit_select_keys[] = {"1", "2", "3"};
+  for (uint8_t selection_mode = 0; selection_mode < 3; ++selection_mode) {
+    KeyChordBinding *select_mode =
+        keychord_find_binding(&keymap, edit_select_keys[selection_mode]);
+    if (!select_mode || select_mode->action_type != ACTION_MONAD_PROC) {
+      fprintf(stderr, "Edit selection key %s is not Monad-owned\n",
+              edit_select_keys[selection_mode]);
+      ok = false;
+      goto cleanup;
+    }
+    keychord_invoke_binding(select_mode);
+    if (editor_mesh_edit_selection_mode() != selection_mode) {
+      fprintf(stderr, "Edit selection key %s selected the wrong domain\n",
+              edit_select_keys[selection_mode]);
+      ok = false;
+      goto cleanup;
+    }
+  }
+  vec2 projected_vertices[3];
+  for (int i = 0; i < 3; ++i)
+    if (!headless_project_world(cursor_vertices[i].pos,
+                                projected_vertices[i])) {
+      fprintf(stderr, "Could not project edit-fixture vertex\n");
+      ok = false;
+      goto cleanup;
+    }
+  keychord_invoke_binding(keychord_find_binding(&keymap, "1"));
+  editor_mouse_move(projected_vertices[0][0], projected_vertices[0][1]);
+  editor_mouse_button(GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+  if (editor_mesh_edit_selected_element_count() != 1) {
+    fprintf(stderr, "Edit Mode failed to select the clicked vertex\n");
+    ok = false;
+    goto cleanup;
+  }
+  keychord_invoke_binding(keychord_find_binding(&keymap, "2"));
+  vec2 edge_midpoint = {
+      (projected_vertices[0][0] + projected_vertices[1][0]) * 0.5f,
+      (projected_vertices[0][1] + projected_vertices[1][1]) * 0.5f};
+  editor_mouse_move(edge_midpoint[0], edge_midpoint[1]);
+  editor_mouse_button(GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+  if (editor_mesh_edit_selected_element_count() != 1) {
+    fprintf(stderr, "Edit Mode failed to select the clicked edge\n");
+    ok = false;
+    goto cleanup;
+  }
+  keychord_invoke_binding(keychord_find_binding(&keymap, "3"));
+  vec2 face_center = {(projected_vertices[0][0] + projected_vertices[1][0] +
+                       projected_vertices[2][0]) /
+                          3.0f,
+                      (projected_vertices[0][1] + projected_vertices[1][1] +
+                       projected_vertices[2][1]) /
+                          3.0f};
+  editor_mouse_move(face_center[0], face_center[1]);
+  editor_mouse_button(GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+  if (editor_mesh_edit_selected_element_count() != 1) {
+    fprintf(stderr, "Edit Mode failed to select the clicked face\n");
+    ok = false;
+    goto cleanup;
+  }
+  KeyChordBinding *edit_extrude = keychord_find_binding(&keymap, "e");
+  if (!edit_extrude || edit_extrude->action_type != ACTION_MONAD_PROC) {
+    fprintf(stderr, "Edit Mode extrusion is not exposed through Monad\n");
+    ok = false;
+    goto cleanup;
+  }
+  keychord_invoke_binding(edit_extrude);
+  KeyChordMap *extrusion_map = keymap_get_overriding();
+  KeyChordBinding *extrusion_cancel =
+      extrusion_map ? keychord_find_binding(extrusion_map, "C-g") : NULL;
+  bool extrusion_basis_ok =
+      extrusion_cancel && editor_is_grabbing_mesh((int)cursor_fixture_index);
+  Mesh *extruded_mesh = &scene->meshes.items[cursor_fixture_index];
+  const uint32_t extruded_vertex_count = extruded_mesh->vertexCount;
+  Vertex *extruded_vertices =
+      extruded_vertex_count > cursor_fixture.vertexCount
+          ? calloc(extruded_vertex_count, sizeof(*extruded_vertices))
+          : NULL;
+  if (!extruded_vertices ||
+      !megaBufferReadbackRange(
+          &context, context.megaVertexBuffer,
+          (VkDeviceSize)extruded_mesh->megaBaseVertex * sizeof(Vertex),
+          (VkDeviceSize)extruded_vertex_count * sizeof(Vertex),
+          extruded_vertices))
+    extrusion_basis_ok = false;
+  bool found_valid_tangent = false;
+  for (uint32_t i = 0; extrusion_basis_ok && i < extruded_vertex_count; ++i) {
+    const Vertex *vertex = &extruded_vertices[i];
+    const float tangent_length = sqrtf(vertex->tangent[0] * vertex->tangent[0] +
+                                       vertex->tangent[1] * vertex->tangent[1] +
+                                       vertex->tangent[2] * vertex->tangent[2]);
+    if (tangent_length <= 1.0e-5f)
+      continue;
+    const float normal_length = sqrtf(vertex->normal[0] * vertex->normal[0] +
+                                      vertex->normal[1] * vertex->normal[1] +
+                                      vertex->normal[2] * vertex->normal[2]);
+    const float normal_tangent_dot = vertex->normal[0] * vertex->tangent[0] +
+                                     vertex->normal[1] * vertex->tangent[1] +
+                                     vertex->normal[2] * vertex->tangent[2];
+    if (fabsf(tangent_length - 1.0f) > 1.0e-4f ||
+        fabsf(normal_length - 1.0f) > 1.0e-4f ||
+        fabsf(normal_tangent_dot) > 1.0e-4f ||
+        fabsf(fabsf(vertex->tangent[3]) - 1.0f) > 1.0e-4f)
+      extrusion_basis_ok = false;
+    found_valid_tangent = true;
+  }
+  extrusion_basis_ok &= found_valid_tangent;
+  if (extrusion_cancel)
+    keychord_invoke_binding(extrusion_cancel);
+  extrusion_basis_ok &= !editor_is_grabbing_mesh((int)cursor_fixture_index) &&
+                        scene->meshes.items[cursor_fixture_index].vertexCount ==
+                            cursor_fixture.vertexCount;
+  Vertex extrusion_restored[3] = {0};
+  extrusion_basis_ok &=
+      megaBufferReadbackRange(&context, context.megaVertexBuffer,
+                              (VkDeviceSize)cursor_fixture.megaBaseVertex *
+                                  sizeof(Vertex),
+                              sizeof(extrusion_restored), extrusion_restored) &&
+      memcmp(extrusion_restored, cursor_vertices, sizeof(extrusion_restored)) ==
+          0;
+  free(extruded_vertices);
+  if (!extrusion_basis_ok) {
+    fprintf(stderr, "Edit Mode extrusion did not rebuild tangent space\n");
+    ok = false;
+    goto cleanup;
+  }
+  printf("Edit Mode topology extrusion rebuilds tangent space and C-g restores "
+         "the original vertices PASS\n");
+  KeyChordBinding *edit_grab = keychord_find_binding(&keymap, "g");
+  if (!edit_grab || edit_grab->action_type != ACTION_MONAD_PROC) {
+    fprintf(stderr, "Edit Mode grab is not exposed through Monad\n");
+    ok = false;
+    goto cleanup;
+  }
+  keychord_invoke_binding(edit_grab);
+  KeyChordMap *edit_transform_map = keymap_get_overriding();
+  KeyChordBinding *edit_cancel =
+      edit_transform_map ? keychord_find_binding(edit_transform_map, "C-g")
+                         : NULL;
+  if (!edit_cancel || !editor_is_grabbing_mesh((int)cursor_fixture_index)) {
+    fprintf(stderr, "Edit Mode G did not enter the modal transform map\n");
+    ok = false;
+    goto cleanup;
+  }
+  Vertex edited_vertices[3] = {0};
+  editor_mouse_move(face_center[0] + 80.0, face_center[1]);
+  editor_update();
+  if (!megaBufferReadbackRange(&context, context.megaVertexBuffer,
+                               (VkDeviceSize)cursor_fixture.megaBaseVertex *
+                                   sizeof(Vertex),
+                               sizeof(edited_vertices), edited_vertices) ||
+      fabsf(edited_vertices[0].pos[0] - cursor_vertices[0].pos[0]) < 1.0e-5f) {
+    fprintf(stderr, "Edit Mode G did not preview selected face movement\n");
+    ok = false;
+    keychord_invoke_binding(edit_cancel);
+    goto cleanup;
+  }
+  keychord_invoke_binding(edit_cancel);
+  if (editor_is_grabbing_mesh((int)cursor_fixture_index) ||
+      !megaBufferReadbackRange(&context, context.megaVertexBuffer,
+                               (VkDeviceSize)cursor_fixture.megaBaseVertex *
+                                   sizeof(Vertex),
+                               sizeof(edited_vertices), edited_vertices) ||
+      memcmp(edited_vertices, cursor_vertices, sizeof(cursor_vertices)) != 0) {
+    fprintf(stderr, "Edit Mode C-g did not restore vertex positions\n");
+    ok = false;
+    goto cleanup;
+  }
+  editor_mouse_move(face_center[0], face_center[1]);
+  keychord_invoke_binding(edit_grab);
+  edit_transform_map = keymap_get_overriding();
+  KeyChordBinding *edit_confirm =
+      edit_transform_map ? keychord_find_binding(edit_transform_map, "RET")
+                         : NULL;
+  const uint64_t mesh_revision_before_edit = scene->mesh_revision;
+  if (!edit_confirm || !editor_is_grabbing_mesh((int)cursor_fixture_index)) {
+    fprintf(stderr, "Edit Mode G did not reopen its confirmation map\n");
+    ok = false;
+    goto cleanup;
+  }
+  editor_mouse_move(face_center[0] + 80.0, face_center[1]);
+  editor_update();
+  const bool preview_buffer_read = megaBufferReadbackRange(
+      &context, context.megaVertexBuffer,
+      (VkDeviceSize)cursor_fixture.megaBaseVertex * sizeof(Vertex),
+      sizeof(edited_vertices), edited_vertices);
+  if (!preview_buffer_read ||
+      fabsf(edited_vertices[0].pos[0] - cursor_vertices[0].pos[0]) < 1.0e-5f) {
+    fprintf(stderr,
+            "Edit Mode G preview did not move geometry before confirm\n");
+    ok = false;
+    keychord_invoke_binding(edit_cancel);
+    goto cleanup;
+  }
+  if (fabsf(edited_vertices[0].tangent[0] - 1.0f) > 1.0e-4f ||
+      fabsf(edited_vertices[0].tangent[1]) > 1.0e-4f ||
+      fabsf(edited_vertices[0].tangent[2]) > 1.0e-4f ||
+      fabsf(edited_vertices[0].tangent[3] - 1.0f) > 1.0e-4f) {
+    fprintf(stderr, "Edit Mode geometry preview did not recompute tangents\n");
+    ok = false;
+    keychord_invoke_binding(edit_cancel);
+    goto cleanup;
+  }
+  editor_mouse_button(GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+  if (editor_is_grabbing_mesh((int)cursor_fixture_index) ||
+      scene->mesh_revision <= mesh_revision_before_edit ||
+      !megaBufferReadbackRange(&context, context.megaVertexBuffer,
+                               (VkDeviceSize)cursor_fixture.megaBaseVertex *
+                                   sizeof(Vertex),
+                               sizeof(edited_vertices), edited_vertices) ||
+      fabsf(edited_vertices[0].pos[0] - cursor_vertices[0].pos[0]) < 1.0e-5f ||
+      fabsf(edited_vertices[0].tangent[0] - 1.0f) > 1.0e-4f ||
+      fabsf(edited_vertices[0].tangent[1]) > 1.0e-4f ||
+      fabsf(edited_vertices[0].tangent[2]) > 1.0e-4f ||
+      fabsf(edited_vertices[0].tangent[3] - 1.0f) > 1.0e-4f) {
+    fprintf(stderr, "Edit Mode mouse confirmation did not commit the edit\n");
+    ok = false;
+    goto cleanup;
+  }
+  printf("Monad Edit Mode commit/cancel: modal G, viewport confirmation and "
+         "C-g rollback PASS\n");
+  keychord_invoke_binding(edit_mode);
+  if (editor_mesh_edit_mode_active()) {
+    fprintf(stderr, "TAB failed to return to Object Mode\n");
+    ok = false;
+    goto cleanup;
+  }
+  Vertex undone_vertices[3] = {0};
+  KeyChordBinding *mesh_undo = keychord_find_binding(&keymap, "z");
+  if (!mesh_undo || mesh_undo->action_type != ACTION_MONAD_PROC) {
+    fprintf(stderr, "Monad z scene-undo binding is missing\n");
+    ok = false;
+    goto cleanup;
+  }
+  keychord_invoke_binding(mesh_undo);
+  if (!megaBufferReadbackRange(&context, context.megaVertexBuffer,
+                               (VkDeviceSize)cursor_fixture.megaBaseVertex *
+                                   sizeof(Vertex),
+                               sizeof(undone_vertices), undone_vertices) ||
+      memcmp(undone_vertices, cursor_vertices, sizeof(cursor_vertices)) != 0) {
+    fprintf(stderr, "Scene undo did not restore committed mesh vertex data\n");
+    ok = false;
+    goto cleanup;
+  }
+  printf("Monad scene undo: committed mesh geometry restored exactly PASS\n");
+  monad_value_release(mesh_index_value);
+  mesh_index_value = NULL;
+  if (monad_value_make_i64(obs_monad_engine()->space, (int64_t)mesh_index,
+                           &mesh_index_value, &error) != MONAD_OK) {
+    ok = false;
+    goto cleanup;
+  }
+  select_args[1] = mesh_index_value;
+  if (!headless_editor_host_bool("selection-mesh!", 2, select_args,
+                                 &selected) ||
+      !selected) {
+    fprintf(stderr, "Could not restore original selected mesh\n");
+    ok = false;
+    goto cleanup;
+  }
+  printf("Monad Blender-style Edit Mode: TAB, 1/2/3 element picking, G "
+         "preview and C-g rollback PASS\n");
 
   /* Exercise the standard compiler/object-space editor capability in
    * addition to the live keymap evaluator used by editor.mon. */
@@ -511,11 +1560,323 @@ static bool headless_editor_transform_contract(void) {
   }
   monad_value_release(cancel_value);
 
+  if (!grab_options_saved ||
+      !headless_set_live_bool("editor-grab-select-under-cursor", false) ||
+      !headless_set_live_bool("editor-grab-selected-only", false)) {
+    fprintf(stderr, "Monad g target options are missing or not writable\n");
+    ok = false;
+    goto cleanup;
+  }
+  char text_undo_source[20004];
+  for (size_t i = 0; i < 20000; ++i)
+    text_undo_source[i] = (char)('a' + i % 26);
+  text_undo_source[20000] = (char)0xf0;
+  text_undo_source[20001] = (char)0x9f;
+  text_undo_source[20002] = (char)0x99;
+  text_undo_source[20003] = (char)0x82;
+  rope_free(g_text_editor.buf.rope);
+  g_text_editor.buf.rope = rope_new();
+  if (!g_text_editor.buf.rope) {
+    fprintf(stderr, "Could not allocate the long text undo fixture\n");
+    ok = false;
+    goto cleanup;
+  }
+  g_text_editor.buf.rope = rope_insert_bytes(
+      g_text_editor.buf.rope, 0, text_undo_source, sizeof(text_undo_source));
+  if (!g_text_editor.buf.rope ||
+      rope_char_length(g_text_editor.buf.rope) != 20001) {
+    fprintf(stderr, "Could not prepare the long text undo fixture\n");
+    ok = false;
+    goto cleanup;
+  }
+  g_text_editor.buf.pt = 20001;
+  g_text_editor.buf.mark_active = false;
+  KeyChordBinding *text_redo_binding =
+      keychord_find_binding((KeyChordMap *)g_text_editor.keymap, "C-S-z");
+  if (!text_redo_binding ||
+      text_redo_binding->action_type != ACTION_MONAD_PROC) {
+    fprintf(stderr, "Text-editor C-S-z redo binding is missing\n");
+    ok = false;
+    goto cleanup;
+  }
+  set_mark();
+  beginning_of_buffer();
+  kill_region();
+  if (rope_char_length(g_text_editor.buf.rope) != 0) {
+    fprintf(stderr,
+            "Long text region deletion did not remove the full range\n");
+    ok = false;
+    goto cleanup;
+  }
+  yank();
+  char text_kill_restored[sizeof(text_undo_source)];
+  if (rope_char_length(g_text_editor.buf.rope) != 20001 ||
+      rope_copy_bytes(g_text_editor.buf.rope, 0, sizeof(text_undo_source),
+                      text_kill_restored, sizeof(text_kill_restored)) !=
+          sizeof(text_kill_restored) ||
+      memcmp(text_kill_restored, text_undo_source, sizeof(text_undo_source)) !=
+          0) {
+    fprintf(stderr,
+            "Long text kill-ring round trip did not preserve contents\n");
+    ok = false;
+    goto cleanup;
+  }
+  te_undo();
+  te_undo();
+  char text_undo_restored[sizeof(text_undo_source)];
+  if (rope_char_length(g_text_editor.buf.rope) != 20001 ||
+      rope_copy_bytes(g_text_editor.buf.rope, 0, sizeof(text_undo_source),
+                      text_undo_restored, sizeof(text_undo_restored)) !=
+          sizeof(text_undo_restored) ||
+      memcmp(text_undo_restored, text_undo_source, sizeof(text_undo_source)) !=
+          0) {
+    fprintf(stderr, "Long text deletion undo did not restore exact contents\n");
+    ok = false;
+    goto cleanup;
+  }
+  g_text_editor.buf.read_only = true;
+  keymap_stack_push((KeyChordMap *)g_text_editor.keymap);
+  bool read_only_redo_dispatched = keychord_process_key_with_stack(
+      GLFW_KEY_Z, GLFW_PRESS, GLFW_MOD_CONTROL | GLFW_MOD_SHIFT);
+  keymap_stack_pop();
+  g_text_editor.buf.read_only = false;
+  if (!read_only_redo_dispatched ||
+      rope_char_length(g_text_editor.buf.rope) != 20001) {
+    fprintf(stderr, "Read-only text buffer accepted or consumed redo\n");
+    ok = false;
+    goto cleanup;
+  }
+  keymap_stack_push((KeyChordMap *)g_text_editor.keymap);
+  bool redo_dispatched = keychord_process_key_with_stack(
+      GLFW_KEY_Z, GLFW_PRESS, GLFW_MOD_CONTROL | GLFW_MOD_SHIFT);
+  keymap_stack_pop();
+  if (!redo_dispatched) {
+    fprintf(stderr, "Text-editor C-S-z redo key dispatch failed\n");
+    ok = false;
+    goto cleanup;
+  }
+  if (rope_char_length(g_text_editor.buf.rope) != 0) {
+    fprintf(stderr, "Text deletion redo did not remove the restored region\n");
+    ok = false;
+    goto cleanup;
+  }
+  keymap_stack_push((KeyChordMap *)g_text_editor.keymap);
+  redo_dispatched = keychord_process_key_with_stack(
+      GLFW_KEY_Z, GLFW_PRESS, GLFW_MOD_CONTROL | GLFW_MOD_SHIFT);
+  keymap_stack_pop();
+  if (!redo_dispatched) {
+    fprintf(stderr, "Text-editor C-S-z redo key dispatch failed\n");
+    ok = false;
+    goto cleanup;
+  }
+  if (rope_char_length(g_text_editor.buf.rope) != 20001 ||
+      rope_copy_bytes(g_text_editor.buf.rope, 0, sizeof(text_undo_source),
+                      text_kill_restored, sizeof(text_kill_restored)) !=
+          sizeof(text_kill_restored) ||
+      memcmp(text_kill_restored, text_undo_source, sizeof(text_undo_source)) !=
+          0) {
+    fprintf(stderr, "Text yank redo did not restore exact contents\n");
+    ok = false;
+    goto cleanup;
+  }
+  te_undo();
+  te_undo();
+  self_insert_char('!');
+  te_redo();
+  char branch_text[sizeof(text_undo_source) + 1];
+  if (rope_byte_length(g_text_editor.buf.rope) != sizeof(branch_text) ||
+      rope_copy_bytes(g_text_editor.buf.rope, 0, sizeof(branch_text),
+                      branch_text,
+                      sizeof(branch_text)) != sizeof(branch_text) ||
+      branch_text[0] != '!' ||
+      memcmp(branch_text + 1, text_undo_source, sizeof(text_undo_source)) !=
+          0) {
+    fprintf(stderr, "New text edit did not discard stale redo history\n");
+    ok = false;
+    goto cleanup;
+  }
+  g_text_editor.buf.mark = g_text_editor.buf.pt;
+  g_text_editor.buf.mark_active = true;
+  kill_region();
+  if (g_text_editor.buf.mark_active) {
+    fprintf(stderr, "Empty text region did not clear its mark\n");
+    ok = false;
+    goto cleanup;
+  }
+  const char malformed_text[] = {'a',        (char)0x80, 'b',
+                                 (char)0xc0, (char)0xaf, 'c',
+                                 (char)0xe2, (char)0x82};
+  rope_free(g_text_editor.buf.rope);
+  g_text_editor.buf.rope = rope_new();
+  if (!g_text_editor.buf.rope) {
+    fprintf(stderr, "Could not allocate malformed UTF-8 fixture\n");
+    ok = false;
+    goto cleanup;
+  }
+  g_text_editor.buf.rope = rope_insert_bytes(
+      g_text_editor.buf.rope, 0, malformed_text, sizeof(malformed_text));
+  g_text_editor.buf.pt = rope_char_length(g_text_editor.buf.rope);
+  g_text_editor.buf.mark_active = false;
+  set_mark();
+  beginning_of_buffer();
+  kill_region();
+  if (rope_char_length(g_text_editor.buf.rope) != 0) {
+    fprintf(stderr, "Malformed UTF-8 region was not fully deleted\n");
+    ok = false;
+    goto cleanup;
+  }
+  te_undo();
+  char malformed_restored[sizeof(malformed_text)];
+  if (rope_copy_bytes(g_text_editor.buf.rope, 0, sizeof(malformed_text),
+                      malformed_restored, sizeof(malformed_restored)) !=
+          sizeof(malformed_restored) ||
+      memcmp(malformed_restored, malformed_text, sizeof(malformed_text)) != 0) {
+    fprintf(stderr, "Malformed UTF-8 undo did not preserve exact bytes\n");
+    ok = false;
+    goto cleanup;
+  }
+  keymap_stack_push((KeyChordMap *)g_text_editor.keymap);
+  redo_dispatched = keychord_process_key_with_stack(
+      GLFW_KEY_Z, GLFW_PRESS, GLFW_MOD_CONTROL | GLFW_MOD_SHIFT);
+  keymap_stack_pop();
+  if (!redo_dispatched || rope_char_length(g_text_editor.buf.rope) != 0 ||
+      rope_byte_length(g_text_editor.buf.rope) != 0) {
+    fprintf(stderr, "Malformed UTF-8 redo did not restore deletion state\n");
+    ok = false;
+    goto cleanup;
+  }
+  for (unsigned lead = 0x80; lead <= 0xff; ++lead) {
+    const char malformed_case[3] = {(char)lead, (char)0x80, 'x'};
+    rope_free(g_text_editor.buf.rope);
+    g_text_editor.buf.rope = rope_new();
+    if (!g_text_editor.buf.rope) {
+      fprintf(stderr, "Could not allocate malformed-byte sweep fixture\n");
+      ok = false;
+      goto cleanup;
+    }
+    g_text_editor.buf.rope = rope_insert_bytes(
+        g_text_editor.buf.rope, 0, malformed_case, sizeof(malformed_case));
+    g_text_editor.buf.pt = rope_char_length(g_text_editor.buf.rope);
+    g_text_editor.buf.mark_active = false;
+    set_mark();
+    beginning_of_buffer();
+    kill_region();
+    if (rope_char_length(g_text_editor.buf.rope) != 0 ||
+        rope_byte_length(g_text_editor.buf.rope) != 0) {
+      fprintf(stderr, "Malformed UTF-8 deletion failed at leader 0x%02x\n",
+              lead);
+      ok = false;
+      goto cleanup;
+    }
+    te_undo();
+    char malformed_case_restored[sizeof(malformed_case)];
+    if (rope_copy_bytes(g_text_editor.buf.rope, 0, sizeof(malformed_case),
+                        malformed_case_restored,
+                        sizeof(malformed_case_restored)) !=
+            sizeof(malformed_case_restored) ||
+        memcmp(malformed_case_restored, malformed_case,
+               sizeof(malformed_case)) != 0) {
+      fprintf(stderr, "Malformed UTF-8 undo lost bytes at leader 0x%02x\n",
+              lead);
+      ok = false;
+      goto cleanup;
+    }
+    te_redo();
+    if (rope_char_length(g_text_editor.buf.rope) != 0 ||
+        rope_byte_length(g_text_editor.buf.rope) != 0) {
+      fprintf(stderr, "Malformed UTF-8 redo failed at leader 0x%02x\n", lead);
+      ok = false;
+      goto cleanup;
+    }
+  }
+  printf("Headless text editor long-region, malformed UTF-8, kill-ring and "
+         "undo/redo transitions PASS\n");
+  rope_free(g_text_editor.buf.rope);
+  g_text_editor.buf.rope = rope_new();
+  g_text_editor.buf.pt = 0;
+  text_editor_close();
+  editor_close_panel(PANEL_BOTTOM);
+  editor.panels[PANEL_BOTTOM].t = 0.0f;
+  editor.panels[PANEL_BOTTOM].target_t = 0.0f;
+  const double hover_x = viewport_width * 0.5;
+  const double hover_y = viewport_height * 0.5;
   const double mouse_start_x = viewport_width * 0.5;
   const double mouse_start_y = viewport_height * 0.5;
+  if (!obs_headless_render_frame(draw_headless_editor_contract_frame, NULL)) {
+    fprintf(stderr, "Could not render the cursor-grab headless fixture\n");
+    ok = false;
+    goto cleanup;
+  }
+  editor_mouse_move(hover_x, hover_y);
+  const int cursor_mesh = gizmo_hit_mesh(hover_x, hover_y);
+  KeyChordBinding *grab = keychord_find_binding(&keymap, "g");
+  if (cursor_mesh < 0 || cursor_mesh != (int)cursor_fixture_index || !grab) {
+    fprintf(stderr,
+            "Cursor-grab fixture did not expose another mesh beneath g\n");
+    ok = false;
+    goto cleanup;
+  }
+  keychord_invoke_binding(grab);
+  if (!editor_transform_active() || !editor_is_grabbing_mesh(cursor_mesh) ||
+      editor.inspector.selected_mesh_index != (int)mesh_index) {
+    fprintf(stderr,
+            "Default g did not grab the hovered mesh without selecting it\n");
+    ok = false;
+    goto cleanup;
+  }
+  editor_transform_finish(false);
+  editor_mouse_move(hover_x, hover_y);
+
+  if (!headless_set_live_bool("editor-grab-select-under-cursor", true)) {
+    ok = false;
+    goto cleanup;
+  }
+  for (int panel = 0; panel < PANEL_COUNT; ++panel) {
+    editor.panels[panel].open = false;
+    editor.panels[panel].t = 0.0f;
+    editor.panels[panel].target_t = 0.0f;
+  }
+  keychord_invoke_binding(grab);
+  if (!editor_transform_active() || !editor_is_grabbing_mesh(cursor_mesh) ||
+      editor.inspector.selected_mesh_index != cursor_mesh) {
+    fprintf(stderr,
+            "editor-grab-select-under-cursor failed (active=%d target=%d "
+            "selected=%d expected=%d)\n",
+            editor_transform_active(), editor_is_grabbing_mesh(cursor_mesh),
+            editor.inspector.selected_mesh_index, cursor_mesh);
+    ok = false;
+    goto cleanup;
+  }
+  editor_transform_finish(false);
+  printf("Monad g cursor target: hover-grab without selection, select-on-grab, "
+         "and selected-only option PASS\n");
+  inspector_select_mesh((int)mesh_index);
+  editor_close_panel(PANEL_RIGHT);
+  editor.panels[PANEL_RIGHT].t = 0.0f;
+  editor.panels[PANEL_RIGHT].target_t = 0.0f;
+
+  if (!headless_set_live_bool("editor-grab-select-under-cursor", false) ||
+      !headless_set_live_bool("editor-grab-selected-only", true)) {
+    ok = false;
+    goto cleanup;
+  }
+  keychord_invoke_binding(grab);
+  if (!editor_transform_active() || !editor_is_grabbing_mesh((int)mesh_index) ||
+      editor.inspector.selected_mesh_index != (int)mesh_index) {
+    fprintf(
+        stderr,
+        "editor-grab-selected-only did not preserve selected-only behavior\n");
+    ok = false;
+    goto cleanup;
+  }
+  editor_transform_finish(false);
+
+  if (!headless_set_live_bool("editor-grab-selected-only", true)) {
+    ok = false;
+    goto cleanup;
+  }
   const double mouse_move_x = mouse_start_x + viewport_width * 0.16;
   editor_mouse_move(mouse_start_x, mouse_start_y);
-  KeyChordBinding *grab = keychord_find_binding(&keymap, "g");
   if (!grab || grab->action_type != ACTION_MONAD_PROC) {
     fprintf(stderr, "Monad global g transform command is missing\n");
     ok = false;
@@ -593,9 +1954,153 @@ static bool headless_editor_transform_contract(void) {
     ok = false;
   }
 
+  const size_t cube_index = scene->meshes.count;
+  cube((vec3){0.0f, 0.0f, 0.0f}, 2.0f, WHITE);
+  if (scene->meshes.count != cube_index + 1 ||
+      scene->meshes.items[cube_index].vertexCount != 24 ||
+      scene->meshes.items[cube_index].meshletCount == 0) {
+    fprintf(stderr, "Headless built-in cube fixture was not created\n");
+    ok = false;
+    goto cleanup;
+  }
+  Vertex cube_vertices_before[24] = {0};
+  const VkDeviceSize cube_vertex_offset =
+      (VkDeviceSize)scene->meshes.items[cube_index].megaBaseVertex *
+      sizeof(Vertex);
+  if (!megaBufferReadbackRange(&context, context.megaVertexBuffer,
+                               cube_vertex_offset, sizeof(cube_vertices_before),
+                               cube_vertices_before)) {
+    fprintf(stderr, "Could not read the built-in cube fixture vertices\n");
+    ok = false;
+    goto cleanup;
+  }
+  KeyChordBinding *other_mesh = keychord_find_binding(&keymap, "o");
+  KeyChordBinding *other_window = keychord_find_binding(&keymap, "C-x o");
+  if (!other_mesh || !other_window ||
+      other_mesh->action_type != ACTION_MONAD_PROC ||
+      other_window->action_type != ACTION_MONAD_PROC ||
+      !other_mesh->command_name || !other_window->command_name ||
+      strcmp(other_mesh->command_name, "other-mesh") != 0 ||
+      strcmp(other_window->command_name, "other-window") != 0) {
+    fprintf(stderr,
+            "Monad other-mesh/window bindings are missing or misrouted\n");
+    ok = false;
+    goto cleanup;
+  }
+  const int mesh_total = (int)scene->meshes.count;
+  int expected_mesh = ((int)cube_index + 1) % mesh_total;
+  keychord_invoke_binding(other_mesh);
+  if (editor.inspector.selected_mesh_index != expected_mesh) {
+    fprintf(stderr, "o did not select the next scene mesh\n");
+    ok = false;
+    goto cleanup;
+  }
+  inspector_select_mesh((int)cube_index);
+  printf("Monad other-mesh: o cycles scene selection; C-x o selects other "
+         "window PASS\n");
+  KeyChordBinding *bounds_mode = keychord_find_binding(&keymap, "C-x t b");
+  ObsSceneBuffer *bounds_buffer = obs_scene_buffer_current();
+  if (!bounds_mode || !bounds_buffer ||
+      obs_scene_buffer_selected_mesh_bounds_mode(bounds_buffer)) {
+    fprintf(stderr,
+            "Selected mesh bounds default failed (binding=%d "
+            "buffer=%d enabled=%d; expected disabled)\n",
+            bounds_mode != NULL, bounds_buffer != NULL,
+            bounds_buffer
+                ? obs_scene_buffer_selected_mesh_bounds_mode(bounds_buffer)
+                : 0);
+    ok = false;
+    goto cleanup;
+  }
+  keychord_invoke_binding(bounds_mode);
+  if (!obs_scene_buffer_selected_mesh_bounds_mode(bounds_buffer)) {
+    fprintf(stderr, "Selected mesh bounds minor mode did not enable\n");
+    ok = false;
+    goto cleanup;
+  }
+  keychord_invoke_binding(bounds_mode);
+  if (obs_scene_buffer_selected_mesh_bounds_mode(bounds_buffer)) {
+    fprintf(stderr, "Selected mesh bounds minor mode did not disable\n");
+    ok = false;
+    goto cleanup;
+  }
+  printf("Monad selected-mesh-bounds option: false default and buffer-local "
+         "toggle PASS\n");
+  if (!headless_scene_local_variable_contract()) {
+    fprintf(stderr,
+            "Scene-local variable default/local/kill precedence failed\n");
+    ok = false;
+    goto cleanup;
+  }
+  printf("Monad scene-local variables: defaults, local override, and kill "
+         "precedence PASS\n");
+  KeyChordBinding *tab_mode = keychord_find_binding(&keymap, "TAB");
+  KeyChordBinding *delete_mesh = keychord_find_binding(&keymap, "<delete>");
+  KeyChordBinding *undo_delete = keychord_find_binding(&keymap, "C-z");
+  if (!tab_mode || !delete_mesh || !undo_delete) {
+    fprintf(stderr, "Cube edit/delete/undo bindings are missing\n");
+    ok = false;
+    goto cleanup;
+  }
+  keychord_invoke_binding(tab_mode);
+  if (!editor_mesh_edit_mode_active()) {
+    fprintf(stderr, "TAB could not enter Edit Mode for a built-in cube\n");
+    ok = false;
+    goto cleanup;
+  }
+  keychord_invoke_binding(tab_mode);
+  if (editor_mesh_edit_mode_active()) {
+    fprintf(stderr, "TAB could not leave Edit Mode for the built-in cube\n");
+    ok = false;
+    goto cleanup;
+  }
+  const size_t mesh_count_before_delete = scene->meshes.count;
+  const int32_t cube_node =
+      (int32_t)(uintptr_t)scene->meshes.items[cube_index].node;
+  if (!keychord_process_key_with_stack(GLFW_KEY_DELETE, GLFW_PRESS, 0)) {
+    fprintf(stderr,
+            "Physical Delete key did not dispatch the selected delete\n");
+    ok = false;
+    goto cleanup;
+  }
+  if (scene->meshes.count + 1 != mesh_count_before_delete) {
+    fprintf(stderr, "C-d did not delete the selected built-in cube\n");
+    ok = false;
+    goto cleanup;
+  }
+  keychord_invoke_binding(undo_delete);
+  Vertex cube_vertices_after[24] = {0};
+  const bool cube_restored =
+      scene->meshes.count == mesh_count_before_delete &&
+      editor.inspector.selected_mesh_index == (int)cube_index &&
+      scene->meshes.items[cube_index].vertexCount == 24 &&
+      scene->meshes.items[cube_index].name &&
+      strcmp(scene->meshes.items[cube_index].name, "Cube") == 0 &&
+      cube_node >= 0 && cube_node < scene->tree.count &&
+      scene->tree.nodes[cube_node].mesh_index == (int32_t)cube_index &&
+      megaBufferReadbackRange(&context, context.megaVertexBuffer,
+                              cube_vertex_offset, sizeof(cube_vertices_after),
+                              cube_vertices_after) &&
+      memcmp(cube_vertices_before, cube_vertices_after,
+             sizeof(cube_vertices_before)) == 0;
+  if (!cube_restored) {
+    fprintf(stderr, "C-z did not restore the deleted cube and its geometry\n");
+    ok = false;
+    goto cleanup;
+  }
+  printf("Built-in cube Edit Mode and Delete/C-z delete undo PASS\n");
+
 cleanup:
+  if (editor_mesh_edit_mode_active())
+    editor_toggle_mesh_edit_mode();
   if (editor_transform_active())
     editor_transform_finish(false);
+  if (grab_options_saved) {
+    ok &= headless_set_live_bool("editor-grab-select-under-cursor",
+                                 original_grab_select_under_cursor);
+    ok &= headless_set_live_bool("editor-grab-selected-only",
+                                 original_grab_selected_only);
+  }
   if (selection_ref) {
     monad_value_t *deselect_value = NULL;
     monad_value_t *deselect_args[2] = {selection_ref, NULL};
@@ -615,6 +2120,7 @@ cleanup:
   monad_value_release(mesh_index_value);
   monad_value_release(selection_ref);
   monad_value_release(editor_ref);
+  meshes_remove(&scene->meshes, cursor_fixture_index);
   meshes_remove(&scene->meshes, mesh_index);
   camera = original_camera;
   return ok;
@@ -713,10 +2219,19 @@ static bool headless_editor_sdf_selection_contract(void) {
                              (vec4){0.5f, 0.5f, 0.5f, 0.0f},
                              (vec4){0.2f, 0.2f, 0.8f, 1.0f}) == 2;
   }
+  int32_t sdf_a_node = -1, sdf_b_node = -1;
   if (ok) {
+    for (int32_t i = 0; i < fixture.tree.count; ++i) {
+      if (fixture.tree.nodes[i].sdf_index == 1)
+        sdf_a_node = i;
+      else if (fixture.tree.nodes[i].sdf_index == 2)
+        sdf_b_node = i;
+    }
     ok = hierarchy_select_additive_sdf(1) && hierarchy_select_additive_sdf(2) &&
-         fixture.tree.nodes[3].selected && fixture.tree.nodes[5].selected &&
-         g_selected_sdf_index == 2 && editor.hierarchy.selected_index == 5;
+         sdf_a_node >= 0 && sdf_b_node >= 0 &&
+         fixture.tree.nodes[sdf_a_node].selected &&
+         fixture.tree.nodes[sdf_b_node].selected && g_selected_sdf_index == 2 &&
+         editor.hierarchy.selected_index == sdf_b_node;
     if (!ok)
       fprintf(
           stderr,
@@ -726,7 +2241,8 @@ static bool headless_editor_sdf_selection_contract(void) {
     editor_selection_box_begin(0.0f, 0.0f);
     editor_selection_box_update(640.0f, 480.0f);
     editor_selection_box_end(640.0f, 480.0f);
-    ok = fixture.tree.nodes[3].selected && fixture.tree.nodes[5].selected &&
+    ok = fixture.tree.nodes[sdf_a_node].selected &&
+         fixture.tree.nodes[sdf_b_node].selected &&
          editor.inspector.selected_mesh_index == -1 &&
          g_selected_sdf_index == 1 && !gizmo.active;
     if (!ok)
@@ -737,7 +2253,8 @@ static bool headless_editor_sdf_selection_contract(void) {
     editor_selection_box_begin(227.0f, 0.0f);
     editor_selection_box_update(220.0f, 480.0f);
     editor_selection_box_end(220.0f, 480.0f);
-    ok = fixture.tree.nodes[3].selected && !fixture.tree.nodes[5].selected &&
+    ok = fixture.tree.nodes[sdf_a_node].selected &&
+         !fixture.tree.nodes[sdf_b_node].selected &&
          g_selected_sdf_index == 1 && gizmo.active;
     if (!ok)
       fprintf(stderr,
@@ -747,8 +2264,8 @@ static bool headless_editor_sdf_selection_contract(void) {
     editor_selection_box_begin(220.0f, 0.0f);
     editor_selection_box_update(227.0f, 480.0f);
     editor_selection_box_end(227.0f, 480.0f);
-    ok = !fixture.tree.nodes[3].selected && !fixture.tree.nodes[5].selected &&
-         g_selected_sdf_index == -1;
+    ok = !fixture.tree.nodes[sdf_a_node].selected &&
+         !fixture.tree.nodes[sdf_b_node].selected && g_selected_sdf_index == -1;
     if (!ok)
       fprintf(stderr,
               "Left-to-right marquee did not require complete containment\n");
@@ -757,8 +2274,9 @@ static bool headless_editor_sdf_selection_contract(void) {
     editor_selection_box_begin(0.0f, 0.0f);
     editor_selection_box_update(640.0f, 480.0f);
     editor_selection_box_end(640.0f, 480.0f);
-    ok = fixture.tree.nodes[3].selected && fixture.tree.nodes[5].selected &&
-         g_selected_sdf_index == 1 && !gizmo.active;
+    ok = fixture.tree.nodes[sdf_a_node].selected &&
+         fixture.tree.nodes[sdf_b_node].selected && g_selected_sdf_index == 1 &&
+         !gizmo.active;
   }
 
   scene = previous_scene;
@@ -1192,8 +2710,8 @@ static bool headless_editor_monad_hierarchy_selection_contract(void) {
   float filesystem_scroll = 0.0f;
   ok = obs_monad_live_editor_filesystem_tree_wheel_scroll(
       0.0f, -1.0f, 12, 4.0f, 20.0f, &filesystem_scroll);
-  if (!ok || fabsf(filesystem_scroll + 20.0f) > 0.0001f) {
-    fprintf(stderr, "Monad filesystem wheel did not scroll one row\n");
+  if (!ok || fabsf(filesystem_scroll + 40.0f) > 0.0001f) {
+    fprintf(stderr, "Monad filesystem wheel did not scroll two rows\n");
     return false;
   }
   ok = obs_monad_live_editor_filesystem_tree_wheel_scroll(
@@ -1206,6 +2724,12 @@ static bool headless_editor_monad_hierarchy_selection_contract(void) {
       0.0f, 1.0f, 12, 4.0f, 20.0f, &filesystem_scroll);
   if (!ok || fabsf(filesystem_scroll) > 0.0001f) {
     fprintf(stderr, "Monad filesystem wheel exceeded upper scroll bound\n");
+    return false;
+  }
+  if (!gizmo_scale_center_hit_test(100.0, 100.0, 100.0, 100.0) ||
+      !gizmo_scale_center_hit_test(107.0, 100.0, 100.0, 100.0) ||
+      gizmo_scale_center_hit_test(115.0, 100.0, 100.0, 100.0)) {
+    fprintf(stderr, "Scale gizmo center-cube hit priority bounds failed\n");
     return false;
   }
   float animation_scroll = 0.0f;
@@ -1839,6 +3363,14 @@ static int run_headless_raw(const char *path, const char *eval_source,
       cleanup(&context);
       return EXIT_FAILURE;
     }
+    if (!obs_scene_buffer_current() &&
+        !obs_scene_buffers_init(scene, "Headless editor test", NULL)) {
+      fprintf(stderr, "Headless scene buffer initialization failed\n");
+      editor_cleanup();
+      keymap_free(&keymap);
+      cleanup(&context);
+      return EXIT_FAILURE;
+    }
     gizmo_init();
     vertico_init();
     add_menu_init();
@@ -1998,10 +3530,21 @@ static int run_headless_raw(const char *path, const char *eval_source,
       } const expected[] = {
           {"global", "g", "editor-start-grab-command", "global translate"},
           {"global", "r", "editor-start-rotate-command", "global rotate"},
+          {"global", "a", "editor-open-add-menu-command", "Add Menu"},
+          {"global", "A", "editor-open-animation-command", "animation editor"},
           {"global", "q", "gizmo-mode-rotate-command", "gizmo rotate"},
           {"global", "w", "gizmo-mode-translate-command", "gizmo translate"},
-          {"global", "e", "gizmo-mode-scale-command", "gizmo scale"},
-          {"global", "TAB", "editor-toggle-skybox-command", "skybox toggle"},
+          {"global", "e", "editor-extrude-or-scale-command",
+           "gizmo scale / edit-mode extrude"},
+          {"global", "o", "other-mesh", "next mesh"},
+          {"global", "C-x o", "other-window", "other editor window"},
+          {"global", "TAB", "toggle-mesh-edit-mode-command",
+           "Object/Edit Mode"},
+          {"global", "1", "editor-edit-vertex-select-command",
+           "vertex selection"},
+          {"global", "2", "editor-edit-edge-select-command", "edge selection"},
+          {"global", "3", "editor-edit-face-select-command", "face selection"},
+          {"global", "C-c s", "editor-toggle-skybox-command", "skybox toggle"},
           {"global", "t", "editor-toggle-ibl-command", "IBL toggle"},
           {"global", "l", "editor-toggle-shadows-command", "shadow toggle"},
           {"global", "C-t", "editor-toggle-culling-freeze-command",
@@ -2012,6 +3555,17 @@ static int run_headless_raw(const char *path, const char *eval_source,
            "material browser"},
           {"global", "C-x b", "editor-show-scene-buffers-command",
            "scene buffer chooser"},
+          {"global", "C-x f", "editor-open-scene-command", "open scene file"},
+          {"global", "C-x <left>", "previous-scene-command",
+           "previous scene buffer"},
+          {"global", "C-x <right>", "next-scene-command", "next scene buffer"},
+          {"global", "C-x C-s", "save-scene", "save scene"},
+          {"global", "C-x +", "balance-windows", "balance windows"},
+          {"global", "M-b", "camera-snap-left-command", "left movement alias"},
+          {"global", "M-f", "camera-snap-right-command",
+           "right movement alias"},
+          {"global", "M-p", "camera-snap-up-command", "up movement alias"},
+          {"global", "M-n", "camera-snap-down-command", "down movement alias"},
           {"global", "C-x 5 2", "editor-frame-create-command",
            "new editor frame"},
           {"global", "C-x 5 0", "editor-frame-close-command",
@@ -2030,12 +3584,31 @@ static int run_headless_raw(const char *path, const char *eval_source,
           {"search", "C-g", "editor-search-cancel-command", "search cancel"},
           {"add-menu", "C-n", "add-menu-next-command", "Add Menu next"},
           {"add-menu", "C-p", "add-menu-previous-command", "Add Menu previous"},
+          {"add-menu", "M-f", "add-menu-forward-command",
+           "Add Menu right movement alias"},
+          {"add-menu", "M-b", "add-menu-back-command",
+           "Add Menu left movement alias"},
+          {"add-menu", "M-n", "add-menu-next-command",
+           "Add Menu down movement alias"},
+          {"add-menu", "M-p", "add-menu-previous-command",
+           "Add Menu up movement alias"},
           {"add-menu", "C-c n", "add-menu-last-command", "Add Menu last"},
           {"add-menu", "C-c p", "add-menu-first-command", "Add Menu first"},
           {"animation", "C-g", "animation-close-command", "animation close"},
+          {"animation", "M-f", "animation-next-keyframe-command",
+           "animation right movement alias"},
+          {"animation", "M-b", "animation-previous-keyframe-command",
+           "animation left movement alias"},
           {"repl", "RET", "repl-submit-command", "REPL submit"},
           {"text", "C-n", "text-next-line-command", "text next-line"},
+          {"text", "M-n", "text-next-line-command", "text down movement alias"},
+          {"text", "M-p", "text-previous-line-command",
+           "text up movement alias"},
           {"vertico", "C-n", "vertico-next-command", "Vertico next"},
+          {"vertico", "M-n", "vertico-next-command",
+           "Vertico down movement alias"},
+          {"vertico", "M-p", "vertico-previous-command",
+           "Vertico up movement alias"},
       };
       for (size_t i = 0; i < sizeof(expected) / sizeof(expected[0]); ++i) {
         KeyChordBinding *binding = obs_monad_live_editor_find_binding(
@@ -2158,7 +3731,7 @@ static int run_headless_raw(const char *path, const char *eval_source,
         bool *setting;
         const char *label;
       } const render_toggles[] = {
-          {"TAB", &skyboxEnabled, "skybox"},
+          {"C-c s", &skyboxEnabled, "skybox"},
           {"t", &iblLightingEnabled, "IBL"},
           {"l", &shadowsEnabled, "shadows"},
           {"C-t", &cullingFrozen, "culling freeze"},
@@ -2900,8 +4473,14 @@ int main(int argc, char **argv) {
     obs_engine_bench_profile_activate(&benchmark);
   }
 
+  const bool game_shelf_mode = obs_game_shelf_requested();
+  if (game_shelf_mode) {
+    obs_set_editor_enabled(false);
+    ease_init();
+  }
   uint64_t init_start = benchmark_enabled ? obs_engine_bench_now_ns() : 0;
-  initWindow(WIDTH, HEIGHT, "Obsidian Engine");
+  initWindow(WIDTH, HEIGHT,
+             game_shelf_mode ? "Obsidian Game Shelf" : "Obsidian Engine");
   if (benchmark_enabled) {
     benchmark_capture_gpu_memory(&benchmark, true);
     benchmark_capture_engine_gpu_allocations(&benchmark, true);
@@ -2998,6 +4577,13 @@ int main(int argc, char **argv) {
   /* load_gltf("./assets/gltf/NodePerformanceTest.glb", &scene); // FAIL */
 
   Font *jetbrains = load_font("./assets/fonts/JetBrainsMono-Regular.ttf", 81);
+  Font *game_shelf_font =
+      game_shelf_mode && !jetbrains ? load_editor_font(48) : jetbrains;
+  if (game_shelf_mode && !obs_game_shelf_init(game_shelf_font)) {
+    fprintf(stderr, "Could not initialize the game shelf\n");
+    cleanup(&context);
+    return EXIT_FAILURE;
+  }
 
   // Bake and load the HDR Environment Map
   loadIBL(&context, "./assets/hdr/monochrome_studio_02_4k.hdr");
@@ -3111,6 +4697,10 @@ int main(int argc, char **argv) {
       beginFrame();
       uint64_t app_update_end =
           benchmark_enabled ? obs_engine_bench_now_ns() : 0;
+      if (game_shelf_mode) {
+        obs_game_shelf_update(delta_time);
+        obs_game_shelf_draw();
+      }
 
       // 3D GEOMETRY
       /* vec3 v0 = { -0.03f, -0.03f, 0.0f }; */
@@ -3163,7 +4753,9 @@ int main(int argc, char **argv) {
       /* quad2D((vec2){10, 70}, (vec2){50, 50}, RED); */
       /* quad2D((vec2){70, 70}, (vec2){50, 50}, GREEN); */
 
-      if (!frame || !obs_editor_frame_is_2d_only(frame))
+      if (!game_shelf_mode &&
+          (!frame || (!obs_editor_frame_is_2d_only(frame) &&
+                      !obs_editor_frame_is_model_view(frame))))
         draw_demo_overlays(jetbrains);
 
       const bool frame_is_primary =

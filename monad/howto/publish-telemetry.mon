@@ -6,12 +6,25 @@
 
 ;;; Commentary:
 
-Boot: OBSIDIAN_MONAD_BOOT=monad/howto/publish-telemetry.mon ./obsidian
-Reads the owner-thread publication ledger: completed requests, advisory
-worker preflight status (0 off, 1 accepted, 2 diagnostics, 3 unavailable)
-and whether staged source bytes await loading. Queue-wait versus CPU
-figures live behind :latency in the REPL. Binding commits and dispatch
-calls live in dispatch-watch.mon.
+Question. How can an operator distinguish a staged source snapshot, an
+advisory worker preflight result, and a completed owner-thread publication?
+
+Mechanism. On every frame, the callback reads the completed-publication
+counter, preflight status, and whether source bytes are staged. Preflight
+codes are 0=off, 1=accepted, 2=diagnostics, and 3=unavailable. Queue wait
+and synchronous checkpoint CPU duration are separate metrics, exposed via
+`:latency` in the REPL; this sample intentionally does not combine them.
+
+Interpretation and boundary. Preflight is advisory and is not proof of
+compilation or QTT/native-code correctness. These reads do not imply the
+staged source has already been published. Binding commits and dispatch are
+tracked in `dispatch-watch.mon`.
+
+Verification. `NOT VERIFIED`: the owner-thread frame callback is not verified here.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/publish-telemetry.mon ./obsidian
+#+end_src
 
 ;;; Code:
 

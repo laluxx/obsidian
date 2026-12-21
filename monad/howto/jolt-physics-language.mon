@@ -1,0 +1,88 @@
+;;; jolt-physics-language.mon --- create and control Jolt bodies from Monad
+
+:author Laluxx
+:version 0.1.0
+:keywords obsidian howto jolt physics monad
+
+;;; Commentary:
+
+This is an interactive editor boot example using the constructors from
+=monad/obsidian/physics.mon=. Launch with the command below, then use
+=C-c p c= to create a sphere, =C-c p b= to create a box, =C-c p k= to kick
+the sphere, =C-c p r= to raycast from above the origin, and =C-c p x= to
+destroy the sphere. =C-c p p= runs a point-overlap query at the sphere center;
+call =jolt-language-point-overlap-count= from the REPL to inspect its integer
+result. Bodies are standalone physics objects,
+not rendered scene meshes. The engine steps Jolt. Monad receives an
+engine-issued integer ticket for the interactive evaluator; host calls
+validate it against the live-body registry. The object-space API uses an
+opaque generation-checked host reference. Neither exposes Jolt pointers or
+body IDs.
+
+Box dimensions are half-extents. Sphere radius uses the first dimension.
+Position uses meters; mass uses kilograms; friction/restitution are [0,1].
+Ray direction is normalized by the host; its last argument is max distance.
+The ray hit distance is in meters, or -1.0 for a miss.
+Status: NOT VERIFIED. The headless constructor contract currently fails:
+direct keyword comparisons work, but calls through the Monad option helpers do
+not reliably find keyword values. The example shows intended usage, not
+working behavior. Its interactive command publication and key dispatch are
+also unverified.
+
+#+begin_src sh
+OBSIDIAN_MONAD_EDITOR_BOOT=monad/howto/jolt-physics-language.mon ./obsidian
+#+end_src
+
+;;; Code:
+(define jolt-language-sphere nil)
+(define jolt-language-box nil)
+
+(define (jolt-language-create-sphere)
+  (begin
+    (if jolt-language-sphere
+        (physics-body-destroy! jolt-language-sphere)
+        False)
+    (set! jolt-language-sphere
+          (sphere :radius 0.35
+                  :position (list 0.0 4.0 0.0)
+                  :mass 1.0
+                  :friction 0.45
+                  :restitution 0.15))))
+
+(define (jolt-language-create-box)
+  (begin
+    (if jolt-language-box
+        (physics-body-destroy! jolt-language-box)
+        False)
+    (set! jolt-language-box
+          (box :half-extents (list 0.5 0.5 0.5)
+               :position (list 2.0 4.0 0.0)
+               :mass 2.0
+               :friction 0.5
+               :restitution 0.1))))
+
+(define (jolt-language-kick-sphere)
+  (if jolt-language-sphere
+      (physics-body-apply-impulse! jolt-language-sphere 0.0 2.0 0.0)
+      False))
+
+(define (jolt-language-remove-sphere)
+  (if jolt-language-sphere
+      (begin
+        (physics-body-destroy! jolt-language-sphere)
+        (set! jolt-language-sphere nil)
+        True)
+      False))
+
+(define (jolt-language-raycast)
+  (physics-raycast-distance 0.0 8.0 0.0 0.0 -1.0 0.0 20.0))
+
+(define (jolt-language-point-overlap-count)
+  (physics-point-overlap-count 0.0 4.0 0.0))
+
+(bind-key! "C-c p c" jolt-language-create-sphere)
+(bind-key! "C-c p b" jolt-language-create-box)
+(bind-key! "C-c p k" jolt-language-kick-sphere)
+(bind-key! "C-c p r" jolt-language-raycast)
+(bind-key! "C-c p p" jolt-language-point-overlap-count)
+(bind-key! "C-c p x" jolt-language-remove-sphere)

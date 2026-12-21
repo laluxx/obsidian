@@ -114,11 +114,89 @@ hook. Atomic rollback, imported-module watching, staged images, and state
 migration remain open work. See [[file:docs/EMBEDDING.org][embedding contracts]] and
 [[file:docs/HOTRELOAD.org][reload semantics]] before changing this path.
 
+In the integrated editor, =C-x b= switches to a scene buffer by name and
+creates an empty in-memory scene buffer when the submitted name is new.
+=C-x f= remains the command for opening a scene file. =C-x C-s= saves the
+active scene as a versioned =.scn= file; scenes without a =.scn= path prompt
+for one, and the command appends =.scn= when needed. A scene saves its editor
+camera position/orientation, look target, orbit pivot/distance and projection,
+glTF source paths with instance/node transforms, SDF primitives, and supported
+static mesh geometry/material state. glTF files remain external references;
+the save does not embed their source assets. Saving fails rather than silently
+dropping custom meshes that use textures, skinning, or morph targets.
+
+=d=, =C-d=, and the physical =Delete= key delete the selected mesh; =DEL=
+remains the Backspace-style binding. =o= runs the Monad =other-mesh=
+command: select the next scene mesh, wrapping to the first mesh after the last;
+with no selection, start at the first mesh. =C-x o= selects the other window.
+=C-x 2= and =C-x 3= split below and right; =C-x 0= deletes the selected
+window, and =C-x 1= keeps only it. Splitting duplicates the current scene view
+into two clipped render panes. Each pane retains its own camera, orbit pivot,
+and mesh/hierarchy/SDF selection; clicking a pane or using =C-x o= activates
+its state. Scene rendering remains within the same native frame. =M-1= through
+=M-9= select numbered MWM workspaces; =M-TAB= restores the previous one;
+=M-SPC= toggles monocle; =M-h/j/k/l= split toward the named direction from a
+single pane or navigate/resize the selected pane in a split layout; =M-J/K=
+swap pane contents, and =M-q= deletes the selected pane when another remains.
+Workspaces preserve their own pane tree and editor state per frame. This is not
+full Emacs window compatibility; see [[file:docs/MWM.org][the MWM contract and API gaps]].
+=selected-window=, =window-live?=, =window-buffer=,
+=scene-buffer-live?=, =scene-buffer-name= and =set-window-buffer!= expose
+generation-checked window and scene-buffer objects to Monad. =current-mesh=
+returns the selected mesh as a stable foreign reference, or nil when there is
+no selection. =C-x t b= toggles the scene-local =show-selected-mesh-bounds=
+option; its default is false. Scene-local variables use the GLEMAX-style
+=set-default!=, =setq-default=, =default-value=, =buffer-local-value=,
+=buffer-set!=, =set=, =setq-impl=, =local-variable?=,
+=local-variable-if-set?=, =make-local-variable=,
+=make-variable-buffer-local=, =automatically-buffer-local?=,
+=kill-local-variable=, =kill-all-local-variables=, and
+=buffer-local-variables= APIs. Values are in-memory editor state, not part of
+the serialized =.scn= format.
+=z= and =C-z= undo the current scene edit. =M-d= snaps the pointer to the
+selected mesh center, and =C-c d= duplicates the selected mesh. =g= grabs the mesh under the pointer;
+=editor-reselect-grabbed-mesh-on-confirm=
+controls whether confirming a grab selects a different grabbed mesh, while
+cancellation restores the previous selection. With multiple hierarchy meshes
+selected, =g= also grabs the whole selection when the pointer misses every mesh
+by default. Set =editor-grab-multi-selection-bounds-mode= to true to use the
+projected selection bounds as the activation region instead.
+
+Middle-mouse orbit pivot changes ease over 180 ms with the engine's C
+=ease_smoother_step= function. The camera keeps its current orientation while
+the pivot transitions; Monad does not own this input animation yet.
+
+=TAB= toggles Object/Edit Mode; the Monad command is also available in
+=M-x= as =toggle-mesh-edit-mode-command=. In Edit Mode, =1=, =2=, and =3= choose vertex,
+edge, and face selection. Click to select, =Shift-click= to add/toggle, and
+=g= to move the selected geometry; click or =RET= confirms, while =C-g= cancels
+the preview. =C-d= or physical =Delete= removes the selected standalone mesh,
+and =z=/=C-z= restores
+that mesh and its hierarchy state; =z=/=C-z= also undo committed mesh edits
+while their scene revision remains current. Mesh-edit history is capped at 16
+entries / 64 MiB. =C-c s= toggles the skybox. Edit Mode currently accepts
+static triangle meshes; skinned and morph-target meshes are rejected rather
+than partially edited. Deletion undo does not yet cover glTF instances or
+inspector-only Delete actions.
+
+In the text editor, =C-/= undoes and =C-S-z= redoes text edits; this history is
+separate from scene undo.
+
+=M-d= asks the window system to move the native cursor to the selected mesh
+center. No application-rendered cursor or cursor-wrap state is used. Monad's
+live editor API exposes =cursor-x= and =cursor-y=; =cursor-x!= and =cursor-y!=
+request the same native positioning action as =M-d=. GLFW supports visible
+cursor warping on X11; its Wayland backend does not support warping the visible
+compositor cursor, so the action reports failure there instead of fabricating
+an on-screen position. See
+[[file:philosophy.org][editor interaction philosophy]].
+
 * Tests and measurements
 
 #+begin_src sh
 make test
 make test-native
+make test-cursor-control
 OBSIDIAN_MONAD_TEST_RUNNER=/path/to/embedded-host-runner make test-all
 ./make help
 ./make help test
@@ -140,6 +218,10 @@ The external Monad runner must own a live runtime/object space and initialized
 scene/camera, execute each =tests/monad/*.mon= fixture, report assertions, and
 coordinate staged reload fixtures. A compiler accepting definitions alone
 does not satisfy that contract. =make test-all= requires this runner.
+
+=make test-cursor-control= uses a focused X11 GLFW window and raw assertions to
+check native mesh-center snapping and Monad cursor setters. It does not validate
+Wayland compositor support.
 
 =bench-font= measures CPU UTF-8 scanning, not GPU text rendering.
 =OBSIDIAN_FONT_PROFILE=1= enables font counters and CPU timings reported at

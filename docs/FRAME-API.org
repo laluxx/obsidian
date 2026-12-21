@@ -37,6 +37,33 @@ not occur in the frame loop: the engine retains a Monad callable and invokes
 it in the persistent host object space. A script can rebind the callback;
 retirement is synchronized to the engine owner thread.
 
+* Secondary-frame close hook
+
+=on-frame-close!= registers a replaceable Monad callback that receives one
+=Int= argument: the monotonically assigned editor-frame number, immediately before
+a non-primary frame's native resources are destroyed. The number is an
+identifier, not a live frame capability; the callback cannot use it to access
+frame internals. The callback runs on the engine owner thread, is protected
+against re-entry and pinned across invocation, and is retired on successful
+module replacement or runtime shutdown. A failing callback is reported and
+disabled. Closing the primary application frame does not invoke this hook;
+process shutdown is not a secondary-frame close event.
+
+#+begin_src monad
+(define (report-frame-close frame-number)
+  (print "Closing editor frame " frame-number))
+(on-frame-close! report-frame-close)
+#+end_src
+
+The window manager also exposes =mwm-frame-fit-right-panel :: Bool= in
+=monad/obsidian/mwm.mon=. With the default =True=, =f= shifts the framed
+object toward the usable viewport center when the right inspector is open.
+The shift follows the panel's animated visible width and the selected pane's
+viewport height. Set it to =False= to center on the full viewport. When the
+panel-aware center is active, orbiting with the panel open keeps that pivot;
+invoking =f= with the panel closed or starting an orbit with the panel closed
+restores the unshifted object center.
+
 * Interactive resize behavior
 
 The GLFW resize callback records the latest framebuffer-pixel extent; it

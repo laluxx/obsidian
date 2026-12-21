@@ -6,10 +6,25 @@
 
 ;;; Commentary:
 
-Boot: OBSIDIAN_MONAD_BOOT=monad/howto/effect-gate.mon ./obsidian
-engine-mutable? is False during image publication and True inside an
-active callback. This is host admission policy, not a QTT certificate:
-reads are always safe, writes must wait for True.
+Question. How should a host capability distinguish a legal mutation point
+from source publication, when a callback can run against mutable engine
+state?
+
+Mechanism. The callback queries `engine-mutable?`. When true, it advances
+the camera along X by `0.1 * frame-delta`; otherwise it reads mutation and
+GPU-mutation admission state instead of issuing the write.
+
+Safety boundary. This predicate is host admission policy, not a QTT
+certificate or a general transaction. A true result does not validate
+arbitrary foreign handles; each operation still needs its own type,
+generation, and owner-thread checks. GPU mutability is separately queried.
+
+Verification. `NOT VERIFIED`: this frame/effect path has not been verified
+in the live host.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/effect-gate.mon ./obsidian
+#+end_src
 
 ;;; Code:
 (module Main)

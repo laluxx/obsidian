@@ -6,9 +6,25 @@
 
 ;;; Commentary:
 
-Boot: OBSIDIAN_MONAD_BOOT=monad/howto/camera-fly.mon ./obsidian
-Frame 1 sets cruise speed; later frames dolly forward along +X.
-Per-frame deltas come from frame-delta, so motion is rate-independent.
+Question. How can a frame callback express continuous camera travel without
+making the displacement depend on the render frame rate?
+
+Mechanism. On frame 1, the callback sets the camera's cruise-speed setting
+to 2.0. Every callback then moves along +X by `0.5 * frame-delta`; if delta
+is measured in seconds, this is a 0.5-unit-per-second translation. The
+camera-speed setting is independent of that explicit displacement.
+
+Assumptions and boundary. This example requires the live camera capability
+and a frame callback. It changes camera state, not scene transforms.
+
+Verification. `NOT VERIFIED`: the source states the intended
+frame-rate-scaled operation; this path has not been exercised in the live
+host during this documentation pass. The headless camera-policy smoke does
+not validate callbacks.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/camera-fly.mon ./obsidian
+#+end_src
 
 ;;; Code:
 (module Main)

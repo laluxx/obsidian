@@ -1,7 +1,8 @@
 /// input — platform subsystem
 #include "input.h"
-#include "context.h"
 #include "audio_api.h"
+#include "context.h"
+#include "easing.h"
 
 extern ObsWindow *s_event_window;
 #include "camera.h"
@@ -20,13 +21,18 @@ extern ObsWindow *s_event_window;
 #include "sdf_property_bridge.h"
 #include "sdf_viewport.h"
 #include "viewport_coordinates.h"
+#include "vulkan_setup.h"
 #include "window.h"
 #include "window_api.h"
-#include "vulkan_setup.h"
 #include <cglm/cglm.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+
+#if defined(__linux__) || defined(__unix__)
+extern bool setCursorPosition_x11(GLFWwindow *window, double x, double y);
+#endif
 
 /// Implementation
 
@@ -44,6 +50,30 @@ bool shiftMiddleMousePressed = false;
 static ObsMiddleOrbitDrag middleOrbitDrag;
 vec3 orbitPivot = {0.0f, 0.0f, 0.0f};
 float orbitDistance = 15.0f;
+static vec3 s_orbit_pivot_start;
+static vec3 s_orbit_pivot_target;
+static double s_orbit_pivot_transition_start;
+static bool s_orbit_pivot_transition_active;
+
+static void update_orbit_pivot_transition(void) {
+  if (!s_orbit_pivot_transition_active)
+    return;
+  const float t =
+      (float)((glfwGetTime() - s_orbit_pivot_transition_start) / 0.18);
+  if (t >= 1.0f) {
+    glm_vec3_copy(s_orbit_pivot_target, orbitPivot);
+    s_orbit_pivot_transition_active = false;
+  } else {
+    const float eased = ease_smoother_step(t > 0.0f ? t : 0.0f);
+    for (int axis = 0; axis < 3; ++axis)
+      orbitPivot[axis] =
+          s_orbit_pivot_start[axis] +
+          (s_orbit_pivot_target[axis] - s_orbit_pivot_start[axis]) * eased;
+  }
+  vec3 to_pivot;
+  glm_vec3_sub(orbitPivot, camera.position, to_pivot);
+  orbitDistance = glm_vec3_norm(to_pivot);
+}
 
 bool keyW = false, keyA = false, keyS = false, keyD = false;
 bool keyQ = false, keyE = false;
@@ -134,6 +164,7 @@ static void gamepad_update() {
 }
 
 void update_input() {
+  update_orbit_pivot_transition();
   glfwGetCursorPos(context.window, &currentMousePosition.x,
                    &currentMousePosition.y);
 
@@ -212,17 +243,88 @@ int isGamepadButtonDown(int button) {
   return gamepadButtons[button];
 }
 
+bool obs_cursor_get_position(double *x, double *y) {
+  if (!context.window || !x || !y)
+    return false;
+  double window_x = 0.0;
+  double window_y = 0.0;
+  glfwGetCursorPos(context.window, &window_x, &window_y);
+  int window_height = 0;
+  glfwGetWindowSize(context.window, NULL, &window_height);
+  if (window_height <= 0 || !isfinite(window_x) || !isfinite(window_y))
+    return false;
+  *x = window_x;
+  *y = window_height - window_y;
+  return true;
+}
+
 void getCursorPosition(double *x, double *y) {
-  if (context.window != NULL) {
-    glfwGetCursorPos(context.window, x, y);
-    int windowHeight;
-    glfwGetWindowSize(context.window, NULL, &windowHeight);
-    *y = windowHeight - *y; // NOTE Invert the y-coordinate
-  } else {
-    printf("NO CONTEXT\n");
+  if (obs_cursor_get_position(x, y))
+    return;
+  printf("NO CONTEXT\n");
+  if (x)
     *x = 0.0;
+  if (y)
     *y = 0.0;
+}
+
+bool obs_cursor_set_position(double x, double y) {
+  if (!context.window || !editor.initialized || !isfinite(x) || !isfinite(y))
+    return false;
+  int width = 0;
+  int height = 0;
+  int framebuffer_width = 0;
+  int framebuffer_height = 0;
+  glfwGetWindowSize(context.window, &width, &height);
+  glfwGetFramebufferSize(context.window, &framebuffer_width,
+                         &framebuffer_height);
+  if (width <= 0 || height <= 0 || framebuffer_width <= 0 ||
+      framebuffer_height <= 0)
+    return false;
+
+  const double window_x = fmin(fmax(x, 0.0), (double)(width - 1));
+  const double window_y =
+      fmin(fmax((double)height - y, 0.0), (double)(height - 1));
+  if (glfwGetInputMode(context.window, GLFW_CURSOR) != GLFW_CURSOR_NORMAL)
+    return false;
+  const int platform = glfwGetPlatform();
+  if (platform == GLFW_PLATFORM_WAYLAND) {
+    double current_x = 0.0;
+    double current_y = 0.0;
+    glfwGetCursorPos(context.window, &current_x, &current_y);
+    if (fabs(current_x - window_x) > 0.5 || fabs(current_y - window_y) > 0.5)
+      return false;
+  } else if (platform == GLFW_PLATFORM_X11) {
+#if defined(__linux__) || defined(__unix__)
+    if (!setCursorPosition_x11(context.window, window_x, window_y))
+      return false;
+    /* Keep GLFW's cached cursor position in sync with the direct X11 warp. */
+    glfwSetCursorPos(context.window, window_x, window_y);
+    double actual_x = 0.0;
+    double actual_y = 0.0;
+    glfwGetCursorPos(context.window, &actual_x, &actual_y);
+    if (fabs(actual_x - window_x) > 0.5 || fabs(actual_y - window_y) > 0.5)
+      return false;
+#else
+    return false;
+#endif
+  } else {
+    glfwSetCursorPos(context.window, window_x, window_y);
+    double actual_x = 0.0;
+    double actual_y = 0.0;
+    glfwGetCursorPos(context.window, &actual_x, &actual_y);
+    if (fabs(actual_x - window_x) > 0.5 || fabs(actual_y - window_y) > 0.5)
+      return false;
   }
+  ObsWindow *owner = obs_window_from_glfw(context.window);
+  if (owner) {
+    owner->pointerPositionKnown = true;
+    owner->pointerX = window_x;
+    owner->pointerY = window_y;
+  }
+  editor_mouse_move(window_x * (double)framebuffer_width / width,
+                    window_y * (double)framebuffer_height / height);
+  return true;
 }
 
 bool getMouseButton(int button) {
@@ -293,7 +395,8 @@ static bool skip_next_char = false;
 
 static bool activate_event_window(GLFWwindow *window) {
   s_event_window = obs_window_from_glfw(window);
-  if (!s_event_window) return true;
+  if (!s_event_window)
+    return true;
   if (!obs_editor_frames_activate_window(s_event_window)) {
     s_event_window = NULL;
     return false;
@@ -315,7 +418,8 @@ static void event_pointer_position(GLFWwindow *window, double *x, double *y) {
 }
 
 void internal_char_callback(GLFWwindow *window, unsigned int codepoint) {
-  if (!activate_event_window(window)) return;
+  if (!activate_event_window(window))
+    return;
   ObsEditorFrame *active_frame = obs_editor_frame_current();
   if (obs_monad_window_is_surface(active_frame)) {
     if (obs_monad_window_char(active_frame, codepoint))
@@ -325,6 +429,16 @@ void internal_char_callback(GLFWwindow *window, unsigned int codepoint) {
   }
   if (skip_next_char) {
     skip_next_char = false;
+    s_event_window = NULL;
+    return;
+  }
+
+  if (editor_text_input_is_active()) {
+    /* The key path handles printable ASCII; this handles committed
+     * non-ASCII/IME text without inserting ASCII characters twice. */
+    obs_scene_undo_on_key(true, OBS_SCENE_KEY_OTHER);
+    editor_process_text_codepoint(codepoint);
+    obs_monad_audio_typed_character(codepoint);
     s_event_window = NULL;
     return;
   }
@@ -340,7 +454,8 @@ void internal_char_callback(GLFWwindow *window, unsigned int codepoint) {
 
 void internal_key_callback(GLFWwindow *window, int key, int scancode,
                            int action, int mods) {
-  if (!activate_event_window(window)) return;
+  if (!activate_event_window(window))
+    return;
   skip_next_char = false;
   ObsEditorFrame *active_frame = obs_editor_frame_current();
   if (obs_monad_window_is_surface(active_frame)) {
@@ -355,12 +470,14 @@ void internal_key_callback(GLFWwindow *window, int key, int scancode,
     return;
   }
 
-  /* Defer Ctrl+Z classification until keymaps and text input have had their
+  /* Defer undo-key classification until keymaps and text input have had their
    * normal chance to own it. Other key presses are command boundaries now. */
   const bool ctrl_z = key == GLFW_KEY_Z && (mods & GLFW_MOD_CONTROL);
+  const bool plain_z = key == GLFW_KEY_Z && mods == 0;
   const bool scene_undo_shortcut =
-      ctrl_z && (!(mods & GLFW_MOD_ALT) ||
-                 ((mods & GLFW_MOD_ALT) && !(mods & GLFW_MOD_SHIFT)));
+      plain_z ||
+      (ctrl_z && (!(mods & GLFW_MOD_ALT) ||
+                  ((mods & GLFW_MOD_ALT) && !(mods & GLFW_MOD_SHIFT))));
   const bool deferred_undo_key = action == GLFW_PRESS && scene_undo_shortcut;
   const bool modifier_key =
       key == GLFW_KEY_LEFT_SHIFT || key == GLFW_KEY_RIGHT_SHIFT ||
@@ -368,9 +485,9 @@ void internal_key_callback(GLFWwindow *window, int key, int scancode,
       key == GLFW_KEY_LEFT_ALT || key == GLFW_KEY_RIGHT_ALT ||
       key == GLFW_KEY_LEFT_SUPER || key == GLFW_KEY_RIGHT_SUPER;
   if (!deferred_undo_key)
-    obs_scene_undo_on_key(action == GLFW_PRESS,
-                          modifier_key ? OBS_SCENE_KEY_MODIFIER
-                                       : OBS_SCENE_KEY_OTHER);
+    obs_scene_undo_on_key(action == GLFW_PRESS, modifier_key
+                                                    ? OBS_SCENE_KEY_MODIFIER
+                                                    : OBS_SCENE_KEY_OTHER);
 
   // Update the internal state first
   if (action == GLFW_PRESS) {
@@ -464,6 +581,12 @@ void internal_key_callback(GLFWwindow *window, int key, int scancode,
    * active but routing later control keys to the global map. Non-printable
    * keys still reach keymaps (search cancel, cursor movement, etc.). */
   if (obs_editor_enabled()) {
+    if (editor_text_input_is_active() && key == GLFW_KEY_UNKNOWN &&
+        (action == GLFW_PRESS || action == GLFW_REPEAT)) {
+      /* Let the committed character callback deliver the IME codepoint. */
+      s_event_window = NULL;
+      return;
+    }
     extern bool editor_process_text_input(int key, int action, int mods);
     if (editor_process_text_input(key, action, mods)) {
       skip_next_char = true;
@@ -474,11 +597,26 @@ void internal_key_callback(GLFWwindow *window, int key, int scancode,
     }
   }
 
-  // Process keychords with stack (local maps have priority)
+  /* Process keychords with stack (local maps have priority) */
+  if (rightMousePressed && mods == 0 &&
+      (action == GLFW_PRESS || action == GLFW_REPEAT) &&
+      (key == GLFW_KEY_W || key == GLFW_KEY_A || key == GLFW_KEY_S ||
+       key == GLFW_KEY_D)) {
+    /* These keys are camera movement while RMB is held, not editor commands. */
+    skip_next_char = true;
+    s_event_window = NULL;
+    return;
+  }
   bool handled = keychord_process_key_with_stack(key, action, mods);
   if (handled) {
-    if (deferred_undo_key)
-      obs_scene_undo_on_key(true, OBS_SCENE_KEY_OTHER);
+    if (deferred_undo_key) {
+      const bool scene_undo_owner =
+          !camera.active && obs_sdf_viewport_enabled() &&
+          !obs_sdf_viewport_dragging() && !obs_sdf_property_active() &&
+          !editor_wants_mouse();
+      obs_scene_undo_on_key(true, scene_undo_owner ? OBS_SCENE_KEY_UNDO
+                                                   : OBS_SCENE_KEY_OTHER);
+    }
     skip_next_char = true;
     s_event_window = NULL;
     return;
@@ -493,14 +631,13 @@ void internal_key_callback(GLFWwindow *window, int key, int scancode,
         !camera.active && obs_sdf_viewport_enabled() &&
         !obs_sdf_viewport_dragging() && !obs_sdf_property_active() &&
         !editor_wants_mouse();
-    obs_scene_undo_on_key(
-        deferred_undo_key,
-        scene_undo_owner ? OBS_SCENE_KEY_UNDO : OBS_SCENE_KEY_OTHER);
+    obs_scene_undo_on_key(deferred_undo_key, scene_undo_owner
+                                                 ? OBS_SCENE_KEY_UNDO
+                                                 : OBS_SCENE_KEY_OTHER);
 
     /* Scene shortcuts run only after user keymaps and text widgets decline
      * the key, so the history boundary matches the command actually routed. */
-    if (scene_undo_owner && deferred_undo_key &&
-        !(mods & GLFW_MOD_ALT)) {
+    if (scene_undo_owner && deferred_undo_key && !(mods & GLFW_MOD_ALT)) {
       ObsSdfEditStatus st = (mods & GLFW_MOD_SHIFT) ? obs_sdf_inspector_redo()
                                                     : obs_sdf_inspector_undo();
       if (st != OBS_SDF_EDIT_OK)
@@ -517,10 +654,11 @@ void internal_key_callback(GLFWwindow *window, int key, int scancode,
         !(mods & GLFW_MOD_SHIFT)) {
       ObsSdfEditStatus st = obs_sdf_inspector_undo_selected();
       if (st != OBS_SDF_EDIT_OK)
-        message(MSG_WARNING,
-                st == OBS_SDF_EDIT_EMPTY
-                    ? "No selected-object scene edit to undo"
-                    : "Selected-object undo refused (stale object or conflict)");
+        message(
+            MSG_WARNING,
+            st == OBS_SDF_EDIT_EMPTY
+                ? "No selected-object scene edit to undo"
+                : "Selected-object undo refused (stale object or conflict)");
       skip_next_char = true;
       s_event_window = NULL;
       return;
@@ -554,7 +692,8 @@ void internal_key_callback(GLFWwindow *window, int key, int scancode,
 
 void internal_mouse_button_callback(GLFWwindow *window, int button, int action,
                                     int mods) {
-  if (!activate_event_window(window)) return;
+  if (!activate_event_window(window))
+    return;
   ObsEditorFrame *active_frame = obs_editor_frame_current();
   if (obs_monad_window_is_surface(active_frame)) {
     double x = 0.0, y = 0.0;
@@ -567,8 +706,8 @@ void internal_mouse_button_callback(GLFWwindow *window, int button, int action,
       x *= (double)framebuffer_width / (double)window_width;
     if (window_height > 0)
       y *= (double)framebuffer_height / (double)window_height;
-    (void)obs_monad_window_mouse_button(active_frame, button, action, mods,
-                                        x, y);
+    (void)obs_monad_window_mouse_button(active_frame, button, action, mods, x,
+                                        y);
     s_event_window = NULL;
     return;
   }
@@ -587,7 +726,33 @@ void internal_mouse_button_callback(GLFWwindow *window, int button, int action,
     s_event_window = NULL;
     return;
   }
-  if (action == GLFW_PRESS) obs_scene_undo_on_mouse_press();
+  if (obs_editor_enabled() && !camera.active) {
+    double x = 0.0, y = 0.0;
+    int width = 0, height = 0, framebuffer_width = 0, framebuffer_height = 0;
+    event_pointer_position(window, &x, &y);
+    glfwGetWindowSize(window, &width, &height);
+    glfwGetFramebufferSize(window, &framebuffer_width, &framebuffer_height);
+    if (width > 0)
+      x *= (double)framebuffer_width / (double)width;
+    if (height > 0)
+      y *= (double)framebuffer_height / (double)height;
+    if (obs_editor_frame_modeline_pointer_button(active_frame, button, action,
+                                                 x, y)) {
+      s_event_window = NULL;
+      return;
+    }
+  }
+  if (obs_editor_enabled() && s_event_window &&
+      button == GLFW_MOUSE_BUTTON_LEFT) {
+    if (action == GLFW_PRESS) {
+      s_event_window->editorMouseLeftDown = true;
+      s_event_window->editorMouseLeftClicked = true;
+    } else if (action == GLFW_RELEASE) {
+      s_event_window->editorMouseLeftDown = false;
+    }
+  }
+  if (action == GLFW_PRESS)
+    obs_scene_undo_on_mouse_press();
   bool editor_owns_pointer = false;
   if (obs_editor_enabled() && !camera.active) {
     double x = 0.0, y = 0.0;
@@ -595,11 +760,13 @@ void internal_mouse_button_callback(GLFWwindow *window, int button, int action,
     event_pointer_position(window, &x, &y);
     glfwGetWindowSize(window, &width, &height);
     glfwGetFramebufferSize(window, &framebuffer_width, &framebuffer_height);
-    if (width > 0) x *= (double)framebuffer_width / width;
-    if (height > 0) y *= (double)framebuffer_height / height;
+    if (width > 0)
+      x *= (double)framebuffer_width / width;
+    if (height > 0)
+      y *= (double)framebuffer_height / height;
     editor_mouse_move(x, y);
     editor_owns_pointer = editor_wants_mouse();
-    editor_mouse_button(button, action);
+    editor_mouse_button(button, action, mods);
   }
   if (obs_editor_enabled() && !camera.active &&
       (!editor_owns_pointer || action == GLFW_RELEASE)) {
@@ -619,8 +786,25 @@ void internal_mouse_button_callback(GLFWwindow *window, int button, int action,
         shiftMiddleMousePressed = (mods & GLFW_MOD_SHIFT);
 
         if (!shiftMiddleMousePressed) {
-          if (editor.inspector.selected_mesh_index >= 0 &&
-              editor.inspector.selected_mesh_index < (int)scene->meshes.count) {
+          vec3 normal_pivot;
+          const bool panel_center_active =
+              obs_editor_frame_panel_recenter_get(normal_pivot);
+          const bool restore_normal_center =
+              panel_center_active && !editor_panel_is_open(PANEL_RIGHT);
+          if (restore_normal_center) {
+            glm_vec3_copy(normal_pivot, orbitPivot);
+            camera_set_look_at(&camera, orbitPivot);
+            orbitDistance = glm_vec3_distance(camera.position, orbitPivot);
+            obs_editor_frame_panel_recenter_clear();
+          }
+          vec3 target_pivot;
+          if (panel_center_active && !restore_normal_center) {
+            glm_vec3_copy(orbitPivot, target_pivot);
+          } else if (restore_normal_center) {
+            glm_vec3_copy(normal_pivot, target_pivot);
+          } else if (editor.inspector.selected_mesh_index >= 0 &&
+                     editor.inspector.selected_mesh_index <
+                         (int)scene->meshes.count) {
             Mesh *m =
                 &scene->meshes.items[editor.inspector.selected_mesh_index];
             vec3 local_center;
@@ -630,15 +814,28 @@ void internal_mouse_button_callback(GLFWwindow *window, int button, int action,
                         1.0f};
             vec4 wc4;
             glm_mat4_mulv(m->model, lc4, wc4);
-            glm_vec3_copy(wc4, orbitPivot);
+            vec3 to_mesh;
+            glm_vec3_sub(wc4, camera.position, to_mesh);
+            const float depth = glm_vec3_dot(to_mesh, camera.front);
+            if (depth > 0.01f) {
+              vec3 view_anchor;
+              glm_vec3_scale(camera.front, depth, view_anchor);
+              glm_vec3_add(camera.position, view_anchor, target_pivot);
+            } else {
+              glm_vec3_copy(wc4, target_pivot);
+            }
           } else {
             vec3 hitPoint;
-            bool hitGround = raycast_to_ground(&camera, hitPoint);
-            glm_vec3_copy(hitPoint, orbitPivot);
+            (void)raycast_to_ground(&camera, hitPoint);
+            glm_vec3_copy(hitPoint, target_pivot);
           }
 
+          glm_vec3_copy(orbitPivot, s_orbit_pivot_start);
+          glm_vec3_copy(target_pivot, s_orbit_pivot_target);
+          s_orbit_pivot_transition_start = glfwGetTime();
+          s_orbit_pivot_transition_active = true;
           vec3 toPivot;
-          glm_vec3_sub(orbitPivot, camera.position, toPivot);
+          glm_vec3_sub(s_orbit_pivot_start, camera.position, toPivot);
           orbitDistance = glm_vec3_norm(toPivot);
         }
 
@@ -653,7 +850,8 @@ void internal_mouse_button_callback(GLFWwindow *window, int button, int action,
     if (button == GLFW_MOUSE_BUTTON_RIGHT) {
       if (action == PRESS) {
         rightMousePressed = true;
-        glfwGetCursorPos(window, &lastX, &lastY);
+        lastX = mx;
+        lastY = my;
         glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
       } else if (action == GLFW_RELEASE) {
         rightMousePressed = false;
@@ -670,7 +868,8 @@ void internal_mouse_button_callback(GLFWwindow *window, int button, int action,
 
 void internal_cursor_position_callback(GLFWwindow *window, double xpos,
                                        double ypos) {
-  if (!activate_event_window(window)) return;
+  if (!activate_event_window(window))
+    return;
   if (s_event_window) {
     s_event_window->pointerPositionKnown = true;
     s_event_window->pointerX = xpos;
@@ -681,8 +880,10 @@ void internal_cursor_position_callback(GLFWwindow *window, double xpos,
     int width = 0, height = 0, framebuffer_width = 0, framebuffer_height = 0;
     glfwGetWindowSize(window, &width, &height);
     glfwGetFramebufferSize(window, &framebuffer_width, &framebuffer_height);
-    if (width > 0) xpos *= (double)framebuffer_width / (double)width;
-    if (height > 0) ypos *= (double)framebuffer_height / (double)height;
+    if (width > 0)
+      xpos *= (double)framebuffer_width / (double)width;
+    if (height > 0)
+      ypos *= (double)framebuffer_height / (double)height;
     (void)obs_monad_window_mouse_move(active_frame, xpos, ypos);
     s_event_window = NULL;
     return;
@@ -700,19 +901,36 @@ void internal_cursor_position_callback(GLFWwindow *window, double xpos,
     s_event_window = NULL;
     return;
   }
+  if (obs_editor_enabled()) {
+    int window_width = 0, window_height = 0;
+    int framebuffer_width = 0, framebuffer_height = 0;
+    glfwGetWindowSize(window, &window_width, &window_height);
+    glfwGetFramebufferSize(window, &framebuffer_width, &framebuffer_height);
+    double x = xpos, y = ypos;
+    if (window_width > 0)
+      x *= (double)framebuffer_width / (double)window_width;
+    if (window_height > 0)
+      y *= (double)framebuffer_height / (double)window_height;
+    if (obs_editor_frame_modeline_pointer_move(active_frame, x, y)) {
+      s_event_window = NULL;
+      return;
+    }
+  }
   bool editor_owns_pointer = false;
   if (obs_editor_enabled() && !camera.active) {
     int width = 0, height = 0, framebuffer_width = 0, framebuffer_height = 0;
     glfwGetWindowSize(window, &width, &height);
     glfwGetFramebufferSize(window, &framebuffer_width, &framebuffer_height);
     double x = xpos, y = ypos;
-    if (width > 0) x *= (double)framebuffer_width / width;
-    if (height > 0) y *= (double)framebuffer_height / height;
+    if (width > 0)
+      x *= (double)framebuffer_width / width;
+    if (height > 0)
+      y *= (double)framebuffer_height / height;
     editor_mouse_move(x, y);
     editor_owns_pointer = editor_wants_mouse();
     if (editor_selection_box_active()) {
-      editor_selection_box_update(
-          (float)x, (float)framebuffer_height - (float)y);
+      editor_selection_box_update((float)x,
+                                  (float)framebuffer_height - (float)y);
     } else if (!editor_owns_pointer) {
       gizmo_mouse_move(xpos, ypos);
     }
@@ -781,7 +999,8 @@ void internal_cursor_position_callback(GLFWwindow *window, double xpos,
 
 void internal_scroll_callback(GLFWwindow *window, double xOffset,
                               double yOffset) {
-  if (!activate_event_window(window)) return;
+  if (!activate_event_window(window))
+    return;
   ObsEditorFrame *active_frame = obs_editor_frame_current();
   if (obs_monad_window_is_surface(active_frame)) {
     (void)obs_monad_window_scroll(active_frame, xOffset, yOffset);
@@ -811,8 +1030,10 @@ void internal_scroll_callback(GLFWwindow *window, double xOffset,
     glfwGetCursorPos(window, &x, &y);
     glfwGetWindowSize(window, &window_width, &window_height);
     glfwGetFramebufferSize(window, &framebuffer_width, &framebuffer_height);
-    if (window_width > 0) x *= (double)framebuffer_width / window_width;
-    if (window_height > 0) y *= (double)framebuffer_height / window_height;
+    if (window_width > 0)
+      x *= (double)framebuffer_width / window_width;
+    if (window_height > 0)
+      y *= (double)framebuffer_height / window_height;
     if (editor_scroll(x, y, yOffset)) {
       s_event_window = NULL;
       return;
@@ -856,7 +1077,8 @@ void internal_window_resize_callback(GLFWwindow *window, int width,
   // Keep the active swapchain alive while it remains presentable. The latest
   // framebuffer size is consumed only after WSI reports OUT_OF_DATE.
   ObsWindow *w = obs_window_from_glfw(window);
-  if (w && !obs_editor_frames_activate_window(w)) return;
+  if (w && !obs_editor_frames_activate_window(w))
+    return;
   if (w) {
     w->framebufferResized = true;
     int framebuffer_width = 0, framebuffer_height = 0;
@@ -883,11 +1105,15 @@ void internal_window_resize_callback(GLFWwindow *window, int width,
 }
 
 void internal_window_focus_callback(GLFWwindow *window, int focused) {
-  if (!activate_event_window(window)) return;
-  if (!focused) obs_scene_undo_on_focus_lost();
+  if (!activate_event_window(window))
+    return;
+  if (!focused)
+    obs_scene_undo_on_focus_lost();
   if (!focused && obs_editor_enabled())
     (void)editor_cancel_sdf_property_gesture();
   if (!focused && s_last_event_window == s_event_window) {
+    if (rightMousePressed)
+      glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
     middleMousePressed = false;
     rightMousePressed = false;
     shiftMiddleMousePressed = false;
@@ -908,7 +1134,8 @@ void internal_window_focus_callback(GLFWwindow *window, int focused) {
 
 void internal_window_close_callback(GLFWwindow *window) {
   s_event_window = obs_window_from_glfw(window);
-  if (s_event_window && obs_editor_frames_request_window_close(s_event_window)) {
+  if (s_event_window &&
+      obs_editor_frames_request_window_close(s_event_window)) {
     s_event_window = NULL;
     return;
   }
@@ -918,7 +1145,8 @@ void internal_window_close_callback(GLFWwindow *window) {
 }
 
 void internal_window_pos_callback(GLFWwindow *window, int xpos, int ypos) {
-  if (!activate_event_window(window)) return;
+  if (!activate_event_window(window))
+    return;
   if (currentWindowPosCallback != NULL) {
     currentWindowPosCallback(xpos, ypos);
   }
@@ -927,41 +1155,32 @@ void internal_window_pos_callback(GLFWwindow *window, int xpos, int ypos) {
 
 static bool is_dropped_texture_extension(const char *extension) {
   static const char *const extensions[] = {
-      ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".hdr", ".exr", ".dds",
-      ".psd", ".gif", ".pic", ".pnm", ".ppm", ".pgm"};
-  if (!extension) return false;
+      ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".hdr", ".exr",
+      ".dds", ".psd", ".gif",  ".pic", ".pnm", ".ppm", ".pgm"};
+  if (!extension)
+    return false;
   for (size_t i = 0; i < sizeof(extensions) / sizeof(extensions[0]); ++i)
-    if (strcasecmp(extension, extensions[i]) == 0) return true;
+    if (strcasecmp(extension, extensions[i]) == 0)
+      return true;
   return false;
 }
 
-void internal_drop_paths_at(double x, double y, int count,
-                            const char **paths) {
+void internal_drop_paths_at(double x, double y, int count, const char **paths) {
   for (int i = 0; i < count; i++) {
     const char *path = paths[i];
     const char *ext = strrchr(path, '.');
     if (obs_editor_enabled() && is_dropped_texture_extension(ext)) {
-      int mesh_index = x >= 0.0 && y >= 0.0
-                           ? gizmo_pick_mesh(x, y)
-                           : -1;
-      if (mesh_index >= 0 && mesh_index < (int)scene->meshes.count) {
-        int32_t texture_index = texture_pool_add(&context, path);
-        if (texture_index >= 0) {
-          Mesh *mesh = &scene->meshes.items[mesh_index];
-          mesh->textureIndex = texture_index;
-          mesh->texture = texture_pool_get(texture_index);
-          markMeshesSSBODirty(&context);
-          message(MSG_SUCCESS, "Albedo texture assigned");
-        } else {
-          message(MSG_ERROR, "Failed to load dropped texture");
-        }
-      }
+      if (x < 0.0 || y < 0.0 || !editor_assign_texture_at(path, x, y))
+        message(MSG_WARNING, "Drop an image onto a visible mesh");
       continue;
     }
-    if (ext && (strcasecmp(ext, ".gltf") == 0 ||
-                strcasecmp(ext, ".glb") == 0)) {
+    if (ext &&
+        (strcasecmp(ext, ".gltf") == 0 || strcasecmp(ext, ".glb") == 0)) {
       if (obs_editor_enabled() && !editor_async_gltf_request(path))
         message(MSG_ERROR, "Could not queue asynchronous glTF load");
+    } else if (ext && strcasecmp(ext, ".scn") == 0) {
+      if (obs_editor_enabled() && !obs_editor_frame_open_scene(path, false))
+        message(MSG_ERROR, "Could not open dropped scene");
     } else if (ext && strcasecmp(ext, ".obj") == 0) {
       if (obs_editor_enabled() && !editor_async_obj_request(path))
         message(MSG_ERROR, "Could not queue asynchronous OBJ load");
@@ -976,9 +1195,9 @@ void internal_drop_paths_at(double x, double y, int count,
   }
 }
 
-void internal_drop_callback(GLFWwindow *window, int count,
-                            const char **paths) {
-  if (!activate_event_window(window)) return;
+void internal_drop_callback(GLFWwindow *window, int count, const char **paths) {
+  if (!activate_event_window(window))
+    return;
   double x = 0.0, y = 0.0;
   int window_width = 0, window_height = 0;
   ObsViewportPixel pixel = {0};
@@ -987,7 +1206,7 @@ void internal_drop_callback(GLFWwindow *window, int count,
   bool inside = obs_viewport_cursor_pixel(
       x, y, window_width, window_height, context.drawExtent.width,
       context.drawExtent.height, false, &pixel);
-  internal_drop_paths_at(inside ? pixel.x : -1.0,
-                         inside ? pixel.y : -1.0, count, paths);
+  internal_drop_paths_at(inside ? pixel.x : -1.0, inside ? pixel.y : -1.0,
+                         count, paths);
   s_event_window = NULL;
 }

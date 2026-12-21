@@ -6,12 +6,26 @@
 
 ;;; Commentary:
 
-Boot: OBSIDIAN_MONAD_BOOT=monad/howto/frame-scope.mon ./obsidian
-Borrows the frame, then the scene view through it: both expire at
-endFrame and are rejected afterwards (see the frame lifetime contract).
-Enables CPU instrumentation once, then reports slot, wall milliseconds
-and last-frame vertex counts. Clock/dispatch reads live in
-frame-telemetry.mon and dispatch-watch.mon.
+Question. How does a frame-scoped scene view constrain the lifetime of
+objects exposed to a compiled callback?
+
+Mechanism. The callback receives a frame handle and obtains a scene view
+through that frame. It reads active-frame state, renderer slot, CPU frame
+duration, last profiled vertex count, and mesh count through the borrowed
+scene. Profiling is enabled on frame 1.
+
+Lifetime invariant. Both frame and scene views expire at frame end. The
+scene view is obtained from the frame specifically so its owner/lifetime is
+explicit; retaining it for a later callback must fail rather than extend the
+borrow. CPU duration is not GPU execution time.
+
+Verification. `NOT VERIFIED`: the lifetime contract and callback are not
+exercised here.
+Related scalar telemetry is described in `frame-telemetry.mon`.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/frame-scope.mon ./obsidian
+#+end_src
 
 ;;; Code:
 

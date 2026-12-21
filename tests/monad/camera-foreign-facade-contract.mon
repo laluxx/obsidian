@@ -1,0 +1,41 @@
+;;; camera-foreign-facade-contract.mon --- Camera methods through Foreign.Camera
+
+:author Laluxx
+:version 0.1.0
+:keywords obsidian tests contract camera foreign-type
+
+;;; Commentary:
+
+Exercise the single Foreign.Camera facade against the live engine object space.
+Must run on the owner thread after camera initialization.
+
+;;; Code:
+import Foreign.Camera
+
+(define (camera-foreign-facade-contract)
+  (let* ([cam (current)]
+         [before (position cam)]
+         [x (nth before 0)]
+         [y (nth before 1)]
+         [z (nth before 2)]
+         [original-yaw (yaw cam)]
+         [original-pitch (pitch cam)]
+         [original-speed (speed cam)])
+    (translate-atomic cam 0.25 0.0 0.0)
+    (let* ([after (position cam)]
+           [moved (= (nth after 0) (+ x 0.25))])
+      (translate cam -0.25 0.0 0.0)
+      (and moved
+           (= (nth (position cam) 0) x)
+           (= (nth (position cam) 1) y)
+           (= (nth (position cam) 2) z)
+           (begin
+             (orient cam original-yaw original-pitch)
+             (change-speed cam original-speed)
+             (and (= (yaw cam) original-yaw)
+                  (= (pitch cam) original-pitch)
+                  (= (speed cam) original-speed)))))))
+
+(if (camera-foreign-facade-contract)
+    True
+    (error "Foreign.Camera facade contract failed"))

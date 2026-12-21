@@ -6,10 +6,25 @@
 
 ;;; Commentary:
 
-Boot: OBSIDIAN_MONAD_BOOT=monad/howto/material-reads.mon ./obsidian
-Frame 1 sets mesh 0 to semi-gloss charcoal in one atomic factors write;
-every frame snapshots all six channels. Color writes live in
-material-paint.mon; reusable presets live in material-on-mesh.mon.
+Question. Which material properties are scalar PBR channels, and how can a
+script update the paired factors without partially changing the material?
+
+Mechanism. When mesh 0 exists, frame 1 writes roughness 0.45 and metallic
+0.85 in one `material-factors!` operation. Each callback then reads RGBA,
+roughness, and metallic from the mesh's material view. The six-value result
+is a snapshot; it is not a persistent asset.
+
+Assumptions and boundary. This uses the live scene's mesh/material borrows.
+Color mutation is isolated in `material-paint.mon`; independent reusable
+presets are the subject of `material-on-mesh.mon`.
+
+Verification. `NOT VERIFIED`: the source requires a live frame callback
+and material capabilities; it has not been exercised through that host
+path.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/material-reads.mon ./obsidian
+#+end_src
 
 ;;; Code:
 

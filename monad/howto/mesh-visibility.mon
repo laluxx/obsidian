@@ -6,8 +6,23 @@
 
 ;;; Commentary:
 
-Boot: OBSIDIAN_MONAD_BOOT=monad/howto/mesh-visibility.mon ./obsidian
-Even frames show mesh 0, odd frames hide it; mesh 1 stays visible.
+Question. How does a script alter render visibility without deleting a mesh
+or changing its scene identity?
+
+Mechanism. When at least two meshes exist, the callback sets mesh 0 visible
+on even frame numbers and hidden on odd frame numbers. It explicitly keeps
+mesh 1 visible, then reads mesh 0's name. Visibility is a scene/UI state
+change; it does not remove the mesh from the scene.
+
+Assumptions and boundary. The guard requires two live meshes, and the host
+owns visibility application and rendering. The example does not test GPU
+resource release or performance when a mesh is hidden.
+
+Verification. `NOT VERIFIED`: live callback and visibility behavior are not verified here.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/mesh-visibility.mon ./obsidian
+#+end_src
 
 ;;; Code:
 (module Main)

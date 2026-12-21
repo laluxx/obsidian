@@ -6,10 +6,25 @@
 
 ;;; Commentary:
 
-Boot: OBSIDIAN_MONAD_BOOT=monad/howto/asset-inspect.mon ./obsidian
-Frame 1 stores mesh 0 as an independent preset; frame 2 borrows asset 0
-back and reports its stable index plus saved roughness and metallic.
-Assets survive mesh edits; scene reset invalidates them.
+Question. What information remains available after a mesh's material has
+been copied into an independent scene asset?
+
+Mechanism. On frame 1, the callback stores mesh 0's material if a mesh
+exists. Once an asset is available, it reads that asset's stable index,
+roughness, and metallic values. These queries inspect the saved snapshot;
+they do not mutate the source mesh or reapply the asset.
+
+Assumptions and boundary. The example assumes the store call creates asset
+index 0 and that the active scene has a mesh. Scene reset invalidates
+scene-owned assets; they are not global persistent files.
+
+Verification. `NOT VERIFIED`: the material-asset callbacks have not been
+verified in the embedded runtime. `make test-native` coverage of native
+material code alone would not establish this Monad path.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/asset-inspect.mon ./obsidian
+#+end_src
 
 ;;; Code:
 

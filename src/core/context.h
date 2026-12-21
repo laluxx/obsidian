@@ -5,11 +5,25 @@
 #include "gpu_profile.h"
 #include "render_graph.h"
 #include <GLFW/glfw3.h>
+#include <cglm/cglm.h>
 #include <stdbool.h>
 
 /// Public interface
 
 #define MAX_FRAMES_IN_FLIGHT 2
+#define OBS_MAX_RENDER_VIEWS 16
+
+typedef struct {
+  /* Vulkan framebuffer coordinates: origin at top-left. */
+  float x;
+  float y;
+  float width;
+  float height;
+  bool selected;
+  mat4 view;
+  mat4 projection;
+  vec3 position;
+} ObsRenderView;
 
 typedef struct ObsRetiredSwapchain ObsRetiredSwapchain;
 
@@ -31,6 +45,8 @@ typedef struct ObsWindow {
   bool render2DOnly;
   bool pointerPositionKnown;
   double pointerX, pointerY;
+  bool editorMouseLeftDown;
+  bool editorMouseLeftClicked;
   VkImage rawColorImage[MAX_FRAMES_IN_FLIGHT];
   VkDeviceMemory rawColorMemory[MAX_FRAMES_IN_FLIGHT];
   VkBuffer rawReadbackBuffer[MAX_FRAMES_IN_FLIGHT];
@@ -143,11 +159,14 @@ typedef struct {
   VkDescriptorSetLayout descriptorSetLayout2D; // set=0/1: sampler
 
   // ── per-frame UBO resources (one per frame-in-flight) ───────────
-  VkBuffer uniformBuffers[MAX_FRAMES_IN_FLIGHT];
-  VkDeviceMemory uniformBuffersMemory[MAX_FRAMES_IN_FLIGHT];
-  void *uboMapped[MAX_FRAMES_IN_FLIGHT];                // persistent map
-  VkDescriptorPool descriptorPool;                      // UBO pool
-  VkDescriptorSet descriptorSets[MAX_FRAMES_IN_FLIGHT]; // one per frame
+  VkBuffer uniformBuffers[MAX_FRAMES_IN_FLIGHT][OBS_MAX_RENDER_VIEWS];
+  VkDeviceMemory uniformBuffersMemory[MAX_FRAMES_IN_FLIGHT]
+                                     [OBS_MAX_RENDER_VIEWS];
+  void *uboMapped[MAX_FRAMES_IN_FLIGHT][OBS_MAX_RENDER_VIEWS];
+  VkDescriptorPool descriptorPool; // UBO pool
+  VkDescriptorSet descriptorSets[MAX_FRAMES_IN_FLIGHT][OBS_MAX_RENDER_VIEWS];
+  ObsRenderView renderViews[OBS_MAX_RENDER_VIEWS];
+  uint32_t renderViewCount;
 
   // ── texture descriptor pool (2D / 3D textured / SDF) ────────────
   VkDescriptorPool descriptorPool2D;
@@ -350,6 +369,10 @@ typedef struct {
   uint32_t ssboFramesDirty;
   uint64_t *meshDirtyBits;
   uint32_t meshDirtyCapacity;
+  /* Each shared frame slot must contain the active scene's mesh records.
+   * Multiple OS windows can render different scene buffers through the same
+   * device-global SSBOs, so a dirty bit alone cannot identify their owner. */
+  const void *meshSSBOOwner[MAX_FRAMES_IN_FLIGHT];
 
   RgGraph *renderGraph;
 } VulkanContext;

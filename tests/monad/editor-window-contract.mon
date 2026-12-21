@@ -1,0 +1,22 @@
+;;; editor-window-contract.mon --- window/scene-buffer foreign object checks.
+
+:author Obsidian
+:version 0.1.0
+:keywords obsidian tests editor windows foreign-objects
+
+;;; Run in the embedded editor host after its primary scene buffer is active.
+;;; These procedures are fixtures for the configured real-host Monad runner.
+
+;;; Code:
+(define (obsidian-test-selected-window-live?)
+  (let ([window (selected-window)])
+    (window-live? window)))
+
+(define (obsidian-test-selected-window-buffer-name)
+  (scene-buffer-name (window-buffer (selected-window))))
+
+(define (obsidian-test-selected-window-buffer-live?)
+  (scene-buffer-live? (window-buffer (selected-window))))
+
+(define (obsidian-test-window-set-buffer window buffer)
+  (set-window-buffer! window buffer))

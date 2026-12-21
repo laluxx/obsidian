@@ -1,4 +1,4 @@
-;;; camera-policy.mon --- scalar camera step, the one boot path that publishes
+;;; camera-policy.mon --- scalar camera policy and headless smoke example
 
 :author Laluxx
 :version 0.1.0
@@ -6,12 +6,30 @@
 
 ;;; Commentary:
 
-Run: OBSIDIAN_MONAD_BOOT=monad/howto/camera-policy.mon ./obsidian
-Headless: ./obsidian --eval-file monad/howto/camera-policy.mon --frames 2 \
---output /tmp/camera.rgba --agent-report /tmp/camera.json \
---width 320 --height 200
-Status: PUBLISHES. The typed Int -> Int export resolves through the
-checked camera-policy bridge; no Frame callback, no QTT certificate needed.
+Question. How can a script alter the engine's camera-step policy without
+registering a frame callback or borrowing mutable camera state?
+
+Mechanism. The host resolves `obsidian_camera_step_mm` as a checked
+`Int -> Int` function and passes its current millimeter step through the
+compiled module. The two orbit functions are separate scalar policies:
+their input is a pointer delta in millipixels and their result is yaw or
+pitch in microradians. The local `step-mm` helper adds 500 to the supplied
+step; it is not a per-frame movement command.
+
+Assumptions and boundary. The module is a root module and uses only scalar
+arguments/results at the native bridge. It does not borrow a `Frame`, load a
+scene, or mutate a Vulkan object.
+
+Verification. `PUBLISHES`: the two-frame headless command below succeeded
+through the embedded engine and produced the requested 320x200 RGBA image
+and report. This proves publication and headless rendering only; it is not
+an interactive camera-control test.
+
+#+begin_src sh
+./obsidian --eval-file monad/howto/camera-policy.mon --frames 2 \
+  --output /tmp/camera.rgba --agent-report /tmp/camera.json \
+  --width 320 --height 200
+#+end_src
 
 ;;; Code:
 (module Main)

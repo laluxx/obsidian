@@ -1,0 +1,94 @@
+;;; jolt-physics-controls.mon --- control Jolt bodies with velocity and force
+
+:author Laluxx
+:version 0.1.0
+:keywords obsidian howto jolt physics forces impulses
+
+;;; Commentary:
+
+Question. How can Monad inspect and change a live Jolt rigid body's motion?
+
+Mechanism. After a body has a collider and positive mass, =C-c j i= applies
+an impulse and angular impulse, while =C-c j f= applies a continuous force
+and torque. =C-c j v= sets linear and angular velocity. =C-c j s= toggles
+the body's active state. Linear velocity uses meters/second; angular
+velocity uses radians/second; force uses newtons; impulse uses
+newton-seconds; torque uses newton-meters; angular impulse uses
+newton-meter-seconds. Jolt operations wake dynamic bodies where applicable.
+
+Assumptions and boundary. The example targets scene mesh index 1 and
+requires =physics-ready?= and =mesh-physics-body?=. Static bodies reject
+velocity, force, impulse, gravity-factor and activation writes. A sensor
+still participates in overlap filtering but does not produce ordinary
+contact response. Motion quality =0= is discrete and =1= uses linear cast.
+
+Verification. `NOT VERIFIED` for this module's publication or bound commands.
+The focused headless editor contract directly exercises these Jolt bindings
+on a temporary dynamic box body. The attempted `--eval-file` check stopped
+before source evaluation because the engine could not create its environment
+snapshot. The commands need a loaded scene with a configured dynamic mesh at
+index 1 to produce a visible result.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/jolt-physics-controls.mon ./obsidian
+#+end_src
+
+;;; Code:
+(module Main)
+
+(define (jolt-demo-body)
+  (if (and (physics-ready?) (> (mesh-count (scene)) 1))
+      (mesh 1)
+      nil))
+
+(define (jolt-kick)
+  (let ([body (jolt-demo-body)])
+    (if body
+        (begin
+          (mesh-apply-impulse! body 0.0 3.0 0.0)
+          (mesh-apply-angular-impulse! body 0.0 0.0 0.25)
+          True)
+        False)))
+
+(define (jolt-push)
+  (let ([body (jolt-demo-body)])
+    (if body
+        (begin
+          (mesh-apply-force! body 0.0 12.0 0.0)
+          (mesh-apply-torque! body 0.0 0.0 1.0)
+          True)
+        False)))
+
+(define (jolt-set-velocity)
+  (let ([body (jolt-demo-body)])
+    (if body
+        (begin
+          (mesh-linear-velocity! body 0.0 2.0 0.0)
+          (mesh-angular-velocity! body 0.0 0.0 0.5)
+          True)
+        False)))
+
+(define (jolt-toggle-active)
+  (let ([body (jolt-demo-body)])
+    (if body
+        (mesh-physics-active! body
+          (not (mesh-physics-active? body)))
+        False)))
+
+(define (jolt-configure-response)
+  (let ([body (jolt-demo-body)])
+    (if body
+        (begin
+          (mesh-physics-friction! body 0.7)
+          (mesh-physics-restitution! body 0.4)
+          (mesh-gravity-factor! body 0.5)
+          (mesh-motion-quality! body 1)
+          (mesh-physics-sensor! body False)
+          True)
+        False)))
+
+(bind-key! "C-c j i" jolt-kick)
+(bind-key! "C-c j f" jolt-push)
+(bind-key! "C-c j v" jolt-set-velocity)
+(bind-key! "C-c j a" jolt-toggle-active)
+(bind-key! "C-c j c" jolt-configure-response)

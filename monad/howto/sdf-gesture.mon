@@ -6,10 +6,26 @@
 
 ;;; Commentary:
 
-Boot: OBSIDIAN_MONAD_BOOT=monad/howto/sdf-gesture.mon ./obsidian
-Frame 2 selects the ticket-0 sphere, previews a tint, commits it as one
-undoable command, and reports undo/redo depth. Cancellation path lives in
-monad/obsidian/sculpture.mon; abort path in sdf-pick-edit.mon.
+Question. How can several inspector changes be grouped into one undoable
+operation rather than recorded as unrelated edits?
+
+Mechanism. On frame 2, the example selects ticket 0, begins a group, changes
+its tint, and ends the group. It then reads undo and redo depths to expose
+the resulting history state. `end-group!` is the commit boundary; an
+aborted group is a distinct operation, but this example does not invoke it.
+`sdf-sculpt.mon` demonstrates primitive creation and movement; it does not
+exercise edit grouping or abort.
+
+Assumptions and boundary. Ticket 0 must identify a live SDF object. This
+sample does not exercise cancellation or prove that a compound edit is
+atomic under allocation failure.
+
+Verification. `NOT VERIFIED`: the callback and history methods are not verified through the
+live Monad host here.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/sdf-gesture.mon ./obsidian
+#+end_src
 
 ;;; Code:
 (module Main)

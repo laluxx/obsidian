@@ -1,4 +1,4 @@
-;;; snake.mon --- Snake played in the engine viewport, SDF edition
+;;; snake.mon --- head-and-food SDF grid-motion prototype
 
 :author Laluxx
 :version 0.1.0
@@ -6,16 +6,36 @@
 
 ;;; Commentary:
 
-Run: OBSIDIAN_MONAD_BOOT=monad/howto/snake.mon ./obsidian
-Arrows or WASD steer, R restarts after death. Green spheres form the snake
-on a 14x14 board; the red sphere is food. Each meal raises the eat tone;
-walls kill. Score has no text binding yet (see text-print.mon): it sounds
-as pitch. Status: DOCUMENTS INTENT, plus one real finding filed in
-docs/MONADC-API-REQUESTS.org: module set! state inside a frame callback is
-a type error (on-frame! wants Frame -> Bool, the callback infers
-? -io-> Bool), so playable games await effectful callbacks or a host
-state store. Mixed Int/Float arithmetic needs literal or annotated shapes;
-see cell-x/cell-z.
+Question. Can the engine host a small interactive game whose simulation,
+input policy, graphics, and sound are coordinated by one Monad module?
+
+Model and mechanism. This prototype maps a 14x14 integer board to X/Z
+coordinates and represents only the moving head and food as SDF spheres.
+Arrow-key input changes the integer direction; every fifth frame advances
+the head. Eating food increments score, chooses a deterministic next cell
+from frame count, and plays a pitch derived from score. Crossing a board
+edge changes the head tint and emits a low tone. R restores head position,
+direction, score, and alive state.
+
+Scope and limitations. Despite the Snake title, this source has no body
+segments, self-collision rule, or score HUD; it is a head/food interaction
+spike, not a complete Snake game. Food placement can overlap the head. The
+HUD omission reflects the absent text host API (`text-print.mon` is a
+proposal).
+
+Verification. `NOT VERIFIED`: this source has not been exercised as a live
+game. `docs/MONADC-API-REQUESTS.org` records an earlier annotated callback's
+`Frame -> Bool` versus `? -io-> Bool` mismatch, then narrows that finding:
+the untyped form here does not reproduce the same standalone diagnostic, and
+standalone checking cannot resolve Obsidian's host imports. That earlier
+result proves neither acceptance nor rejection of this source by Obsidian.
+
+Core boundary. `Effect.mon` specifies latent effects on function arrows, but
+the current source surface cannot quantify over a higher-order callback's
+effect row. Obsidian's C dispatcher accepting a procedure is not, by itself,
+static proof that this effectful callback is valid. `cell-x` and `cell-z`
+keep the integer-to-`Float` conversion explicit, matching the documented
+numeric inference boundary.
 
 ;;; Code:
 
@@ -34,8 +54,6 @@ see cell-x/cell-z.
 ;;; Board
 
 (define board-cells 14)
-
-(define max-length 25)
 
 (define half-board 7)
 

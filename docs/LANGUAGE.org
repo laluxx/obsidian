@@ -130,6 +130,31 @@ entries, not unique node IDs. It returns zero when the instance has no skin
 metadata; stale instance handles and inconsistent nonzero skin metadata are
 rejected.
 
+* Scene-local variables
+
+Each scene buffer owns overrides for editor variables; defaults are shared
+across buffers. =set-default!= sets the default and updates an existing global
+binding, while =setq-default= sets the default. =default-value= reads it.
+=buffer-local-value= and =buffer-local-variables= accept an optional live
+scene-buffer reference; without one they use the current buffer.
+=buffer-set!= writes the current buffer's override. =set= and =setq-impl=
+write an existing local override or an automatically buffer-local variable to
+the current buffer, otherwise they update the global binding.
+=make-local-variable= creates a local override from the inherited value;
+=make-variable-buffer-local= makes subsequent assignment create a local
+override. =local-variable?=, =local-variable-if-set?=,
+=automatically-buffer-local?= and =default-variable?= inspect variable state.
+=kill-local-variable= restores inheritance for one variable, and
+=kill-all-local-variables= clears the current buffer's overrides.
+=buffer-default-variables= and =buffer-local-variables= list symbols.
+
+The interactive editor's evaluator supports Bool, Int, Float, String, Symbol,
+Nil and list values for these operations. Procedures and engine foreign
+references are not convertible through that evaluator. Its reserved Monad
+=Set= constructor prevents exposing the assignment name =set= there;
+=buffer-set!= and =setq-impl= provide assignment in the interactive editor.
+These values are live editor state and are not serialized into =.scn= files.
+
 * Monad native syntax transformers
 
 =monad/obsidian/language.mon= implements =with-mesh=, =with-node=,

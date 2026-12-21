@@ -3,8 +3,10 @@
 #include "common.h"
 #include "context.h"
 #include <cglm/cglm.h>
-#include <vulkan/vulkan.h>
 #include <stdatomic.h>
+#include <vulkan/vulkan.h>
+
+struct Scene;
 
 /// Public interface
 
@@ -46,7 +48,8 @@ typedef struct {
   mat4 prev_vp;       // AAA Optimization: HZB Reprojection
   int freezeCulling;  // 1 = frozen, 0 = active
   int hzbValid;       // Previous-frame HZB is initialized and readable
-  int _pad2[2];
+  int multiViewCullingDisabled;
+  int _pad2;
 } LightingData;
 
 static inline bool
@@ -54,9 +57,8 @@ obs_lighting_has_directional_sun(const LightingData *lighting) {
   return lighting && lighting->sun.color[3] > 0.0f;
 }
 
-static inline bool
-obs_lighting_needs_shadow_map(const LightingData *lighting,
-                              bool shadows_enabled) {
+static inline bool obs_lighting_needs_shadow_map(const LightingData *lighting,
+                                                 bool shadows_enabled) {
   return shadows_enabled && obs_lighting_has_directional_sun(lighting);
 }
 
@@ -76,8 +78,8 @@ typedef struct {
 
 #define MAX_DYNAMIC_MESHES 4096
 #define MAX_DYNAMIC_VERTICES (1024 * 1024)
-#define OBS_DYNAMIC_VERTEX_STRIDE(ctx) \
-  ((uint32_t)((ctx)->dynamicStagingSize / \
+#define OBS_DYNAMIC_VERTEX_STRIDE(ctx)                                         \
+  ((uint32_t)((ctx)->dynamicStagingSize /                                      \
               (MAX_FRAMES_IN_FLIGHT * sizeof(Vertex))))
 
 #define MAX_SDF_PRIMITIVES 1024
@@ -206,7 +208,7 @@ typedef struct {
   VkDescriptorSet descriptorSet; // kept for legacy 2D per-batch path
   uint32_t bindlessSlot;         // index into the bindless texture array
   uint32_t width, height;
-  bool loaded;                   // Legacy flag, will be phased out for status
+  bool loaded;                  // Legacy flag, will be phased out for status
   _Atomic TextureStatus status; // Published between cooker and owner threads
 } Texture2D;
 
@@ -356,7 +358,7 @@ typedef struct {
   int isWireframe;
   int vertexOffset;
   int matcapMode;
-  float aoStrength;       // glTF occlusionTexture.strength
+  float aoStrength; // glTF occlusionTexture.strength
   int _pad3;
 } MeshGPUData;
 
@@ -395,6 +397,10 @@ typedef struct {
   uint32_t dynamicBaseVertex;
   uint32_t vertexCount;
   uint32_t indexCount;
+  /* Editor-created wire edges are not part of the triangle index stream.
+   * The array contains endpoint pairs in local vertex indices. */
+  uint32_t *looseEdges;
+  uint32_t looseEdgeCount;
   uint32_t meshletCount;
   uint32_t megaBaseMeshlet;
   uint32_t megaBaseMeshletVertex;
@@ -458,6 +464,15 @@ typedef struct {
   uint32_t physics_body_id;
 } Mesh;
 
+bool obs_renderer_restore_static_mesh(struct Scene *owner, const char *name,
+                                      const Mesh *metadata,
+                                      const Vertex *vertices,
+                                      const uint32_t *indices);
+bool obs_renderer_rebuild_meshlets(Mesh *mesh, const Vertex *vertices,
+                                   uint32_t vertex_count,
+                                   const uint32_t *indices,
+                                   uint32_t index_count);
+
 typedef struct {
   Mesh *items;
   uint32_t *draw_indices;
@@ -516,6 +531,8 @@ void begin_frame_2d(void);
 
 // Primitives — spawn a persistent Mesh into the scene hierarchy
 void plane(vec3 origin, vec2 size, Color color);
+void grid(vec3 origin, float size, int subdivisions, Color color);
+void ico_sphere(vec3 origin, float radius, int subdivisions, Color color);
 void cube(vec3 origin, float size, Color color);
 void circle(vec3 origin, float radius, Color color);
 void cylinder(vec3 origin, float height, float radius, Color color);

@@ -6,10 +6,24 @@
 
 ;;; Commentary:
 
-Run: OBSIDIAN_MONAD_BOOT=monad/howto/sdf-pick-edit.mon ./obsidian
-Status: DOCUMENTS INTENT. Same MONAD-C0004 publication gate as the other
-Frame-callback guides. Raycast is a CPU primitive test, not a shader-exact
-smooth-union query; ticket 0 means miss, never a valid target.
+Question. How does a script distinguish a successful SDF ray hit from a
+miss before it edits a selected object?
+
+Mechanism. On frame 2 the example casts a ray from a fixed origin and
+direction, then passes the result to `recolor-picked`. Ticket 0 is the
+sentinel for no hit and triggers no operation. A nonzero ticket is selected,
+tinted, undone, and redone through the SDF inspector history API.
+
+Assumptions and boundary. The raycast is a CPU primitive test, not an exact
+query against the rendered smooth-union field. A nonzero ticket must still
+be live when each operation runs.
+
+Verification. `DOCUMENTS INTENT`: the frame callback is blocked by
+`MONAD-C0004`; neither picking nor the undo/redo sequence is runtime-verified.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/sdf-pick-edit.mon ./obsidian
+#+end_src
 
 ;;; Code:
 (module Main)

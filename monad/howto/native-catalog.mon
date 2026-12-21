@@ -6,12 +6,24 @@
 
 ;;; Commentary:
 
-Boot: OBSIDIAN_MONAD_BOOT=monad/howto/native-catalog.mon ./obsidian
-Reports how many exports the most recently published source carries.
-These are compiler-authored inventory facts, not host ledger counters
-(dispatch-watch.mon) or QTT borrow proofs. Drift between the native
-image and the host image is a fail-closed publication mismatch, never a
-silent skew.
+Question. What does a compiler-published export inventory say about a
+loaded image, and how does it differ from host-side activity counters?
+
+Mechanism. The frame callback reads the export count for the most recently
+published image. The value describes the compiler-authored module surface;
+it is not a count of calls or successful mutations.
+
+Interpretation and boundary. Compare this inventory with
+`dispatch-watch.mon`, which reports host binding/dispatch activity. Neither
+counter establishes QTT borrow safety by itself. The host rejects detected
+native/host image skew rather than silently accepting mismatched bindings.
+
+Verification. `NOT VERIFIED`: this telemetry callback is not verified
+through a live embedded runtime here.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/native-catalog.mon ./obsidian
+#+end_src
 
 ;;; Code:
 

@@ -6,11 +6,24 @@
 
 ;;; Commentary:
 
-Boot: OBSIDIAN_MONAD_BOOT=monad/howto/sdf-reads.mon ./obsidian
-Frame 2 hardens ticket 0 (metallic 0.9, roughness 0.25) through the atomic
-material setter, then snapshots kind, factors and slot index; the selected
-ticket reads 0 when nothing is selected. Creation and motion live in
-sdf-sculpt.mon; gestures live in sdf-gesture.mon.
+Question. What material and spatial data can a script read from an SDF
+primitive, and how is a paired material update represented?
+
+Mechanism. If the scene contains an SDF, frame 2 writes ticket 0's material
+factors together, then snapshots type, metallic, roughness, X position, and
+slot index. A separate selected-ticket query reports 0 when there is no
+selection. Creation/movement and grouped edits are covered by
+`sdf-sculpt.mon` and `sdf-gesture.mon`.
+
+Assumptions and boundary. Ticket 0 is valid only when at least one SDF
+exists. The callback's count guard prevents an invalid first access; it does
+not establish ticket validity across scene replacement.
+
+Verification. `NOT VERIFIED`: the frame/SDF foreign API path is not verified here.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/sdf-reads.mon ./obsidian
+#+end_src
 
 ;;; Code:
 

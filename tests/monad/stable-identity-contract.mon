@@ -27,3 +27,9 @@ Interactive procedure:
   (let ([saved (mesh 0)])
     (= (mesh-name saved)
        (mesh-name (mesh (mesh-index saved))))))
+
+(define (obsidian-test-current-mesh-name)
+  (let ([selected (current-mesh)])
+    (if (nil? selected)
+        nil
+        (mesh-name selected))))

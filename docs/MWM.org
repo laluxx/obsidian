@@ -1,0 +1,244 @@
+#+TITLE: MWM: Monad Window Manager
+#+STARTUP: overview
+
+* Scope and ownership
+
+MWM is Obsidian's policy layer for scene-editor panes and numbered layout
+workspaces. =monad/obsidian/mwm.mon= defines interactive commands; the live
+editor loader bundles it before =editor.mon=. =src/monad/live_editor.c= exposes
+typed workspace and monocle operations, while =src/editor/editor_frames.c= owns
+saved state and delegates pane topology to =editor_window_manager.c=. Monad
+chooses commands and key bindings. C remains authoritative for window-tree
+memory, split geometry, scene-buffer activation, and camera state.
+
+A workspace belongs to one Obsidian editor frame, not to the whole process.
+Each frame has nine numbered slots. Switching away snapshots the split tree,
+selected scene pane, panel state, scene-buffer references, camera state, and
+monocle state. The reduced one-pane tree, saved pre-monocle tree, and active
+flag move together when changing slots.
+Switching to an unused slot starts from a copy of the current arrangement;
+this matches Eyebrowse's default clone-last-workspace behavior. =M-TAB= returns
+to the previous slot. Workspace and monocle snapshots clone the native split
+tree; restored panes receive fresh foreign tokens so handles from another
+workspace cannot accidentally name the restored tree.
+
+* Commands
+
+| Key | Command | Behavior |
+| =M-1= through =M-9= | =mwm-workspace-1= through =mwm-workspace-9= | Select or initialize the numbered workspace. |
+| =M-TAB= | =mwm-last-workspace= | Return to the previous workspace. |
+| =M-SPC= | =mwm-monocle= | Save the split tree and show only the selected pane; repeat to restore. |
+| =M-h= | =mwm-left= | With one pane, split right and keep the left pane; otherwise grow a pane touching the frame's right/bottom edge or shrink one elsewhere, moving its parent divider left by the default four character-cell widths. |
+| =M-j= | =mwm-down= | In monocle, cycle to the next pane's scene view; otherwise split below and select the lower pane when unsplit, or select the next pane. |
+| =M-k= | =mwm-up= | In monocle, cycle to the previous pane's scene view; otherwise split below and keep the upper pane when unsplit, or select the previous pane. |
+| =M-l= | =mwm-right= | With one pane, split right and select the right pane; otherwise grow a pane not touching the frame's right/bottom edge or shrink one there, moving its parent divider right by the default four character-cell widths. |
+| =M-J= | =mwm-swap-next= | Exchange the selected pane's scene buffer, camera, and selection with the next pane. |
+| =M-K= | =mwm-swap-prev= | Exchange the selected pane's scene buffer, camera, and selection with the previous pane. |
+| =M-q= | =mwm-delete-window= | Delete the selected pane if another pane remains. |
+| =C-x += | =balance-windows= | Recompute split ratios so panes have equal area, subject to the split tree's minimum pane sizes. |
+
+The unsplit direction behavior follows EWM's split-then-windmove model. In a
+multi-pane layout, =M-j/k= traverse split-tree order, not geometric
+=windmove=. The =M-h/l= resize step follows EWM's directional grow/shrink
+choice, but adjusts only the selected pane's immediate parent divider; it
+does not search for a nearby divider. =C-x += changes split ratios without
+changing pane ownership or the selected pane; child ratios account for the
+number of leaves so differently shaped subtrees receive equal pane areas when
+the minimum pane sizes permit it. A lone pane cannot be deleted; scene buffers
+are engine-owned documents, not disposable Emacs buffers.
+
+* Differences from supplied EWM/Eyebrowse
+
+MWM ports EWM's central key policy and Eyebrowse's numbered,
+clone-the-current-layout workspace model; it is not a line-for-line Elisp
+translation. The supplied EWM's configurable post-split callback for
+=*= buffers, C-source/header auto-open, and single-pane stack rotation through
+=scratch-buffer= and =term= have no equivalent in the scene editor and are not
+implemented. =M-q= refuses to delete the final pane instead of killing the
+scene buffer. Resizing uses the selected pane's parent divider. The omitted
+pixel argument uses the width of the cached =M= glyph in the editor font
+multiplied by the Monad integer variable =mwm-resize-step-multiplier= (default
+=4=); changing that variable affects the next resize without reopening the
+editor. The typed =editor-window-resize-toward= host function accepts an
+optional integer pixel count to override the default for one operation. It
+returns false for non-positive steps or invalid directions. In the current
+MonadC host-closure ABI, an omitted optional host argument is passed as =nil=;
+this bridge convention is not a language-wide =*unspecified*= value.
+MonadC's general unspecified-value and source-level optional-parameter
+semantics are not implemented yet. The grow/shrink choice is based on whether
+the pane's outer edge reaches the corresponding frame edge.
+Eyebrowse tags, rename/move/close-slot commands, wraparound, switching hooks,
+and custom keymap setup are not implemented. Workspace slots are fixed to nine
+per editor frame.
+
+* Verification boundary
+
+Native regression coverage exercises split-tree cloning, selected pane and
+buffer preservation, fresh window tokens, and independent mutation. The
+headless editor surface also exercises workspace cloning, independent pane
+deletion, last-workspace restoration, per-workspace monocle snapshots, and
+monocle enter/cycle/restore. Native manager tests cover balancing pane areas,
+directional resize, and invalid directions. The Monad keymap contract checks
+the =C-x += binding. The headless editor-keymap renderer test reached a Vulkan
+frame-slot fence failure (=VkResult=-4=) during this verification attempt; it
+did not provide a passing runtime keymap smoke test. Native tests and the Monad
+source contract do not establish physical key dispatch in an interactive GUI.
+
+* Emacs window API differences
+
+MWM is not an Emacs window-system implementation. It currently lacks:
+
+- General buffer/window semantics: arbitrary text buffers, buffer-local window
+  parameters, window dedication, per-window buffer point/start/scroll state,
+  and the full =window-*= API. Scene panes display engine-owned scene buffers
+  only.
+- Complete directional window operations: geometric =windmove=, split-above
+  and split-left, axis-specific =enlarge-window= and =shrink-window=,
+  single-pane stack rotation callbacks, and EWM's special-buffer/header-file
+  split hooks. MWM can swap scene view state only when multiple panes exist.
+- Window configuration history and lifecycle: Eyebrowse tags, configurable
+  slots, create/rename/move/close commands, wrap-around, user hooks, and
+  =winner-mode= style undo/redo of layout changes.
+- Emacs command introspection and argument system: =commandp=,
+  =interactive-form=, =called-interactively-p=, the complete interactive
+  argument-code language, minibuffer completion for arguments, and universal
+  numeric prefix argument behavior across all commands. Obsidian's
+  =defcommand= currently supports a smaller interactive specification.
+- Side windows, minibuffer windows, frames-as-window-configuration leaves,
+  window parameters, display-buffer rules, and the distinction between
+  selecting a frame and selecting a window.
+
+These are explicit differences, not compatibility claims. MWM uses the
+existing 16-pane cap and does not change Obsidian's scene-buffer or OS-frame
+lifecycle.
+
+* Abstraction mapping
+
+Emacs defines interactive command metadata and the user-visible window API;
+Glemax implements that API in its C window manager and exposes it to Monad
+through =src/lisp.c=. Glemax's =other-window=, split/delete, window queries,
+and layout operations act on text-buffer windows. Its window snapshots retain
+buffer, point, scroll, and selection state, then recreate generation-checked
+window objects when restored.
+
+Obsidian keeps the same ownership split but narrows the contract: =mwm.mon=
+owns user command policy, =live_editor.c= publishes typed Monad operations,
+and =editor_frames.c= plus =editor_window_manager.c= own scene-pane state.
+Scene panes retain scene buffer, camera, orbit, and selection state; snapshots
+clone pane trees and issue fresh foreign tokens. A scene pane is not an Emacs
+text window. The matching behaviors are workspace selection, monocle layouts,
+pane movement/resizing, and command dispatch; general buffer/window APIs
+remain out of scope.
+
+* Pane modelines and dividers
+
+An unsplit scene window has one full-width modeline at the bottom, with its
+bottom-left coordinate at =y=0=. A simple =C-x 2= split has one full-width
+modeline at the horizontal boundary, not a
+duplicate bar at the screen bottom; its information follows the selected pane,
+and dragging anywhere on the bar resizes the split vertically. Side-by-side
+=C-x 3= panes retain a modeline along each pane's bottom edge. More complex
+nested layouts use per-pane bars. The modeline's height is reserved from the
+corresponding rendered camera viewport and pointer-projection rectangle, so
+scene rendering, picking, and camera aspect use the same bounds. Manager
+rectangles and editor pointer coordinates use framebuffer pixels with a
+bottom-left origin; GLFW cursor coordinates start at the top-left. Before
+recording Vulkan viewports and scissors, C converts each pane's bottom-left
+rectangle to Vulkan's top-left origin. Mesh-edit projection, gizmo rays,
+pane selection, and drag-selection use that same pane rectangle. Editor panels,
+toasts, and overlays are frame-wide 2D content: the UI pass explicitly restores
+the full drawable viewport and scissor after scene rendering. Bars are omitted
+when a pane is too short to retain 24 pixels of scene viewport.
+In the simple =C-x 2= layout, the modeline occupies the divider instead of
+drawing an additional dark separator through it. Other horizontal split
+dividers remain visible; vertical dividers can be hidden.
+Selecting a pane eases its mode-line background and foreground to the active
+theme colors; inactive panes use the inactive face colors. Modelines default
+to a rectangular border using the theme's window-divider color, with distinct
+active/inactive backgrounds and foregrounds.
+
+The following live Monad variables in =mwm.mon= control appearance and
+interaction:
+
+| Variable | Default | Effect |
+| =mwm-modeline-height= | =20= | Modeline height in framebuffer pixels (clamped to 8–64). |
+| =mwm-modeline-divider-width= | =2= | Visible divider stroke width (clamped to 1–16). |
+| =mwm-modeline-show-vertical= | =True= | Show vertical pane dividers. |
+| =mwm-modeline-draggable= | =True= | Allow dragging a divider or a modeline edge to resize its split. |
+| =mwm-modeline-border= | =True= | Draw a rectangular border around each modeline. |
+| =mwm-modeline-ease-color= | =True= | Smooth the active/inactive modeline color transition. |
+| =mwm-modeline-color-duration= | =0.22= | Transition duration in seconds (clamped to 0.05–2). |
+| =mwm-modeline-format= | Nerd icons, name, mesh/triangle/glTF counts, selected mesh, FPS, asset status | Default modeline format string; each scene may override it with =buffer-set!=. |
+
+Modelines use the active and inactive mode-line colors from Obsidian's current
+color scheme. The easing variable changes the interpolation policy; it does
+not replace the theme's color values. Clicking a modeline selects its pane. Dragging a modeline bar or
+a visible divider resizes its corresponding split; with dragging disabled,
+modelines still select panes but do not resize.
+
+The format string supports =%%= (literal percent), =%b= (scene-buffer name),
+=%f= (source filename, or scene name for an unsaved scene), =%p= (source
+filename or =unsaved=), =%m= (mesh count), =%t= (summed triangle count),
+=%i= (glTF instance count), =%s= (asset readiness), =%fps= (smoothed
+application frame rate), and =%-N= (N hyphens, default ten, capped at 64).
+Unknown two-character constructs are rendered literally. Scene names use the
+accent face, counts use the number face, and asset readiness uses success,
+warning, or error colors. FPS uses success at 120 FPS or more, warning at 30
+through 119 FPS, and error below 30 FPS. The default format includes Nerd Font
+cube/dashboard glyphs; the active font uses Fontconfig fallback when it lacks
+those glyphs. An empty format hides the text but leaves the bar and its
+interaction active. A compact right-side hint shows split, pane-navigation,
+and monocle keys. This ports the useful
+format-string and styled-span architecture, not Glemax's Lisp-evaluated
+mode-line forms, text point/column constructs, or per-window text cursor data.
+
+* Scene-buffer API
+
+Scene buffers are the closest Obsidian equivalent to Emacs buffers: they own
+one scene, source path, camera snapshot, selection, asset readiness, and
+scene-local Monad variables. They are not text buffers and do not own a text
+point, mark, undo list, major mode, or display properties.
+
+The live Monad host exposes =current-scene-buffer=, =scene-buffer-list=,
+=scene-buffer-live?=, =scene-buffer-name=, =scene-buffer-path=,
+=find-scene-buffer=, =create-scene-buffer=, =window-buffer=,
+=set-window-buffer!=, and =switch-to-scene=. =scene-buffer-list= returns live
+generation-checked scene-buffer references with the current buffer first.
+=switch-to-scene= changes the selected pane's displayed scene; the
+=set-window-buffer!= form targets an explicit editor window.
+
+=with-scene= takes a scene-buffer reference and a zero-argument procedure;
+=with-current-scene= takes only the procedure and scopes the already-current
+buffer. They call the procedure with that buffer as the dynamically current
+scene, then restore the prior context after either return or a reported Monad
+error. For example:
+
+#+begin_src monad
+(with-scene (find-scene-buffer "Preview")
+  (lambda () (node-count (scene))))
+#+end_src
+
+Scene node and mesh host operations inside the procedure resolve against that
+scene. The scope does not switch the visible pane or change its camera.
+Existing scene-local variable operations (=buffer-local-value=,
+=buffer-set!=, =make-local-variable=, =kill-local-variable=, and related
+defaults/list operations) use the same dynamically current scene buffer.
+
+This is not the complete Emacs buffer lifecycle API. Scene buffers have no
+kill/delete operation yet: their scenes own GPU allocations and buffer
+references can be retained by panes and workspaces, so freeing a scene by
+analogy with =kill-buffer= would be unsafe without an explicit detach and GPU
+retirement protocol. Text-only operations such as =point=, =insert=,
+=buffer-substring=, file visitation modes, and buffer-local keymaps do not map
+to scene buffers. Use =switch-to-scene= for visible switching and =with-scene=
+for scoped non-UI operations.
+
+The current color scheme is the shared style contract available to Obsidian
+and its editor. Glemax's face implementation is not a standalone palette
+module: it also owns text-buffer face properties, font lookup/inheritance,
+Lisp integration, and syntax-coloring behavior. Moving that subsystem
+wholesale into Obsidian would couple the engine to Glemax's editor model.
+Keep the current modelines on the existing theme colors; a later shared face
+abstraction should extract the neutral color/style registry and let Glemax
+adapt its buffer-face semantics, rather than moving Glemax's implementation
+or breaking its current API.

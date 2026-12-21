@@ -2,12 +2,14 @@
 
 #include <stdio.h>
 
+#include "keychords.h"
+#include "live_editor.h"
 #include "scene.h"
 
 static inline void editor_hierarchy_add_range(SceneTree *tree,
-                                               const int32_t *selection_nodes,
-                                               int item_count, int first_row,
-                                               int last_row) {
+                                              const int32_t *selection_nodes,
+                                              int item_count, int first_row,
+                                              int last_row) {
   if (!tree || !selection_nodes || item_count <= 0 || first_row < 0 ||
       first_row > last_row || last_row >= item_count)
     return;
@@ -17,8 +19,7 @@ static inline void editor_hierarchy_add_range(SceneTree *tree,
       continue;
     SceneNode *node = &tree->nodes[node_index];
     node->selected = true;
-    node->selected_group =
-        node->mesh_index < 0 && node->sdf_index < 0;
+    node->selected_group = node->mesh_index < 0 && node->sdf_index < 0;
   }
 }
 
@@ -32,8 +33,7 @@ static inline void editor_hierarchy_promote_complete_gltfs(Scene *owner) {
     int32_t selected = 0, group_idx = -1;
     for (int32_t i = 0; i < owner->tree.count; ++i) {
       SceneNode *node = &owner->tree.nodes[i];
-      if (node->mesh_index >= first && node->mesh_index < end &&
-          node->selected)
+      if (node->mesh_index >= first && node->mesh_index < end && node->selected)
         ++selected;
       if (!node->selected || !node->selected_group)
         continue;
@@ -46,11 +46,9 @@ static inline void editor_hierarchy_promote_complete_gltfs(Scene *owner) {
         }
       }
     }
-    ObsMonadGltfSelectionTransition transition =
-        OBS_MONAD_GLTF_SELECTION_NONE;
+    ObsMonadGltfSelectionTransition transition = OBS_MONAD_GLTF_SELECTION_NONE;
     if (!obs_monad_live_editor_hierarchy_gltf_selection_transition(
-            selected, (int)instance->mesh_count, group_idx >= 0,
-            &transition)) {
+            selected, (int)instance->mesh_count, group_idx >= 0, &transition)) {
       fprintf(stderr, "Monad glTF hierarchy selection policy failed\n");
       return;
     }

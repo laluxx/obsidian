@@ -1,0 +1,112 @@
+#+TITLE: Obsidian Editor Keybinding TODOs
+#+SUBTITLE: Proposed transient keymaps and requested editor interactions for review
+#+STARTUP: overview
+#+TODO: TODO | DONE
+
+* TODO Review and implement transient keymap proposals
+These are proposals for user review, not implemented bindings. Preserve the transient
+mode contract: entering a mode makes its controls discoverable; confirmation commits;
+cancel exits without leaving partial changes. Before implementation, check every
+notation against active global, panel, and transient maps. Resolve conflicts by
+context or a reviewed alternative; do not silently shadow existing commands.
+
+** TODO Transform mode
+- [X] In Edit Mode, =g= moves selected vertices; viewport movement previews,
+  click/=RET= confirms, =C-g= rolls back, and =z=/=C-z= undoes the committed
+  vertex edit.
+- [ ] =g= starts object move; =r= starts rotate; =s= starts scale.
+- [ ] =x=, =y=, =z= constrain the active transform to an axis.
+- [ ] Press the active axis key again to toggle between local and world axis.
+- [ ] =Shift+x/y/z= constrains movement to the plane perpendicular to that axis.
+- [ ] =0= resets the active transform component.
+- [ ] =1/2/3= choose numeric precision presets.
+- [ ] =Enter= or left click confirms; =Escape= or =C-g= cancels and restores the original transform.
+
+** TODO Duplicate placement mode
+- [ ] =M-d= duplicates the selected object or selected glTF scope and enters placement.
+- [ ] =x/y/z= constrains cursor-follow placement to an axis.
+- [ ] A numeric distance followed by an axis sets an exact signed offset.
+- [ ] =Shift+x/y/z= constrains placement to the plane perpendicular to that axis.
+- [ ] =Tab= switches between cursor-follow and numeric placement.
+- [ ] =Enter= or left click confirms placement; =Escape= or =C-g= removes the uncommitted duplicate.
+
+** TODO Selection mode
+- [ ] =a= selects all visible scene objects.
+- [ ] =Shift+a= adds all visible scene objects without clearing the selection.
+- [ ] =C-S-a= clears the scene selection.
+- [ ] =i= inverts selection among visible objects.
+- [ ] =Shift+i= inverts selection within the current hierarchy group.
+- [ ] =Enter= commits a pending selection operation; =Escape= cancels a pending drag-selection.
+
+** TODO Viewport framing and view mode
+- [ ] =f= frames the current selection.
+- [ ] =Shift+f= frames all visible objects.
+- [ ] =Home= frames the scene.
+- [ ] =1/3/7= select front/side/top views.
+- [ ] =Ctrl+1/3/7= select the opposite orthographic views.
+- [ ] =5= toggles perspective and orthographic projection.
+
+** TODO Visibility and isolation mode
+- [ ] =h= toggles visibility of the selected object(s).
+- [ ] =Shift+h= hides unselected objects.
+- [ ] =Alt+h= reveals all objects.
+- [ ] =/= isolates the current selection.
+- [ ] =Escape= exits isolation and restores prior visibility.
+
+** TODO Hierarchy navigation mode
+- [ ] =Enter= expands or selects the focused row.
+- [ ] =Space= toggles expansion of the focused row.
+- [ ] =Left= collapses the row or moves focus to its parent.
+- [ ] =Right= expands the row or moves focus to its first child.
+- [ ] =Home= and =End= move focus to the first and last visible rows.
+- [ ] =Shift+Up/Down= extends the current selection range.
+- [ ] =C-g= exits hierarchy focus without changing the selection.
+
+** TODO Delete confirmation mode
+- [ ] =Delete= opens a confirmation mode scoped to the selected hierarchy item(s).
+- [ ] =Enter= confirms deletion; =Escape= or =C-g= cancels without changes.
+- [ ] =m= chooses material-only deletion when a material row is selected.
+- [ ] =o= chooses object deletion when an object row is selected.
+- [ ] =g= chooses whole-glTF-instance deletion when the owning group is selected.
+
+** TODO Material assignment mode
+- [ ] =m= opens the material chooser for the current selection.
+- [ ] Typing filters material candidates.
+- [ ] =Enter= assigns the focused material.
+- [ ] =Tab= previews the next material candidate without committing.
+- [ ] =Shift+Enter= assigns the focused material to all selected objects.
+- [ ] =Escape= exits without assignment.
+
+** TODO Texture assignment mode
+- [ ] =t= enters texture assignment for a selected mesh.
+- [ ] =b=, =n=, =r= choose base-color, normal, or roughness texture slots.
+- [ ] =Enter= applies the chosen texture; =Escape= cancels assignment.
+
+** TODO Camera orbit and pan mode
+- [ ] Middle mouse drag orbits the camera.
+- [ ] =Shift+MMB= pans the camera.
+- [ ] Mouse wheel zooms the camera.
+- [ ] =Home= resets the camera view.
+- [ ] =Escape= restores the camera pose from before an uncommitted camera gesture.
+
+** TODO Blender-style mesh edit mode
+- [X] =TAB= runs the interactive Monad Object/Edit Mode command; object mode is
+  the default. Skybox toggling moved to =C-c s=.
+- [X] =1=, =2=, and =3= select vertex, edge, and face selection domains while
+  edit mode is active.
+- [X] In edit mode, =1= selects vertices, =2= selects edges, and =3= selects
+  faces.
+- [ ] Click selects vertices, edges, or faces according to the active selection mode.
+- [ ] =g= starts a transient vertex move for the current geometry selection.
+- [ ] Confirm commits the vertex move; =Escape= or =C-g= restores the pre-move geometry.
+
+** TODO First-class Vertico tree for Add Menu
+- [ ] Replace the bespoke Add Menu navigation surface with the shared Vertico tree widget.
+- [ ] Preserve searchable categories, keyboard navigation, and activation of Mesh, Collider, SDF, and Material entries.
+- [ ] Keep the widget's tree/list presentation selectable through the shared tree-mode interface.
+
+* TODO Review checklist
+- [ ] Confirm the proposed behavior and bindings for each section.
+- [ ] Resolve collisions with existing global, panel, and modal bindings.
+- [ ] Specify mode entry/exit feedback and ensure cancel is rollback-safe.
+- [ ] After approval, implement sections incrementally in Monad-owned transient maps and add headless interaction coverage.

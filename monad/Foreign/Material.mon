@@ -33,5 +33,5 @@ method alpha :: ◯ -> Float
 method factors! :: ◯ -> Float -> Float -> Unit
   material roughness metallic -> material-factors! material roughness metallic
 
-method color! :: ◯ -> Float -> Float -> Float -> Float -> Unit
+method color! :: ◯ -> Float -> Float -> Float -> Float -> ()
   material r g b a -> material-color! material r g b a

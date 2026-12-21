@@ -36,38 +36,82 @@ Change them in the Monad REPL or editor module, for example:
 (set! vertico-resize-fixelwise t)
 #+end_src
 
-The renderer reads the compiled option cells at activation; it does not run
-Monad evaluation in the frame loop. Drag the Vertico header to grow or shrink
-the candidate area; the default resize mode changes only after each complete
-line-height of pointer movement.
+The renderer does not run Monad evaluation in the frame loop. Values set from
+the REPL or a module are read on activation. While =C-h v= is open, stepping a
+Vertico layout option applies it to the active selector immediately: changing
+=vertico-count= grows or shrinks the panel and visible candidate rows without
+closing it; width, top/bottom position, scroll margin, and resize mode also
+refresh live. Drag the Vertico header to resize manually; the default resize
+mode changes only after each complete line-height of pointer movement.
+
+In Vertico, =C-c n= selects the last filtered candidate and =C-c p= selects
+the first. In =C-h v=, =C-f= advances the selected Bool/number value and
+=C-b= moves it backward: Bool values toggle, Int and Float values change by
+one. The current value is shown in green at the right of its row; Booleans use
+=t= and =f=.
+
+The query matches both a variable's name and its type. Enter =Bool=, =Int=,
+or =String= to filter by those types, or a signature such as =(a -> a)= to
+match function-shaped types. Parentheses around a complete signature are
+optional; type search uses Vertico's case-insensitive fuzzy matching.
+
+For a String variable, =RET= enters inline edit mode and places the cursor at
+the end of the green, quoted value. Type to insert; =C-f=/=C-b= move the
+inline cursor, =DEL= or =C-d= delete, =C-a=/=C-e= move to the ends, and =C-k=
+deletes to the end. =RET= commits the new string. =C-g= cancels the edit
+without changing the variable; press it again to close Vertico.
 
 The project root =init.mon= is loaded after the built-in editor commands and
 keymaps. Put project-specific options and bindings there. The built-in
-keymap and command definitions live in =modules/obsidian/editor.mon=;
-=modules/obsidian/language.mon= supplies the interactive command vocabulary.
-Use =defcommand= to declare a named interactive Monad procedure:
+keymap and command definitions live in =monad/obsidian/editor.mon=;
+=monad/obsidian/language.mon= is bundled before it and supplies the
+interactive command vocabulary. Use =defcommand= to declare a named
+interactive Monad procedure:
 
 #+begin_src monad
-(defcommand greet (name -> String) (interactive "sName: ")
+(defcommand greet (name) (interactive "sName: ")
   name)
 #+end_src
 
-The supported interaction codes are =p= (numeric prefix, default 1), =P=
-(numeric prefix or nil), =r= (active editor region as two buffer offsets),
-=s= (string), =n= (strict integer), =b= (existing buffer name), =B= (buffer
-name or arbitrary string), and =f= (file path). Text arguments use the shared
-Vertico reader. Scene documents are the current engine's buffers; =C-x b=
-selects an open scene and =C-x f= opens a scene file from the current working
-directory.
+The interaction-spec dispatcher supports =p= (numeric prefix, default 1),
+=P= (numeric prefix or nil), =r= (active editor region as two buffer
+offsets), =s= (string), =n= (strict integer), =b= / =B= (buffer-name input),
+and =f= (file path). Text arguments use the shared Vertico reader. Prefixes
+accept =C-u= (repeated =C-u= multiplies by four), =M--=, and
+=M-0=…=M-9=; command dispatch clears the prefix afterward.
+
+The window command =other-window= is registered with =p=. No prefix moves
+forward one pane; positive counts move forward; negative counts move
+backward; counts wrap; zero moves one pane forward. Thus =C-u C-x o=
+advances four panes, while =M-- C-x o= moves backward. Interactive dispatch
+passes the normalized count as the command's typed =Int= argument.
+Direct Monad calls therefore use an explicit count, for example
+=(other-window 1)=; Monad does not currently provide Emacs-style optional
+parameters.
+
+This is a partial port of GLEMAX's interactive command interface, not the full
+Emacs API. Obsidian does not expose GLEMAX's =commandp=,
+=interactive-form=, or =called-interactively-p= API to Monad code.
+Expression-valued declarations are not supported by either command
+dispatcher; GLEMAX commands that need conditional input prompt from their
+function body. Buffer prompts use shared text input; they do not provide
+GLEMAX's current / other-buffer defaults. =f= completion lists entries from
+the working directory. Scene documents are the current engine's buffers;
+=C-x b= selects an open scene and =C-x f= opens a scene file from the current
+working directory.
 Filesystem tree expansion and search snapshots live in Monad's
 =filesystem-tree-state=; the selected row is =filesystem-tree-selected-index=.
 Monad transitions handle expand/collapse, search expansion, and restoring the
 pre-search tree. The native host supplies filesystem paths, directory scans,
 row drawing, pointer hit testing, and file activation.
 =C-s= opens filesystem search and expands a collapsed tree panel so the results
-remain visible; =C-g= cancels search and restores the saved tree state. The
+remain visible. Type a filename substring, move among matching rows with
+=C-n=/=C-p=, and press =RET= to activate the highlighted file. =C-g= cancels
+search and restores the saved tree selection and scroll position. The
 filesystem tree starts at =./assets= when present and falls back to the working
-directory when that project folder is absent.
+directory when that project folder is absent. This native hierarchical tree
+is separate from Vertico's flat candidate selector; there is no
+=vertico-tree= interface.
 Native C actions remain invokable through active key bindings; they do not
 have separate unbound interactive declarations.
 
@@ -82,6 +126,26 @@ steps. =g 1= selects 1-meter translation snapping. =g 0= moves the active
 object origin to world zero. =C-g= cancels an active transform and restores
 its pre-transform state. =f= smoothly frames the current selection while
 preserving the camera's view direction on the first press.
+
+=C-x C-s= invokes the Monad command =save-scene= to save the active scene.
+In the global editor map, =M-f= / =M-b= mirror the right / left arrow camera
+actions, and =M-n= / =M-p= mirror down / up. Modal maps apply the same
+directional aliases where they correspond to arrow navigation: Vertico and the
+Add Menu use =M-n= / =M-p= for candidate movement, while Add Menu and the
+animation editor use =M-f= / =M-b= for right / left actions. The text editor
+uses =M-n= / =M-p= for vertical movement; its existing =M-f= / =M-b= word
+movement remains unchanged.
+
+=C-x 2= and =C-x 3= split the active scene view below or to the right.
+=C-x 0= closes the selected view and =C-x 1= restores a single view. Editor
+panels and 2D overlays retain full-frame geometry while split; collapsing the
+last split recomputes the full-frame camera aspect ratio. =C-x o= selects the
+next pane; numeric prefix arguments select multiple panes and negative
+arguments traverse backward.
+Pane layout is currently a 50/50 binary split with a 16-pane cap; Obsidian has
+no window-resize command or split-preference thresholds. GLEMAX includes
+minimum-size checks and preferred-direction split heuristics, although its
+split ARG handling is marked incomplete.
 
 =C-x 5 2= creates an animated editor frame; =C-x 5 0= closes the current
 non-primary frame; =C-x 5 1= closes other frames; =C-x 5 o= focuses the next

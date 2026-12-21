@@ -1,0 +1,89 @@
+#+TITLE: Editor Interaction Philosophy
+
+* Monad expresses intent; C performs native effects
+
+Monad should express editor intent: =M-d= asks the host to move the native
+system cursor to the selected mesh's projected center. C owns scene access,
+camera projection, coordinate conversion, and the platform cursor API. Monad's
+=cursor-x= and =cursor-y= read the native cursor position; =cursor-x!= and
+=cursor-y!= request a native cursor move. They do not mutate an application-side
+cursor copy.
+
+The editor does not draw a replacement cursor, keep a parallel cursor position,
+or wrap a cursor at the window edges. GLFW owns pointer events and the visible
+cursor remains the window system's cursor.
+
+* Platform limits are part of the behavior
+
+A native pointer warp is not available on every platform. The GLFW X11 backend
+can move the visible cursor. GLFW's Wayland backend cannot warp a visible
+compositor cursor in normal cursor mode; on that backend =M-d= and the Monad
+setters report failure rather than pretending that the pointer moved. Wayland's
+staging =wp_pointer_warp_v1= protocol is compositor-dependent and is not
+implemented by this GLFW integration:
+[[https://wayland.app/protocols/pointer-warp-v1][Wayland pointer warp protocol]].
+
+Right-button camera control may use GLFW's disabled-cursor mode for relative
+motion. This is ordinary platform input capture, not an editor-drawn cursor;
+releasing the button restores the native cursor.
+
+* Keymaps are policy, not platform authority
+
+Monad owns the declarative key binding and command composition. Rebinding a
+command must not duplicate native key handling or transfer renderer, input, or
+window ownership into the language runtime. Existing key chords are user-visible
+behavior; replacing one requires making the displaced command's availability
+explicit.
+
+Grab selection is policy too. =editor-reselect-grabbed-mesh-on-confirm= is a
+Monad Boolean: when enabled, confirming =g= after grabbing a mesh other than the
+currently selected one selects the grabbed mesh. Cancelling with =ESC= or
+=C-g= restores the prior selection instead. The editor owns the speculative
+selection snapshot and applies the policy at the transform commit boundary.
+
+For multi-selection, =editor-grab-multi-selection-bounds-mode= chooses the
+activation rule: false starts a group grab only on a pointer miss; true starts
+it when the pointer is inside the combined projected bounds of the selection.
+The transform transaction snapshots every selected mesh before preview, applies
+one shared transform and pivot, and restores every snapshot on cancellation.
+
+Orbit-pivot transition is currently C-owned. It uses the existing
+=ease_smoother_step= implementation over 180 ms; moving that policy to Monad is
+deferred, as requested. The current implementation transitions the pivot
+without teleporting the camera to the selected mesh center.
+
+* Frames, windows, and scene buffers
+
+C owns the native frame and its window tree. A frame is an OS window; each
+window is a leaf in that frame's binary split tree. =C-x 2= splits below,
+=C-x 3= splits right, =C-x o= selects the other window, =C-x 0= deletes the
+selected window, and =C-x 1= keeps only it. =o= remains mesh cycling.
+
+A scene buffer is the editor's buffer. A split starts with the same scene in
+both panes. Each leaf owns its camera, orbit pivot, and mesh/hierarchy/SDF
+selection; the renderer draws the scene separately into each pane's viewport
+and scissor rectangle. Selecting a pane restores its camera and selection,
+while the active pane's camera and selection are saved before switching.
+Dividers and modelines are overlays, not substitutes for independently
+rendered views. This remains one native frame, unlike =C-x 5 2=.
+
+Window and scene-buffer values exposed to Monad are generation-checked foreign
+objects; stale references do not become valid when an allocator reuses an
+address. =window-buffer= reads a pane's scene buffer; =set-window-buffer!=
+changes that association.
+
+* Minor modes and commands
+
+=selected-mesh-bounds-mode= is a scene-buffer-local minor mode. It controls the
+orange screen-space selection bounds and is enabled by default to preserve
+existing behavior. =C-x t b= toggles it; split modelines show its active state.
+Commands are named independently from their key bindings so Monad commands
+remain discoverable through the existing command catalog and Vertico UI.
+
+* Completion and shared libraries
+
+Vertico remains Obsidian's completion UI, and the existing command catalog is
+the command source. Do not add a second completion UI or a general candidate
+framework solely to imitate GLEMAX. A shared pure matcher/core may be extracted
+when both applications can consume the same stable candidate contract; keep
+the UI and Monad-specific command behavior at application boundaries.

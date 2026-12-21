@@ -68,3 +68,36 @@ OBSIDIAN_ASYNC_GLTF=assets/gltf/ABeautifulGame/glTF/ABeautifulGame.gltf make run
 This proves the asynchronous cold-cook path when exercised on a configured
 GPU host; native cooker coverage alone does not prove Vulkan publication or
 visual rendering correctness.
+
+* Editor preview and OBJ
+
+Double-clicking =.obj=, =.gltf=, or =.glb= in the file tree opens a separate
+scene buffer and OS frame. The preview buffer is admitted without loading the
+file synchronously; OBJ parsing and supported glTF preparation run on workers.
+The inspector selects the first mesh after publication. A failed request keeps
+the empty preview frame and reports the failure, allowing a later double-click
+to retry. Reopening a ready or already-loading path reuses its scene buffer.
+
+When an asynchronous preview fails outside an existing modal input session,
+the editor opens its bottom-docked =Asset Preview Debug Buffer=. It preserves
+the preview path and loader failure category, uses the active modeline colors,
+and presents the report as a read-only shared =ObsBuffer=. The normal REPL input
+field beneath it uses the same editable buffer abstraction, including cursor
+movement, deletion, UTF-8 input, and bounded command history.
+=C-g= closes the panel and =C-c r= toggles it. A valid glTF that requires
+unsupported cold cooking is reported as such, not as a parse error. If another
+input owner is active, the editor does not steal its keymap or text callback;
+the normal error notification remains but the diagnostic panel may not
+auto-open.
+
+Small editor-entry fields use =ObsBuffer= in =src/editor/buffer.[ch]=: cursor,
+selection, UTF-8 insertion/deletion, bounded history, read-only state, and
+optional single-line locking share one implementation. Search, Add Menu,
+Vertico query/string editing, and REPL input use this type. The code editor
+continues to use its rope-backed =TextBuffer= for unbounded document content;
+that storage is not copied into a fixed-size prompt buffer.
+
+OBJ parsing is worker-owned, while its owner-thread poll performs mesh upload.
+The editor's drag-to-scene workflow remains distinct: it appends into the
+active scene instead of creating a preview frame. The legacy explicit
+=obs_scene_buffer_open= and =load_gltf= paths remain synchronous.

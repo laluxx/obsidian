@@ -7,7 +7,8 @@
 ;;; Code:
 
 module Foreign.Camera
-  [Camera ◯ current yaw pitch angles! move!]
+  [Camera ◯ current yaw pitch speed position translate move-right change-speed
+   angles! move! translate-atomic orient]
 
 type ◯ :: {Camera}
 
@@ -20,8 +21,29 @@ method yaw :: ◯ -> Float
 method pitch :: ◯ -> Float
   camera -> camera-pitch camera
 
+method speed :: ◯ -> Float
+  camera -> camera-speed camera
+
+method position :: ◯ -> List
+  camera -> list (camera-x camera) (camera-y camera) (camera-z camera)
+
+method translate :: ◯ -> Float -> Float -> Float -> Unit
+  camera dx dy dz -> camera-move! camera dx dy dz
+
+method move-right :: ◯ -> Float -> Unit
+  camera distance -> camera-move! camera distance 0.0 0.0
+
+method change-speed :: ◯ -> Float -> Unit
+  camera speed -> camera-speed! camera speed
+
 method angles! :: ◯ -> Float -> Float -> Unit
   camera yaw pitch -> camera-angles! camera yaw pitch
 
 method move! :: ◯ -> Float -> Float -> Float -> Unit
   camera x y z -> camera-move! camera x y z
+
+method translate-atomic :: ◯ -> Float -> Float -> Float -> Unit
+  camera dx dy dz -> camera-move! camera dx dy dz
+
+method orient :: ◯ -> Float -> Float -> Unit
+  camera yaw pitch -> camera-angles! camera yaw pitch

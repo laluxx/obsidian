@@ -22,7 +22,6 @@ module Foreign.Mesh
   [Mesh ◯ at describe index name visible? visible! material-index material transform]
 
 type ◯ :: {Mesh}
-type Mesh = ◯
 
 define at :: Int -> ◯
   index -> obs-scene-mesh (obs-current-scene) index

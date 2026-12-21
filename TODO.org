@@ -8,6 +8,84 @@
 
 * Editor workstreams
 
+** DONE OBS-EDITOR-SCENE-CAMERA-001 — Scene camera hierarchy and persistence
+- Every initialized scene includes a Camera hierarchy node with its own SVG
+  icon and camera inspector controls. New in-memory scenes retain the default
+  editor camera rather than inheriting the current scene's view.
+- =C-x C-s= writes versioned, atomic =.scn= files. They preserve the editor
+  camera pose/orbit/projection, glTF source references and node/instance
+  transforms, SDF state, and supported static mesh geometry/material state.
+- Headless coverage exercises the Camera inspector path, the actual
+  =C-x C-s= command, camera/static-mesh/glTF-transform roundtrips, and
+  =.scn= scene-file activation. =make test= passes with its documented
+  optional GPU/editor and Monad integration skips; the Vulkan
+  =make test-headless-editor-materials= and
+  =make test-headless-editor-keymaps= fixtures pass.
+** TODO OBS-EDITOR-SCENE-SAVE-002 — Preserve remaining scene resources
+- Standalone/custom meshes using textures, skinning, or morph targets are
+  rejected by =.scn= save rather than silently omitted. Per-mesh material
+  overrides on referenced glTF assets are not serialized. Extend the format
+  and loader to preserve these resource states before claiming complete scene
+  roundtrip coverage.
+
+** DONE OBS-EDITOR-VERTICO-VARIABLES-001 — Type-directed Vertico controls
+- =C-c n= selects the last candidate and =C-c p= selects the first; both
+  bindings already existed in =vertico-map= and are now covered by the live
+  keymap contract.
+- In =C-h v=, =C-f= toggles Bool values or increments numeric values;
+  =C-b= toggles Bool values or decrements numeric values. The selected value is
+  shown in green on the candidate row.
+- =RET= begins inline String editing with the cursor at the end; =RET= commits,
+  while =C-g= cancels the edit without leaving Vertico.
+- The user-facing key contract is documented in =docs/M-X.org=. The
+  headless editor-material regression exercises navigation, Bool/Int/Float
+  updates, String commit, and String cancellation.
+- =make -o src/scene/scene.o -o src/editor/editor.o
+  test-headless-editor-materials= passes; the =-o= exclusions reuse existing
+  objects because the ordinary rebuild encounters unrelated scene-editor
+  compile/link errors recorded in =monad/howto/TODO.org=.
+
+** DONE OBS-EDITOR-VERTICO-LIVE-OPTIONS-001 — Apply layout settings in place
+- Changing =vertico-count= in =C-h v= now updates active candidate count,
+  panel height, and scroll bounds before the next render; it no longer requires
+  closing and reopening the selector.
+- Width, top/bottom position, scroll margin, and resize mode use the same
+  active-option refresh path.
+- The contract and verification status are in =docs/M-X.org= and
+  =monad/howto/TODO.org=.
+
+** DONE OBS-EDITOR-VERTICO-TYPE-SEARCH-001 — Search C-h v by type
+- C-h v filtering now matches candidate names or type signatures. Basic types
+  such as =Bool=, =Int=, and =String= and parenthesized arrow signatures such
+  as =(a -> a)= use the same case-insensitive fuzzy matcher.
+- Type metadata is retained separately from displayed candidate text, so
+  matching does not alter candidate names or annotations.
+- See =docs/M-X.org= and =monad/howto/TODO.org= for usage and verification.
+
+** DONE OBS-EDITOR-KEYMAP-DIRECTION-001 — Save and directional aliases
+- =C-x C-s= invokes the Monad command =save-scene=.
+- Global =M-f= / =M-b= / =M-p= / =M-n= mirror right / left / up / down arrows.
+  Matching aliases are installed in Vertico, Add Menu, animation, and text
+  maps where they correspond to existing arrow actions; text =M-f= / =M-b=
+  retain their existing word-motion behavior.
+- =make test-editor-keymaps= and =make test-headless-editor-keymaps= pass.
+- See =docs/M-X.org= for the context-specific key behavior.
+
+** DONE OBS-EDITOR-WINDOW-NAVIGATION-001 — Counted other-window navigation
+- =other-window= is a registered Monad interactive command with the =p=
+  prefix-argument convention. Unprefixed invocation moves one pane; positive
+  and negative counts traverse forward/backward with wrapping, and explicit
+  zero follows GLEMAX's one-step behavior.
+- The live bundle now loads =language.mon= before editor source, and
+  =obs-command-register!= publishes interactive metadata into the host command
+  catalog. Command closures receive the argument values produced by the
+  interactive spec instead of a placeholder argument.
+- The native split-tree manager applies the count over its ordered leaf panes;
+  no allocation is needed for traversal (the manager caps panes at 16).
+- Headless native coverage checks the registered =p= spec, forward/backward
+  navigation, zero, multi-pane counts, and prefixed =C-x o= dispatch.
+- The API comparison and remaining compatibility boundary are in =docs/M-X.org=.
+
 ** DONE OBS-EDITOR-DUPLICATE-001 — M-d duplicate placement
 *** DONE Duplicate the selected scope
 - =M-d= duplicates a static mesh or glTF mesh selected in the hierarchy;
@@ -32,6 +110,39 @@
   whole-glTF duplication, one-mesh glTF duplication, signed exact X/Y/Z,
   cursor snapping, click/RET confirmation, Escape/C-g cancellation, and
   material browser behavior without opening an editor window.
+
+** DONE OBS-EDITOR-WINDOWS-001 — GLEMAX-style scene windows and bounds mode
+- Each native editor frame owns a binary split tree; split leaves carry their
+  scene-buffer association. =C-x 2/3= split below/right, =C-x o= changes
+  windows, =C-x 0/1= delete/collapse windows. Dividers and per-leaf modelines
+  appear only after splitting. The same scene is rendered into each leaf's
+  scissored viewport with an independent camera, orbit pivot, and selection.
+- Monad exposes generation-checked window and scene-buffer foreign values
+  through =selected-window=, =window-live?=, =window-buffer=,
+  =scene-buffer-live?=, =scene-buffer-name=, and =set-window-buffer!=.
+- =current-mesh= borrows the currently selected mesh using the scene identity
+  registry; no selection returns nil.
+- The scene-local =show-selected-mesh-bounds= controls the orange screen-space
+  selection box and defaults to false; =C-x t b= toggles it. Scene buffers
+  expose GLEMAX-style defaults, local overrides, assignment, inspection and
+  kill APIs; overrides are session-local and are not serialized.
+- World-space line overlays, including axes, render in every split scene
+  viewport, independent of which window is selected.
+- The split layout is recalculated after collapsing to one view. The selected
+  camera aspect returns to the full frame, and the hierarchy panel retains its
+  full-height 2D geometry; the headless editor-material test reproduces the
+  split/collapse sequence and checks these invariants.
+- Retain Vertico and the command catalog. Do not add a second completion UI or
+  generic completion library until GLEMAX and Obsidian share a stable candidate
+  contract; see =philosophy.org=.
+- =make test-headless-editor-keymaps= verifies false bounds default, toggle,
+  default/local precedence, local isolation across scene buffers and kill
+  behavior. =make test-headless-editor-materials= checks raw headless pixels
+  for world-space line overlays in both split viewports.
+- =make test-editor-window-manager= passed previously.
+- =make test-editor-tool-windows= passes the GLFW/Vulkan window, widget
+  navigation/activation, pointer hit-testing, file-tree interaction, gizmo,
+  and scene-buffer checks.
 
 * PBR renderer quality and coverage
 ** DOING PBR pipeline audit and feature gates
@@ -166,6 +277,62 @@
   Monad; C applies the visible/closing lifecycle transition.
 - Popup-window drag-position clamping now uses Monad's shared axis policy;
   C supplies geometry-derived extents and applies the resulting center.
+- Modal translate/rotate commands and bindings now live in the dedicated
+  =monad/obsidian/transient-transform.mon= library; the native host installs
+  that Monad-defined map during a transform transaction. Gizmo rendering is
+  suppressed while the transaction is active and resumes after confirm/cancel
+  without clearing the selected-object gizmo state. The headless editor smoke
+  dispatches =g=, modal =r=, =C-g= and =RET= and checks visibility restoration.
+- =g= now supports cursor-targeted grab without selection, cursor-targeted grab
+  with selection, and selected-only grab. Monad variables
+  =editor-grab-select-under-cursor= (default =f=) and
+  =editor-grab-selected-only= (default =f=) select the behavior; selected-only
+  takes precedence. The headless editor contract exercises all three policies.
+- Multi-selected =g= now snapshots and transforms selected mesh nodes together.
+  =editor-grab-multi-selection-bounds-mode= chooses between pointer-miss
+  activation (default) and activation inside the combined projected bounds.
+  Commit preserves the multi-selection; cancel restores the captured transforms.
+- [ ] Extend group-grab handling to reset-origin/zero-transform commands and
+  exercise every modal transform operation on standalone meshes and glTF groups.
+  The headless editor-material regression now exercises the selected glTF
+  group's modal =G=→=R=→=0= rotation reset and verifies all group mesh matrices
+  match the rebuilt scene graph. Group reset-origin and the full modal-operation
+  matrix remain open.
+- Middle-mouse orbit pivot changes now ease in C over 180 ms with
+  =ease_smoother_step= rather than immediately replacing the pivot.
+- [X] Restore editor free-fly WASD while holding right mouse: movement now
+  checks GLFW's live button state instead of the stale =isMouseButtonDown=
+  polling array, whose =update_input= producer is not wired into the desktop
+  frame loop. Mouse-look capture behavior is unchanged.
+- [ ] Exercise right-button + WASD flight and release in a focused desktop
+  viewport; a source compile does not prove physical input delivery.
+- [ ] Add a windowed orbit test that checks pivot continuity, camera orientation
+  at button-down, and completion of the 180 ms transition.
+- [ ] Add a live-editor regression for multi-mesh group movement, pivot,
+  confirm/cancel, glTF instances, and both Monad activation modes.
+- [X] Repair live editor source loading: ignore =:author=, =:version= and
+  =:keywords= metadata; remove an un-commented placeholder from =mwm.mon= and
+  replace invalid typed-value expressions there with ordinary inferred
+  definitions. Those errors prevented the live editor image from publishing,
+  so keyboard input and gizmo policies were unavailable. The headless
+  keymaps/editor contract now publishes, passes gizmo-hover and Edit Mode
+  pointer checks, and exercises live physics constructors successfully.
+  =make test-headless-editor-keymaps= and
+  =make test-headless-editor-materials= both pass.
+- [X] Exercise =C-x b= switching and unmatched-name scene creation; the
+  headless editor-material test key-dispatches both selection and creation.
+- [X] Verify key-dispatched =M-d= cursor snapping in a live GLFW editor frame;
+  expected native pointer coordinates use the selected viewport (including its
+  modeline offset). =make test-editor-tool-windows= passes the live snap check
+  and the complete windowed acceptance target.
+- [X] Remove the editor-rendered cursor and its parallel position, wrapping,
+  and lock state. =M-d= and Monad cursor setters now request native cursor
+  positioning; =make test-cursor-control= covers X11 snap and Monad X/Y moves.
+  GLFW's Wayland backend cannot warp the visible cursor in normal mode, so
+  Wayland requests report failure instead of drawing or caching a substitute.
+- [X] Expose native cursor X/Y reads and checked native-position setters to
+  live Monad. Wayland limitations and the absence of a software fallback are
+  documented in =README.org= and =philosophy.org=.
 - Tree-search beam row interpolation now runs through Monad; C retains row
   positioning, line geometry and rendering.
 - Animation-editor play/pause/stop/start/end transport transitions now run
@@ -231,6 +398,15 @@
 ** DONE Gizmo picking and glTF selection transforms
 - Re-hit-test the current cursor against the current camera/selection each
   rendered frame; make the rotation trackball's inner disc own overlapping hits.
+- Scale mode checks the center white uniform-scale cube before testing axis
+  shafts; pointer hits in that cube's screen-space region select uniform scale
+  deterministically. Headless editor regression checks its hit-radius boundary.
+- =r 0= resets a selected mesh's local rotation; =q= then =0= resets rotation
+  through the rotate gizmo mode. Translation and scale remain unchanged, and a
+  complete selected glTF group resets its instance rotation instead of a child.
+  Pressing =0= on a selected object outside rotation mode moves its pivot to
+  the world origin while preserving rotation and scale. The headless editor
+  regression exercises these standalone, glTF-child and whole-instance paths.
 - Keep a GLTFInstance root transform separate from each OMDL node-local matrix.
 - Rotate/transform selected child nodes locally; edit the instance transform
   only when its hierarchy group is selected.
@@ -249,9 +425,15 @@
   left-to-right requires full containment and right-to-left accepts overlap.
 - Replace per-object selection boxes with one screen-space rectangle enclosing
   all selected visible objects; render the in-progress marquee while dragging.
+- Ordinary viewport clicks now map GLFW logical coordinates to render pixels
+  before depth lookup, ray picking, and gizmo interaction, using the same
+  checked viewport-coordinate mapper as marquee selection. Ray-based wireframe
+  and SDF picking use the matching bottom-left ray coordinate.
 - Headless editor regression exercises non-origin SDF framing, multi-SDF
-  selection, and both marquee direction rules. Verified with
-  =make test-headless-editor-keymaps= on the NVIDIA GeForce RTX 3060.
+  selection, both marquee direction rules, and ordinary left-click selection
+  through the viewport event handler. Verified with
+  =make test-headless-editor-keymaps= and
+  =make test-headless-editor-materials= on the NVIDIA GeForce RTX 3060.
 - Real pointer/window interaction could not be exercised: this session has no
   usable focused GUI window.
 
@@ -294,20 +476,80 @@
   material, skeleton and whole-object mutation in native host operations.
 - [X] Move filesystem double-click activation classification into Monad;
   retain path parsing/case normalization and preview/text-editor host calls.
+- [ ] Promote the filesystem tree into a first-class Vertico tree widget with
+  flat-list/tree presentation choice; use it in the Add Menu and hierarchy
+  exploration instead of maintaining bespoke menu/tree navigation.
+- [X] Make filesystem-tree scrolling use the Monad variable
+  =filesystem-tree-wheel-lines= (default =2=); wheel input scrolls by that many
+  visible rows while the pointer is over the right-side filesystem tree.
 - Move the remaining generic hierarchy/bone tree policy and ownership into
   Monad, retaining only rendering and platform primitives in C.
 - Keep C responsible only for platform/IO/rendering primitives and typed
   foreign-object lifetime, not a parallel editor policy implementation.
 - Verify scrolling, expansion, selection, file activation and modal cleanup.
 
+** TODO Blender-style mesh edit mode
+- [X] =TAB= now invokes the interactive Monad Object/Edit Mode command; object
+  mode is the default. Skybox toggling moved to =C-c s=.
+- [X] Monad owns edit-mode selection-domain commands on =1/2/3=; they change
+  the active vertex/edge/face domain only while edit mode is active.
+- [X] Viewport click picks vertices, edges, or faces in the active domain;
+  =Shift-click= adds/toggles selection. Selected vertex points are highlighted.
+- [X] =g= uses the Monad-owned modal transform map to preview selected geometry;
+  click/=RET= commits and =C-g= restores the complete original vertex data.
+  Updates refresh normals, meshlet bounds/cones and mesh AABBs.
+- [X] Retain at most 16 committed geometry snapshots / 64 MiB for =z=/=C-z=
+  undo; reject undo after an unrelated mesh-revision change instead of applying
+  stale data.
+- [X] Restore a deleted standalone mesh with its prior scene-tree state on
+  =z=/=C-z=; add headless coverage for the built-in cube =TAB= entry and
+  physical =<delete>=→=C-z= round trip. The global map now binds physical
+  Delete separately from the existing Backspace-style =DEL= binding.
+- [X] Add headless Vulkan regressions for Monad =TAB=, =1/2/3= and skybox
+  bindings; all element-picking domains; moved geometry preview, click commit,
+  full-data cancel, exact mesh-undo restoration and built-in cube entry/delete
+  undo.
+- [ ] Extend edit mode to skinned/morph-target geometry without mutating shared
+  glTF source data; currently the safe entry contract rejects those meshes.
+- [X] Recompute tangent space after positional and topology Edit Mode changes
+  from edited geometry and UVs, orthogonalize it against refreshed normals, and
+  retain the handedness sign. The headless editor keymap regression checks
+  preview/commit basis data and confirms extrusion cancellation restores the
+  original vertex data exactly.
+- [X] Bind physical =<delete>= to the active inspector-aware delete policy;
+  the headless keymap test dispatches =GLFW_KEY_DELETE= and checks full cube
+  deletion plus =C-z= restoration.
+- [ ] Extend deletion undo to glTF instances and inspector-mode Delete actions.
+
 ** DOING Asset preview, import and texture-drop workflow
 - [X] Double-click OBJ/glTF/GLB from the filesystem tree opens an independent
   scene-buffer editor window; glTF/GLB windows are titled “glTF Inspector” and
   expose the selectable scene hierarchy, material/bone inspector and Import
   action alongside the 3D viewport.
-- [X] Scroll the filesystem tree one row per wheel step while the pointer is
-  over its content.
-- [X] Drop PNG/JPG onto the viewport to assign albedo to the mesh under cursor.
+- [X] A successful double-click file activation exits filesystem search; failed
+  opens keep search active.
+- [X] Headlessly load ABeautifulGame into a separate scene buffer, select all 49
+  meshes and render after each selection, including cold OMDL loads and Vulkan
+  validation.
+- [ ] Add a hidden-window multi-swapchain regression for the reported glTF
+  Inspector device loss: create the primary GLFW window and the separate
+  preview window without showing either, load the scene, select/render its
+  meshes on the preview swapchain, and capture Vulkan validation/device-fault
+  diagnostics. The supplied =VK_ERROR_DEVICE_LOST= frame-fence result
+  identifies GPU execution failure, not a CPU hierarchy-selection fault by
+  itself; the offscreen preview-buffer selection/render smoke passes but does
+  not exercise a second swapchain. Do not mask device loss or treat a fence
+  failure as completed GPU work.
+- [X] Scroll the right-side filesystem tree by two rows per wheel step by
+  default; expose the step as =filesystem-tree-wheel-lines= in Monad.
+- [X] Drag a supported image from the filesystem tree over a mesh to preview
+  its albedo texture, revert when leaving the mesh, and commit on release.
+  Supported extensions match the engine's PNG/JPEG/BMP/TGA/HDR/EXR/DDS/PSD/GIF/
+  PIC/PNM/PPM/PGM texture decoders.
+- [X] Drop supported image formats from the OS file manager onto the viewport
+  to assign albedo to the mesh under cursor.
+- [X] Add headless interaction coverage for drag-hover preview, restore when
+  leaving the target, and committing the final hovered mesh.
 - [X] Show meshlet count, estimated per-vertex buffer footprint, material index and
   albedo texture assignment in the mesh inspector.
 - [X] Route dropped glTF/GLB through the editor-owned async controller and
@@ -2042,6 +2284,13 @@ compiler/runtime and display checks are separately tracked as DOING.
 :END:
 - [ ] Compile against the exact sibling MonadC =monad/embed.h= revision and
       fix any API mismatches; verify module result ownership/diagnostics.
+- [ ] Integrate the canonical =monad/Foreign/Camera.mon= facade with the
+      compiler's native foreign-type import/call path. Camera C callbacks are
+      still dynamic object-space procedures; =monad_load_source= currently
+      imports only certified native scalar bindings. MonadC's reader now lowers
+      =◯= in =Camera.mon= to the containing type module (=Camera=), and
+      top-level methods specialize per listed member. Nominal foreign
+      registration and compiled invocation remain unimplemented and unverified.
 - [ ] Full graphics build and runtime smoke on a Vulkan-capable machine.
 - [ ] Execute Monad tests in =tests/monad/= with result assertions.
 - [ ] Verify owner-thread rejection, source load failures, generation expiry,
@@ -2753,7 +3002,18 @@ fails. This is the proof of the larger vision, before any Vulkan rewrite.
 :DEPENDS: OBS-001
 :END:
 - *Goal*: Ensure editor state survives live-script editing and long deletions.
-- *Work*: Replace fixed 4096-byte deletion snapshot with complete bounded transaction; audit UTF-8 scalar/grapheme handling, undo journal and failed rope inserts.
+- *Work*: Replace fixed 4096-byte deletion snapshot with an exact UTF-8 byte-range snapshot; audit UTF-8 scalar/grapheme handling, undo journal and failed rope inserts.
+- [X] Capture deleted rope bytes using their exact byte offsets; headless editor
+  regression deletes and undoes a >20 KiB region containing a four-byte UTF-8
+  scalar, then round-trips the same contents through the kill ring.
+- [X] Add text-editor redo and =C-S-z= dispatch; headless keymap coverage checks
+  a delete/yank undo and redo cycle with exact UTF-8 contents and confirms a
+  new edit discards stale redo records; read-only buffers refuse redo and
+  empty-region kill clears the mark.
+- [X] Keep redo character counts consistent with rope byte counts for
+  malformed and truncated UTF-8 sequences; headless deletion undo/redo retains
+  their original bytes exactly, including a sweep of all 128 non-ASCII leading
+  byte values.
 - *Completion contract*:
   - [ ] Implement the stated behavior with ownership held in the promised layer.
   - [ ] Add positive, boundary, and error-path tests; update evidence in this task.
@@ -2771,6 +3031,12 @@ fails. This is the proof of the larger vision, before any Vulkan rewrite.
 :END:
 - *Goal*: Distinguish implemented, partial, and claimed features.
 - *Work*: Update README: Scheme REPL wording is not represented by source runtime; identify actual Monad keybinding integration, real shader/asset reload paths and missing interactive live patching.
+- [X] Label the Monad source example as Monad, not Scheme; document that F5
+  queues boot-module compilation only (not shader/asset reload), and that the
+  experimental REPL publishes definitions rather than evaluating arbitrary
+  expressions.
+- [X] Identify =monad/obsidian/editor.mon= as the editor keymap source and
+  distinguish asset import/preview from live asset replacement.
 - *Completion contract*:
   - [ ] Implement the stated behavior with ownership held in the promised layer.
   - [ ] Add positive, boundary, and error-path tests; update evidence in this task.

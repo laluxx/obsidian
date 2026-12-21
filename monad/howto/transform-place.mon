@@ -6,11 +6,24 @@
 
 ;;; Commentary:
 
-Boot: OBSIDIAN_MONAD_BOOT=monad/howto/transform-place.mon ./obsidian
-Frame 1 teleports mesh 0 to (2, 0, -3); every frame reports its world
-axes. Rotation lives in animate-mesh.mon; this is the placement twin.
-Attached physics bodies teleport with the mesh; the GPU slot dirties only
-on actual change.
+Question. How can a script make an absolute translation and then observe the
+resulting transform through the engine's checked foreign API?
+
+Mechanism. If mesh 0 exists, frame 1 sets its position to `(2, 0, -3)`.
+Subsequent callbacks read the transform's X/Y/Z values. The write is
+absolute, unlike the incremental camera movement in `camera-fly.mon`.
+
+Assumptions and boundary. The mesh transform is scene-owned. The native
+engine applies any associated physics synchronization and GPU dirtiness;
+Monad does not write renderer buffers directly. Rotation is demonstrated
+separately in `animate-mesh.mon`.
+
+Verification. `NOT VERIFIED`: the source describes the host mutation contract; live
+transform/physics behavior has not been verified here.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/transform-place.mon ./obsidian
+#+end_src
 
 ;;; Code:
 

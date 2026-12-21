@@ -76,6 +76,7 @@ bool obs_mesh_ssbo_reserve(VulkanContext *ctx, uint32_t required_meshes);
 void createIndirectBuffer(VulkanContext *ctx, uint32_t maxMeshes);
 void updateMeshSSBOAndIndirect(VulkanContext *ctx, Meshes *meshes);
 void markMeshesSSBODirty(VulkanContext *ctx);
+void markMeshSSBOFrameDirty(VulkanContext *ctx, uint32_t frame_index);
 void markMeshDirty(VulkanContext *ctx, uint32_t meshIndex);
 void flushMeshSSBO(VulkanContext *ctx, Meshes *meshes);
 void createComputeCullPipeline(VulkanContext *ctx);
@@ -128,6 +129,10 @@ extern bool skyboxEnabled;
 extern bool iblLightingEnabled;
 extern bool shadowsEnabled;
 extern bool cullingFrozen;
+extern VkBuffer megaMeshletBuffer;
+extern VkBuffer megaMeshletBoundsBuffer;
+extern VkBuffer megaMeshletVertexBuffer;
+extern VkBuffer megaMeshletTriangleBuffer;
 
 void cleanup(VulkanContext *context);
 uint32_t findMemoryType(VkPhysicalDevice physDev, uint32_t typeFilter,
@@ -138,6 +143,24 @@ void endSingleTimeCommands(VkDevice device, VkCommandPool pool, VkQueue queue,
 void copyBuffer(VkDevice device, VkCommandPool pool, VkQueue queue,
                 VkBuffer src, VkBuffer dst, VkDeviceSize size,
                 VkDeviceSize srcOffset, VkDeviceSize dstOffset);
+bool megaBufferReadbackRange(VulkanContext *ctx, VkBuffer source,
+                             VkDeviceSize source_offset, VkDeviceSize size,
+                             void *out_data);
+typedef struct {
+  VkBuffer buffer;
+  VkDeviceMemory memory;
+  void *mapped;
+  VkDeviceSize capacity;
+} MegaBufferUpdateStaging;
+bool megaBufferUpdateStagingCreate(VulkanContext *ctx, VkDeviceSize capacity,
+                                   MegaBufferUpdateStaging *staging);
+void megaBufferUpdateStagingDestroy(VulkanContext *ctx,
+                                    MegaBufferUpdateStaging *staging);
+bool megaBufferWriteRangeStaged(VulkanContext *ctx,
+                                MegaBufferUpdateStaging *staging,
+                                VkBuffer destination,
+                                VkDeviceSize destination_offset,
+                                VkDeviceSize size, const void *data);
 
 /* One aggregate capacity gate for all glTF/OMDL geometry streams. It may grow
  * index/morph backing arenas (waiting for existing queue users only on growth),

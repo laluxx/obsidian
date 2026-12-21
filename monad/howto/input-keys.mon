@@ -6,11 +6,24 @@
 
 ;;; Commentary:
 
-Boot: OBSIDIAN_MONAD_BOOT=monad/howto/input-keys.mon ./obsidian
-Polls GLFW codes directly: arrows/WASD for steering, R for reset, left
-mouse button for action. Chords belong to bind-key! (key-command.mon);
-pointer position belongs to input-observe.mon. Out-of-range codes fail
-closed; unpressed reads False.
+Question. What is the lowest-level keyboard/mouse state surface exposed to a
+Monad module, and how is it distinct from editor key-chord dispatch?
+
+Mechanism. The callback polls GLFW-compatible key codes for arrows and R,
+plus mouse button 0, and forms a read-only list of booleans. An unpressed key
+is false; invalid codes are rejected by the host. The module does not
+consume events or bind actions.
+
+Assumptions and boundary. Code values follow the host's GLFW key/button
+convention. Pointer coordinates are separately read in
+`input-observe.mon`; chords and command routing use `bind-key!`.
+
+Verification. `NOT VERIFIED`: live key/mouse sampling is not verified
+here.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/input-keys.mon ./obsidian
+#+end_src
 
 ;;; Code:
 

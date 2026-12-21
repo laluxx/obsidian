@@ -18,6 +18,9 @@ static uint64_t glfw_time_calls;
 static int watch_allocations;
 static size_t watched_allocations;
 static size_t watched_allocation_bytes;
+static monad_value_t *last_monad_dispatch_procedure;
+static const char *last_monad_dispatch_name;
+static unsigned monad_dispatch_calls;
 void *__real_malloc(size_t size);
 void *__real_calloc(size_t count, size_t size);
 void *__real_realloc(void *ptr, size_t size);
@@ -65,6 +68,12 @@ double glfwGetTime(void) {
   return 0.0;
 }
 static void native_action(void) {}
+static void capture_named_monad_dispatch(monad_value_t *procedure,
+                                         const char *command_name) {
+  last_monad_dispatch_procedure = procedure;
+  last_monad_dispatch_name = command_name;
+  ++monad_dispatch_calls;
+}
 
 /// Parser must handle complete chords without truncation
 static void parser(void) {
@@ -209,7 +218,12 @@ static void image_test(void) {
   assert(!image.bindings && live.lookup_generation == epoch &&
          a.references == 3);
   KeyImageOperation ops[] = {
-      {.action = KEY_IMAGE_BIND, .notation = "C-a", .procedure = &b},
+      {.action = KEY_IMAGE_BIND,
+       .notation = "C-a",
+       .procedure = &b,
+       .command_name = "test-command",
+       .description = "test command",
+       .managed_monad = true},
       {.action = KEY_IMAGE_BIND, .notation = "C-x", .procedure = &b},
       {.action = KEY_IMAGE_UNBIND, .notation = "C-x"},
       {.action = KEY_IMAGE_BIND, .notation = "C-z", .procedure = &a},
@@ -234,6 +248,14 @@ static void image_test(void) {
   assert(!keychord_find_binding(&live, "C-b"));
   assert(!keychord_find_binding(&live, "C-x"));
   assert(keychord_find_binding(&live, "C-z"));
+  KeyChord dispatch_chord = {0};
+  assert(parse_keychord_notation("C-a", &dispatch_chord));
+  register_call_interactively_named(capture_named_monad_dispatch);
+  assert(keychord_process_key(&live, dispatch_chord.keys[0], GLFW_PRESS,
+                              dispatch_chord.mods[0]));
+  register_call_interactively_named(NULL);
+  assert(monad_dispatch_calls == 1 && last_monad_dispatch_procedure == &b &&
+         strcmp(last_monad_dispatch_name, "test-command") == 0);
   assert(!keychord_prepare_monad_image(&live, bad, 1, &image));
   KeyImageOperation one[] = {
       {.action = KEY_IMAGE_BIND, .notation = "C-c", .procedure = &a}};

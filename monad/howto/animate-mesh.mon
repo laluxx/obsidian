@@ -6,19 +6,37 @@
 
 ;;; Commentary:
 
-(No commentary yet.)
+Question. How does a script animate a scene-owned mesh using elapsed time
+rather than a fixed per-frame angle?
+
+Mechanism. Each callback first checks the live scene mesh count. If mesh 0
+exists, the script borrows its transform and requests a Y-axis rotation of
+`0.6 * frame-delta`. With delta in seconds, the requested angular rate is
+0.6 radians per second. The empty-scene branch avoids indexing mesh 0.
+
+Assumptions and boundary. This requires a scene containing a mesh plus a
+working `on-frame!`, scene, transform, and mutation bridge. The module does
+not create geometry or control shader code.
+
+Verification. `DOCUMENTS INTENT`: the current compiler rejects this callback
+with `MONAD-C0004`. The scalar camera-policy smoke does not validate this
+frame path.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/animate-mesh.mon ./obsidian
+#+end_src
 
 ;;; Code:
 (module Main)
 
-(define (obsidian_camera_step_mm delta_millipixels)
+(define (obsidian_camera_step_mm [delta_millipixels : Int] -> Int)
   delta_millipixels)
 
-(define (obsidian_middle_orbit_yaw_urad delta_millipixels)
-  delta_millipixels * 10)
+(define (obsidian_middle_orbit_yaw_urad [delta_millipixels : Int] -> Int)
+  (* delta_millipixels 10))
 
-(define (obsidian_middle_orbit_pitch_urad delta_millipixels)
-  delta_millipixels * 10)
+(define (obsidian_middle_orbit_pitch_urad [delta_millipixels : Int] -> Int)
+  (* delta_millipixels 10))
 
 (define (animate-first-mesh f)
   (if (> (mesh-count (scene)) 0)
@@ -28,12 +46,5 @@
         True)
       True)
   True)
-
-| TODO
-define animate-first-mesh :: Mesh -> ()
-  f | > (mesh-count (scene)) 0 ->
-    transform-rotate! (transform (mesh 0))
-      0.0 1.0 0.0 ((frame-delta f) * 0.6) _-> ()
-
 
 (on-frame! animate-first-mesh)

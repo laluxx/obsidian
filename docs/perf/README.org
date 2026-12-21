@@ -65,6 +65,10 @@ times out, or does not capture every requested CPU frame.
 - =process_to_window_ready= spans benchmark setup to the return of
   =initWindow=; =window_init= is the same function's duration.
 - =app_setup= includes default asset loads and demo-scene setup.
+- Per-frame view collection and uniform-buffer writes happen once, after the
+  Monad frame callback and application draw callback have updated the camera
+  and editor layout. This avoids preparing UBO data that would be overwritten
+  before command recording.
 - =total_ns= measures main-thread wall time from =beginFrame= through
   =endFrame=; =app_update_ns= is the =beginFrame= interval and =app_draw_ns=
   is application drawing plus =endFrame=.

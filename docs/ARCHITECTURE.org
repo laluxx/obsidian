@@ -67,14 +67,47 @@ evaluated per frame. Command palette, key help, variable help, text input, and
 completion share this one panel.
 
 =src/editor/scene_buffers.c= owns scene documents. A scene buffer carries its
-loaded scene, selection, source path and actual OMDL cache result. Vertico
-switches the active buffer and shows that cache status. =src/editor/editor_frames.c=
+loaded scene, selection, source path, actual OMDL cache result, and persisted
+editor-camera state. Every initialized scene has a hierarchy Camera node; the
+active editor view captures its camera pose, look target, orbit pivot/distance,
+and projection into the owning scene. =C-x C-s= writes versioned =.scn= files
+atomically. The binary format has an eight-byte =OBSCN= magic and a versioned
+header. Version 5 stores resolvable glTF source paths relative to the canonical
+scene-file directory and retains version 3 and 4 read compatibility. Loading
+checks versions, counts, ranges, finite numeric values and trailing data;
+truncated/corrupt files are rejected before activation. Files preserve camera
+state, glTF references and transform edits, SDF primitives, and supported
+static mesh geometry. glTF source files remain external; saves fail for
+unsupported custom mesh resource types rather than silently omitting them.
+=C-x f= opens a scene file, =C-x b= switches among open scene buffers,
+and =C-x <left>= / =C-x <right>= navigate the open-scene list with an eased
+camera transition. Dropping a =.scn= file from the OS or the filesystem tree
+opens it as the active scene; image and model drops retain their existing
+texture/import behavior. Monad scene-local variables belong to the scene
+buffer, so switching buffers restores each scene's local values; arbitrary
+Monad locals are runtime-only and are not serialized in =.scn=. Vertico
+switches the active buffer and shows its cache status.
+=src/editor/editor_frames.c=
 owns auxiliary OS frames; Monad Marginalia chooses annotation labels, while
 the host appends candidate details with bounded formatting. The render loop
 pumps events once per iteration and
 renders each presentable frame against its own scene buffer, camera, workspace,
-and transient frame-local keymap. Scene animation advances once per buffer per
+and transient frame-local keymap. World-space line overlays, including axes,
+are drawn in every split scene viewport rather than only the selected leaf.
+The =o= mesh-cycle command takes its mesh count from the active frame's scene
+buffer, not from process-global scene state; selection is stored back to that
+buffer after the command.
+Scene animation advances once per buffer per
 logical iteration; physics advances only for the primary frame's scene.
+
+=monad/obsidian/mwm.mon= owns the MWM command policy and key bindings. The
+editor frame owns nine per-frame workspace snapshots; each preserves the
+scene-pane tree, panel state, camera, and active scene buffers. The native
+window manager clones tree nodes with fresh foreign generations, so a window
+capability from a different workspace cannot accidentally refer to the
+restored tree. Monocle uses the same snapshot mechanism. See
+[[file:MWM.org][the MWM behavior and compatibility contract]] for key bindings and
+the current gaps relative to Emacs and EWM.
 
 Monad source convention: use typed Wisp declarations (=define name :: Type=)
 for pure transformations and state-independent policy. Keep effectful command
@@ -133,7 +166,10 @@ far-depth reduction. This mutation is not allowed during source publication.
 The gizmo recomputes its hover hit against the current pointer, camera matrices,
 selection origin and screen scale on each render frame when no drag is active.
 The rotate trackball owns its inner projected disc, so overlapping ring/arc
-hits cannot make one half of the handle unselectable.
+hits cannot make one half of the handle unselectable. Monad's
+=gizmo-rotation-hover-priority= chooses the resulting part; C validates that
+the policy returns a valid gizmo-part integer but does not reject a valid
+custom priority merely because it differs from the default trackball/arc rule.
 
 =GLTFInstance.instance_transform= is the transform above all glTF scene roots;
 each =OmdlNode= retains its own local transform. Keyboard, gizmo and Inspector
@@ -145,16 +181,21 @@ static nested-hierarchy fixture and checks trackball picks on both screen halves
 plus additive selection ranges, full-group promotion, child-local/group-instance
 rotation and cancel restoration.
 
-=M-d= duplicates the active mesh, or the entire glTF instance when its
-hierarchy group is selected. glTF copies are loaded asynchronously from their
-retained source path; a selected child keeps only its copied mesh, while a
-selected group keeps the full copied graph and animation set. Standalone static
-mesh copies share immutable uploaded geometry and own their material, morph,
-bone-override and collider state. A duplicate enters the existing translation
-transaction and follows pointer movement. Left click or =RET= commits;
-=Escape=, =C-g= or right click cancels and restores source selection.
+=M-d= snaps the editor's pointer state to the selected mesh's projected center.
+On platforms that permit native pointer warping, the visible cursor follows;
+on Wayland, Obsidian updates its internal pointer position without requesting a
+compositor warp, so the visible cursor remains stationary.
 
-During duplicate placement, numeric prefixes take precedence over the
+Dragging a supported image from the filesystem previews it on the mesh under
+the pointer. The preview is applied only when the target scene, mesh, or image
+changes; remaining over the same target does not dirty the mesh SSBO again.
+Leaving the mesh restores its cached original texture, while the drag retains
+the loaded preview texture for re-entry. Releasing over a mesh commits the
+preview; cancellation restores it. Preview ownership includes the scene, so
+leaving or changing scenes cannot restore the texture onto a same-index mesh
+in another scene.
+
+During =C-c d= duplicate placement, numeric prefixes take precedence over the
 transform map's single-key snap shortcuts: =3 x RET= applies exactly +3 meters
 on X, and =-3 x RET= applies -3 meters; Y and Z work the same way. Without
 =RET=, the entered magnitude becomes the cursor-follow snap interval for the
@@ -176,8 +217,9 @@ scope; signed XYZ offsets; cursor snapping; commit and rollback.
 - Complete build, validation layers, benchmarks, and real Monad tests require
   MonadC + Vulkan dependencies and a runnable display/server.
 - Auxiliary-frame rendering still shares engine-global renderer/editor
-  subsystems; only camera, scene buffer, selection and workspace panels are
-  isolated per frame. Physics simulation is primary-frame-only.
+  subsystems; camera, scene buffer, selection and workspace panels are
+  isolated per frame. World-space line overlays are submitted in each split
+  viewport. Physics simulation is primary-frame-only.
 - Port physics out of editor ownership before making it game-runtime stable.
 
 * Migration sequence

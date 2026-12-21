@@ -6,11 +6,26 @@
 
 ;;; Commentary:
 
-Boot: OBSIDIAN_MONAD_BOOT=monad/howto/gltf-orbit-360.mon ./obsidian
-Load a glTF scene in the editor after startup (Monad has no scene-load
-binding; loading is editor-owned). Once an instance with meshes exists,
-pitch locks at -12 degrees and yaw advances 6 degrees per frame: one
-full 360 every 60 frames. Yaw wraps in-module; the host validates bounds.
+Question. How can a script wait for editor-owned scene loading and then
+apply a deterministic camera tour without assuming a glTF exists at startup?
+
+Mechanism. Each frame checks for at least one glTF instance and at least one
+mesh in instance 0. Only then does it set yaw from the frame counter and
+pitch to -12 degrees. The scene check prevents invalid instance access; it
+does not initiate loading.
+
+Assumptions and boundary. Load a glTF in the editor after boot. The engine
+owns scene loading; this module has no loader capability. The yaw is reduced
+modulo 360, so the result remains in the first revolution for nonnegative
+frame numbers.
+
+Verification. `NOT VERIFIED`: the headless `--eval-file` attempt failed
+before evaluation with “could not create environment snapshot.” The live
+scene queries and camera mutation remain unverified.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/gltf-orbit-360.mon ./obsidian
+#+end_src
 
 ;;; Code:
 (module Main)
@@ -27,9 +42,7 @@ full 360 every 60 frames. Yaw wraps in-module; the host validates bounds.
 (define yaw-rate 6)
 
 (define (orbit-yaw n)
-  (if (> (* n yaw-rate) 360)
-      (- (* n yaw-rate) 360)
-      (* n yaw-rate)))
+  (% (* n yaw-rate) 360))
 
 (define (orbit-frame f)
   (if (and (> (gltf-count (scene)) 0)

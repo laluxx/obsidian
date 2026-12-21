@@ -6,10 +6,26 @@
 
 ;;; Commentary:
 
-Run: OBSIDIAN_MONAD_BOOT=monad/howto/render-quality.mon ./obsidian
-Status: DOCUMENTS INTENT. nil means 1x/off; only exactly 2, 4 or 8 request
-multisampling, negotiated against device limits. Unsupported requests fail
-without changing the active mode; never mutated during publication.
+Question. How can a live policy request multisampling without treating the
+requested sample count as an unconditional device capability?
+
+Mechanism. The module obtains a render-policy capability, requests 4x
+antialiasing on frame 1, and defines a reader for the current mode. The host
+accepts only 1x/off (`nil`) or exact 2x, 4x, and 8x modes; it checks format
+and device support before changing attachments and dependent pipelines.
+Unsupported requests must leave the active mode unchanged.
+
+Assumptions and boundary. The operation is owner-thread-only and disallowed
+during source publication. This policy changes sample count, not shader
+quality or temporal antialiasing.
+
+Verification. `DOCUMENTS INTENT`: the embedded `--eval-file` attempt failed
+before evaluation with “could not create environment snapshot.” The host
+policy implementation is not proof of a successful GPU reconfiguration.
+
+#+begin_src sh
+OBSIDIAN_MONAD_BOOT=monad/howto/render-quality.mon ./obsidian
+#+end_src
 
 ;;; Code:
 (module Main)
@@ -25,14 +41,12 @@ without changing the active mode; never mutated during publication.
 
 (define policy (render))
 
-(define request-4x (render-antialiasing! policy 4))
-
 (define (current-mode)
   (render-antialiasing policy))
 
 (define (quality-frame f)
   (if (= (frame-number f) 1)
-      (begin (request-4x) True)
+      (begin (render-antialiasing! policy 4) True)
       True))
 
 (on-frame! quality-frame)

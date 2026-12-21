@@ -1,0 +1,6 @@
+;;; cursor-control-smoke.mon --- Valid publication for editor cursor smoke test.
+
+(module Main)
+
+(define (obsidian_cursor_control_smoke [value : Int] -> Int)
+  (+ value 1))

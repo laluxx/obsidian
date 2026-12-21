@@ -1,0 +1,67 @@
+#+title: Keyboard Input and Activation in the Filesystem Tree
+
+* Question
+
+Can the editor's filesystem tree be searched and activated from the keyboard,
+and which part of that interaction belongs to Monad rather than the native
+editor?
+
+The tree is not Vertico. It is the editor's native hierarchical tree view:
+filesystem enumeration, drawing, hit testing, and opening files remain native
+operations. Monad owns the search-match navigation policy and stores the tree's
+expansion and selection state. This distinction matters: a Monad policy call
+does not turn the native tree renderer into a Monad widget.
+
+* Run and observe
+
+This is an interactive editor how-to, not a standalone Monad module. From the
+repository root, launch the normal application:
+
+#+begin_src sh
+make run
+#+end_src
+
+In the editor, ensure the right-side filesystem panel is visible. Press
+=*C-s*=, type part of a filename, and inspect the highlighted result. Use
+=C-n= and =C-p= to move through matching entries; press =RET= to activate the
+currently highlighted file. For text files, activation opens the text editor;
+images and supported scene assets use their existing preview paths. Press
+=C-g= to cancel and restore the prior tree selection and scroll position.
+
+The search is a filename-substring search beneath the current filesystem root.
+Typing updates the result set; navigation changes the current match. =RET=
+commits that current match, rather than recomputing the search and silently
+resetting selection to the first result. If there are no matches, =RET= simply
+leaves search mode. Search input is bounded to 63 characters and the result
+set to 256 entries.
+
+* Mechanism
+
+The global editor map starts search. The search map temporarily overrides
+normal key dispatch and installs the editor's active text-input callback.
+That callback inserts printable characters and recomputes matches; Monad's
+search navigation function advances or reverses the match index. On
+confirmation, C reads the selected match's native file record and asks the
+Monad filesystem activation policy which existing path to use (text, image, or
+scene preview). The native editor performs that operation.
+
+Cancellation and confirmation intentionally differ. Cancellation restores the
+saved tree state. Confirmation retains the highlighted row and dispatches its
+activation. The implementation does not make all filesystem rows keyboard
+focusable, nor does it add a Vertico tree or change the working Add Menu and
+Vertico completion behavior.
+
+* Boundary and evidence
+
+The live-host entry point is the actual application, not =monad check= or
+=--eval-file=: those do not exercise GLFW text input, the editor keymap, or file
+activation. This study is verified only when the interactive sequence above is
+run on a display with the editor available. A successful build proves
+compilation, not that the window received keystrokes or that the chosen file
+opened. Record those outcomes in =TODO.org= rather than inferring them from
+source inspection.
+
+No =vertico-tree= API exists in this checkout. The existing =tree_view= is a
+native hierarchical renderer; Vertico is a separate candidate-completion
+interface. The filesystem search described here is not a tree-backed Vertico
+reader.

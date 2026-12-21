@@ -32,7 +32,8 @@ layout(set = 3, binding = 0) uniform LightingUBO {
     mat4       prev_vp;
     int        freezeCulling;
     int        hzbValid;
-    int        _pad2[2];
+    int        multiViewCullingDisabled;
+    int        _pad2;
 } lighting;
 
 layout(set = 3, binding = 7) uniform sampler2D hzbMap;
@@ -160,27 +161,28 @@ void main() {
         float scale = max(length(m.model[0].xyz), max(length(m.model[1].xyz), length(m.model[2].xyz)));
         float worldRadius = b.radius * scale;
 
-        mat4 cullMatrix = pc.cascadeIndex >= 0
-                        ? lighting.cascadeSpace[pc.cascadeIndex]
-                        : lighting.cullSpace;
-        vec4 planes[6];
-        extractPlanes(cullMatrix, planes);
-
         accept = true;
-        for (int i = 0; i < 6; i++) {
-            if (dot(planes[i].xyz, worldCenter) + planes[i].w < -worldRadius) {
-                accept = false; break;
+        if (lighting.multiViewCullingDisabled == 0) {
+            mat4 cullMatrix = pc.cascadeIndex >= 0
+                            ? lighting.cascadeSpace[pc.cascadeIndex]
+                            : lighting.cullSpace;
+            vec4 planes[6];
+            extractPlanes(cullMatrix, planes);
+            for (int i = 0; i < 6; i++) {
+                if (dot(planes[i].xyz, worldCenter) + planes[i].w < -worldRadius) {
+                    accept = false; break;
+                }
             }
-        }
 
-        // Cone Culling (Meshlet Backface Culling)
-        if (accept && pc.cascadeIndex < 0) {
-            vec3 apex = vec3(b.cone_apex[0], b.cone_apex[1], b.cone_apex[2]);
-            vec3 axis = vec3(b.cone_axis[0], b.cone_axis[1], b.cone_axis[2]);
-            vec3 worldApex = (m.model * vec4(apex, 1.0)).xyz;
-            vec3 worldAxis = normalize(mat3(m.model) * axis);
-            vec3 viewDir = normalize(worldApex - lighting.cullCameraPos.xyz);
-            if (dot(viewDir, worldAxis) >= b.cone_cutoff) accept = false;
+            // Cone Culling (Meshlet Backface Culling)
+            if (accept && pc.cascadeIndex < 0) {
+                vec3 apex = vec3(b.cone_apex[0], b.cone_apex[1], b.cone_apex[2]);
+                vec3 axis = vec3(b.cone_axis[0], b.cone_axis[1], b.cone_axis[2]);
+                vec3 worldApex = (m.model * vec4(apex, 1.0)).xyz;
+                vec3 worldAxis = normalize(mat3(m.model) * axis);
+                vec3 viewDir = normalize(worldApex - lighting.cullCameraPos.xyz);
+                if (dot(viewDir, worldAxis) >= b.cone_cutoff) accept = false;
+            }
         }
 
         // Hierarchical Z-Buffer (HZB) Occlusion Culling

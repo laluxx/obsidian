@@ -6,23 +6,37 @@
 
 ;;; Commentary:
 
-Boot: OBSIDIAN_MONAD_BOOT=monad/howto/orbit-policy.mon ./obsidian
-Scalar-only module: yaw is twice as sensitive as pitch and the vertical
-axis is locked out. Publishes today like camera-policy.mon because no
-Frame borrow and no host effect cross the compiler boundary.
+Question. How does the host consume a script-defined orbit response while
+keeping pointer interpretation and camera mutation on the native side?
+
+Mechanism. The yaw function maps each millipixel of horizontal drag to 20
+microradians. The pitch function returns zero, so this policy disables
+vertical orbit. `obsidian_camera_step_mm` is an identity policy. These are
+scalar transformations, not event handlers; the host remains responsible
+for sampling input and applying the returned values.
+
+Assumptions and boundary. Every root export is a typed function because the
+native export bridge cannot publish top-level scalar values or unresolved
+polymorphic definitions. No frame or scene capability is borrowed.
+
+Verification. `PUBLISHES`: the two-frame headless run completed and wrote a
+valid report. That result proves module publication, not that a physical
+middle-mouse drag uses the policy correctly.
+
+#+begin_src sh
+./obsidian --eval-file monad/howto/orbit-policy.mon --frames 2 \
+  --output /tmp/orbit.rgba --agent-report /tmp/orbit.json \
+  --width 320 --height 200
+#+end_src
 
 ;;; Code:
 (module Main)
 
-(define yaw-gain 20)
-
-(define pitch-gain 10)
-
-(define (obsidian_camera_step_mm current)
+(define (obsidian_camera_step_mm [current : Int] -> Int)
   current)
 
-(define (obsidian_middle_orbit_yaw_urad delta_millipixels)
-  (* delta_millipixels yaw-gain))
+(define (obsidian_middle_orbit_yaw_urad [delta_millipixels : Int] -> Int)
+  (* delta_millipixels 20))
 
-(define (obsidian_middle_orbit_pitch_urad delta_millipixels)
+(define (obsidian_middle_orbit_pitch_urad [delta_millipixels : Int] -> Int)
   0)
