@@ -1,0 +1,33 @@
+;;; material.mon --- small compositional surface over typed engine foreign objects.
+
+:author Laluxx
+:version 0.1.0
+:keywords obsidian engine material
+
+;;; Commentary:
+
+Host authority: MaterialView and TransformView borrow stable Mesh identity.
+Source requires the real embedded Monad object space and compiled host API.
+Write PBR factors with one transaction and one GPU dirty notification.
+
+;;; Code:
+(define (mesh-pbr! m roughness metallic)
+  (material-factors! (material m) roughness metallic))
+
+;; Set albedo RGBA without revealing engine C structs or raw GPU handles.
+(define (mesh-color! m r g b a)
+  (material-color! (material m) r g b a))
+
+;; Change the world-model translation. For animated glTF meshes the runtime
+;; animation owner may recompute `model` on the next tick: this is not a
+;; persistent animation-channel edit. Attached physics bodies are teleported
+;; and their existing velocity is cleared by the engine transform path.
+(define (mesh-position! m x y z)
+  (transform-position! (transform m) x y z))
+
+;; One-word engine vocabulary remains the host's canonical entry point:
+;; (material (mesh 0)) and (transform (mesh 0)).
+
+;; Cycle 25 assets are snapshots; changes require another explicit apply.
+(define (mesh-save-material m) (material-store m))
+(define (mesh-use-material! m asset) (material-apply! asset m))

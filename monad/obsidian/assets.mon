@@ -1,0 +1,36 @@
+;;; assets.mon --- Experimental high-level Monad façade for engine-owned resources.
+
+:author Laluxx
+:version 0.1.0
+:keywords obsidian engine assets
+
+;;; Commentary:
+
+Requires the still-unverified compiled/native dynamic object-space boundary
+(OBS-C005 / OBS-C012). No C pointer or raw GPU handle enters Monad.
+
+;;; Code:
+(define (obsidian-mesh index)
+  (mesh index))
+
+(define (obsidian-mesh-visible? index)
+  (mesh-visible? (obsidian-mesh index)))
+
+(define (obsidian-mesh-show index visible)
+  (mesh-visible! (obsidian-mesh index) visible))
+
+(define (obsidian-sdf index)
+  (sdf index))
+
+(define (obsidian-sdf-material index)
+  (let ([sdf (obsidian-sdf index)])
+    (list (sdf-roughness sdf) (sdf-metallic sdf))))
+
+(define (obsidian-sdf-set-material index roughness metallic)
+  (sdf-material! (obsidian-sdf index) roughness metallic))
+
+(define (obsidian-gltf index)
+  (gltf index))
+
+(define (obsidian-gltf-count)
+  (gltf-count (scene)))

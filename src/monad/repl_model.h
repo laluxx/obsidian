@@ -1,7 +1,7 @@
 /// repl_model.h — Bounded REPL interaction state; no compiler/GPU dependencies
 #ifndef OBSIDIAN_MONAD_REPL_MODEL_H
 #define OBSIDIAN_MONAD_REPL_MODEL_H
-#include "buffer.h"
+#include "../editor/buffer.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>

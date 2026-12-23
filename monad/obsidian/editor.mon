@@ -1,0 +1,1239 @@
+;;; editor.mon --- live editor commands and keymap policy.
+
+:author Laluxx
+:version 0.1.0
+:keywords obsidian engine editor
+
+;;; Commentary:
+
+;;; Host authority stays in typed Obsidian actions; maps and command routing live here.
+
+;;; Code:
+(define f False)
+(define t True)
+
+define global-map
+  (obsidian-global-keymap)
+
+define transform-map
+  (obsidian-transform-keymap)
+
+define search-map
+  (obsidian-search-keymap)
+
+define add-menu-map
+  (obsidian-add-menu-keymap)
+
+define add-menu-state
+  (obsidian-add-menu-state)
+
+define animation-map
+  (obsidian-animation-keymap)
+
+define repl-map
+  (obsidian-repl-keymap)
+
+define text-map
+  (obsidian-text-keymap)
+
+define vertico-map
+  (obsidian-vertico-keymap)
+
+define frame-local-map
+  (obsidian-frame-local-keymap)
+
+define image-editor-map
+  (obsidian-image-editor-keymap)
+
+(define filesystem-tree-state (list (list) (list)))
+(define filesystem-tree-selected-index -1)
+(define hierarchy-selection-anchor -1)
+(define hierarchy-select-single 0)
+(define hierarchy-select-toggle 1)
+(define hierarchy-select-range 2)
+(define hierarchy-select-append 3)
+(define hierarchy-inspector-mode-state 0)
+(define editor-reselect-grabbed-mesh-on-confirm True)
+
+;; Each scene is a buffer.  show-selected-mesh-bounds defaults false and is
+;; automatically scene-local in the native editor API.
+
+(define (hierarchy-visibility-target any-visible)
+  (if any-visible f t))
+
+(define (hierarchy-expansion-target expanded)
+  (if expanded f t))
+
+(define (hierarchy-inspector-mode subject)
+  (if (equal? subject "skeleton")
+      1
+      (if (equal? subject "collider")
+          2
+          (if (equal? subject "material")
+              3
+              0))))
+
+(define (inspector-delete-action has-mesh mode)
+  (if (not has-mesh)
+      0
+      (if (= mode 1)
+          3
+          (if (= mode 2)
+              1
+              (if (= mode 3)
+                  2
+                  0)))))
+
+(define (filesystem-tree-paths-without-index paths index)
+  (if (or (null? paths) (<= index 0))
+      (tail paths)
+      (prepend (head paths)
+               (filesystem-tree-paths-without-index
+                 (tail paths) (- index 1)))))
+
+(define (filesystem-tree-transition operation path index state)
+  (let ([paths (head state)]
+        [saved (head (tail state))])
+    (if (equal? operation "toggle")
+        (if (>= index 0)
+            (list f (list (filesystem-tree-paths-without-index paths index) saved))
+            (list t (list (prepend path paths) saved)))
+        (if (equal? operation "expand")
+            (list t
+                  (list (if (>= index 0)
+                            paths
+                            (prepend path paths))
+                        saved))
+            (if (equal? operation "save")
+                (list t (list paths paths))
+                (if (equal? operation "restore")
+                    (list t (list saved saved))
+                    (if (equal? operation "clear")
+                        (list t (list (list) saved))
+                        (list f state))))))))
+
+(define (filesystem-file-activation extension is-file)
+  (if (not is-file)
+      0
+      (if (or (equal? extension ".obj")
+              (equal? extension ".scn")
+              (equal? extension ".gltf")
+              (equal? extension ".glb"))
+          1
+          (if (or (equal? extension ".png")
+                  (equal? extension ".jpg")
+                  (equal? extension ".jpeg")
+                  (equal? extension ".bmp")
+                  (equal? extension ".tga")
+                  (equal? extension ".hdr")
+                  (equal? extension ".exr"))
+              2
+              (if (equal? extension "")
+                  0
+                  3)))))
+
+(define (filesystem-double-click-action
+         [previous-index : Int] [clicked-index : Int]
+         [previous-time : Float] [current-time : Float] -> Int)
+  (if (and (= previous-index clicked-index)
+           (< (- current-time previous-time) 0.3))
+      1
+      0))
+
+(define (filesystem-search-next-index [current-index : Int]
+                                      [match-count : Int]
+                                      [direction : Int] -> Int)
+  (if (<= match-count 0)
+      -1
+      (if (> direction 0)
+          (if (>= current-index (- match-count 1))
+              0
+              (if (< current-index -1) 0 (+ current-index 1)))
+          (if (<= current-index 0)
+              (- match-count 1)
+              (if (>= current-index match-count)
+                  (- match-count 1)
+                  (- current-index 1))))))
+
+(define (text-editor-wheel-scroll-target [current-scroll : Float]
+                                         [wheel-delta : Float]
+                                         [row-height : Float] -> Float)
+  (let ([target (- current-scroll (* wheel-delta row-height 3.0))])
+    (if (< target 0.0) 0.0 target)))
+
+(define filesystem-tree-wheel-lines 2)
+;; GLFW positive wheel deltas move toward the top; negative deltas
+;; reveal later rows.
+;; g defaults to grabbing the mesh under the pointer without changing selection.
+;; Set editor-grab-select-under-cursor to select the hit mesh before grabbing;
+;; editor-grab-selected-only restores the legacy selected-object-only behavior.
+(define editor-grab-select-under-cursor f)
+(define editor-grab-selected-only f)
+;; When true, multi-selection G starts only inside the projected selection bounds.
+;; When false, multi-selection G starts only when the pointer hits no mesh.
+(define editor-grab-multi-selection-bounds-mode f)
+
+(define (filesystem-tree-wheel-scroll
+         [current-scroll : Float] [wheel-delta : Float]
+         [item-count : Float] [visible-rows : Float]
+         [row-height : Float] -> Float)
+  (let ([step (if (> filesystem-tree-wheel-lines 0)
+                  filesystem-tree-wheel-lines
+                  1)]
+        [max-scroll
+         (* (if (> (- item-count visible-rows) 0.0)
+                (- item-count visible-rows)
+                0.0)
+            row-height)])
+    (let ([next-scroll (+ current-scroll
+                          (* wheel-delta row-height step))])
+      (if (> next-scroll 0.0)
+          0.0
+          (if (< next-scroll (* max-scroll -1.0))
+              (* max-scroll -1.0)
+              next-scroll)))))
+
+(define (animation-track-wheel-scroll
+         [current-scroll : Float] [wheel-delta : Float]
+         [track-count : Float] [row-height : Float] -> Float)
+  (let ([max-scroll (* track-count row-height)]
+        [next-scroll (- current-scroll (* wheel-delta row-height 2.0))])
+    (if (< next-scroll 0.0)
+        0.0
+        (if (> next-scroll max-scroll) max-scroll next-scroll))))
+
+(define (animation-view-pan
+         [view-start : Float] [view-end : Float]
+         [total-duration : Float] [wheel-delta : Float])
+  (let ([raw-range (- view-end view-start)]
+        [duration (if (> total-duration 0.0) total-duration 1.0)])
+    (let ([pan (* wheel-delta raw-range 0.05)])
+      (let ([range (if (< raw-range 0.05) 0.05 raw-range)]
+            [shifted-start (+ view-start pan)]
+            [shifted-end (+ view-end pan)])
+        (let ([bounded-start (if (< shifted-start 0.0) 0.0 shifted-start)]
+              [bounded-end (if (< shifted-start 0.0) range shifted-end)])
+          (let ([final-end
+                 (if (> bounded-end (* duration 1.05))
+                     (* duration 1.05)
+                     bounded-end)])
+            (let ([final-start
+                   (if (> bounded-end (* duration 1.05))
+                       (- final-end range)
+                       bounded-start)])
+              (list (if (< final-start 0.0) 0.0 final-start)
+                    final-end))))))))
+
+(define (animation-playback-view-transition [time : Float]
+                                            [total-duration : Float]
+                                            [view-start : Float]
+                                            [view-end : Float]
+                                            [looped : Int]
+                                            [visible : Int])
+  (let ([range (- view-end view-start)])
+    (if (or (= visible 0)
+            (<= total-duration 0.0)
+            (>= range (* total-duration 0.99)))
+        (list view-start view-end)
+        (if (= looped 1)
+            (list 0.0 range)
+            (if (> time (- view-end (* range 0.1)))
+                (let ([next-start (- time (* range 0.1))])
+                  (animation-view-pan next-start (+ next-start range)
+                                      total-duration 0.0))
+                (list view-start view-end))))))
+
+(define (animation-keyframe-click-action
+         [delta-x : Float] [selected : Int] -> Int)
+  (if (and (>= delta-x -8.0) (<= delta-x 8.0))
+      (if (= selected 1) 2 1)
+      0))
+
+(define (animation-transport-transition [action : Int]
+                                        [current-time : Float]
+                                        [duration : Float]
+                                        [playing : Int])
+  (if (= action 0)
+      (list current-time (if (= playing 1) 0.0 1.0))
+      (if (= action 1)
+          (list 0.0 0.0)
+          (if (= action 2)
+              (list 0.0 (if (= playing 1) 1.0 0.0))
+              (if (= action 3)
+                  (list duration (if (= playing 1) 1.0 0.0))
+                  (list current-time (if (= playing 1) 1.0 0.0)))))))
+
+(define (animation-pointer-time [mouse-offset : Float]
+                                [timeline-width : Float]
+                                [view-start : Float]
+                                [view-end : Float]
+                                [duration : Float] -> Float)
+  (let ([time
+         (if (<= timeline-width 0.0)
+             view-start
+             (+ view-start
+                (* (/ mouse-offset timeline-width)
+                   (- view-end view-start))))])
+    (if (< time 0.0)
+        0.0
+        (if (> time duration) duration time))))
+
+(define (animation-playhead-drag-transition [dragging : Int]
+                                            [pressed : Int]
+                                            [released : Int]
+                                            [in-ruler : Int] -> Int)
+  (if (= released 1)
+      0
+      (if (and (= pressed 1) (= in-ruler 1))
+          1
+          dragging)))
+
+(define (image-editor-pointer-transition [action : Int]
+                                         [dragging : Int]
+                                         [pan-x : Float]
+                                         [pan-y : Float]
+                                         [last-x : Float]
+                                         [last-y : Float]
+                                         [x : Float]
+                                         [y : Float])
+  (if (= action 1)
+      (list 1 pan-x pan-y x y)
+      (if (= action 2)
+          (list 0 pan-x pan-y last-x last-y)
+          (if (and (= action 3) (= dragging 1))
+              (list 1 (+ pan-x (- x last-x)) (+ pan-y (- y last-y)) x y)
+              (list dragging pan-x pan-y last-x last-y)))))
+
+(define (image-editor-zoom-level [zoom : Float] [factor : Float] -> Float)
+  (let ([scaled (* zoom factor)])
+    (if (< scaled 0.05)
+        0.05
+        (if (> scaled 32.0) 32.0 scaled))))
+
+(define (image-editor-zoom-pan [pan-x : Float]
+                               [pan-y : Float]
+                               [old-zoom : Float]
+                               [next-zoom : Float]
+                               [center-x : Float]
+                               [center-y : Float]
+                               [pointer-x : Float]
+                               [pointer-y : Float])
+  (let ([ratio (/ next-zoom old-zoom)]
+        [offset-x (- pointer-x center-x)]
+        [offset-y (- pointer-y center-y)])
+    (list (- offset-x (* (- offset-x pan-x) ratio))
+          (- offset-y (* (- offset-y pan-y) ratio)))))
+
+(define (color-picker-pointer-action [ring-hit : Int]
+                                     [triangle-hit : Int] -> Int)
+  (if (= ring-hit 1)
+      1
+      (if (= triangle-hit 1) 2 0)))
+
+(define (color-picker-drag-transition [current-drag : Int]
+                                      [pointer-action : Int]
+                                      [released : Int] -> Int)
+  (if (= released 1)
+      0
+      (if (> pointer-action 0) pointer-action current-drag)))
+
+(define (text-editor-pointer-transition [selecting : Int]
+                                       [pressed : Int]
+                                       [released : Int]
+                                       [valid-position : Int])
+  (if (= released 1)
+      (list (if (= selecting 1) 2 0) 0)
+      (if (and (= pressed 1) (= valid-position 1))
+          (list 1 1)
+          (list 0 selecting))))
+
+(define (gizmo-rotation-hover-priority [current-part : Int]
+                                       [trackball-hit : Int] -> Int)
+  (if (= trackball-hit 1) 9 current-part))
+
+(define (gizmo-pointer-transition [current-drag : Int]
+                                  [hovered-part : Int]
+                                  [pressed : Int]
+                                  [released : Int]
+                                  [active : Int] -> Int)
+  (if (= released 1)
+      -1
+      (if (= pressed 1)
+          (if (and (= active 1) (>= hovered-part 0))
+              hovered-part
+              -1)
+          current-drag)))
+
+(define (gizmo-press-action [drag-part : Int]
+                            [bone-hovered : Int] -> Int)
+  (if (>= drag-part 0)
+      1
+      (if (= bone-hovered 1) 2 3)))
+
+(define (ui-window-pointer-action [left-button : Int]
+                                  [action : Int]
+                                  [close-hovered : Int]
+                                  [in-title : Int]
+                                  [inside-window : Int]
+                                  [dragging : Int] -> Int)
+  (if (= left-button 0)
+      0
+      (if (= action 1)
+          (if (= close-hovered 1)
+              1
+              (if (= in-title 1)
+                  2
+                  (if (= inside-window 0) 3 0)))
+          (if (= action 0)
+              (if (= dragging 1) 4 0)
+              0))))
+
+(define (ui-window-animation-time-step [progress : Float]
+                                       [delta-time : Float]
+                                       [closing : Int] -> Float)
+  (let ([step (* delta-time 5.0)])
+    (if (= closing 1)
+        (let ([next (- progress step)])
+          (if (< next 0.0) 0.0 next))
+        (let ([next (+ progress step)])
+          (if (> next 1.0) 1.0 next)))))
+
+(define (ui-window-clamp-axis-position [position : Float]
+                                       [minimum : Float]
+                                       [maximum : Float]
+                                       [lower-extent : Float]
+                                       [upper-extent : Float] -> Float)
+  (if (<= (+ lower-extent upper-extent) (- maximum minimum))
+      (let ([lower-edge (- position lower-extent)])
+        (if (< lower-edge minimum)
+            (+ position (- minimum lower-edge))
+            (let ([upper-edge (+ position upper-extent)])
+              (if (> upper-edge maximum)
+                  (- position (- upper-edge maximum))
+                  position))))
+      position))
+
+(define (bottom-panel-title-action [close-hit : Int]
+                                   [title-hit : Int]
+                                   [transport-hit : Int]
+                                   [collapsed : Int]
+                                   [double-click : Int] -> Int)
+  (if (= close-hit 1)
+      1
+      (if (= title-hit 0)
+          0
+          (if (= transport-hit 1)
+              5
+              (if (= collapsed 1)
+                  2
+                  (if (= double-click 1) 3 4))))))
+
+(define (animation-title-action [stop-hit : Int]
+                                [play-hit : Int]
+                                [close-hit : Int] -> Int)
+  (if (= stop-hit 1)
+      1
+      (if (= play-hit 1)
+          2
+          (if (= close-hit 1) 3 0))))
+
+(define (animation-editor-pointer-action [title-action : Int]
+                                         [ruler-hit : Int]
+                                         [keyframe-hit : Int]
+                                         [track-hit : Int] -> Int)
+  (if (> title-action 0)
+      title-action
+      (if (= ruler-hit 1)
+          4
+          (if (= keyframe-hit 1)
+              5
+              (if (= track-hit 1) 6 0)))))
+
+(define (editor-message-drag-transition [dragging : Int]
+                                        [pressed : Int]
+                                        [released : Int]
+                                        [inside-message : Int] -> Int)
+  (if (= released 1)
+      0
+      (if (and (= pressed 1) (= inside-message 1))
+          1
+          dragging)))
+
+(define (hierarchy-selection-transition clicked-node control shift
+                                        anchor-row anchor)
+  (if shift
+      (if (>= anchor-row 0)
+          (list hierarchy-select-range anchor)
+          (list hierarchy-select-append anchor))
+      (if control
+          (list hierarchy-select-toggle clicked-node)
+          (list hierarchy-select-single clicked-node))))
+
+(define (hierarchy-range-bounds anchor-row target-row item-count)
+  (if (or (< anchor-row 0)
+          (>= anchor-row item-count)
+          (< target-row 0)
+          (>= target-row item-count))
+      (list -1 -1)
+      (if (< anchor-row target-row)
+          (list anchor-row target-row)
+          (list target-row anchor-row))))
+
+(define (hierarchy-node-selection-transition action selected is-group)
+  (if (= action hierarchy-select-single)
+      (list t t is-group)
+      (if (= action hierarchy-select-toggle)
+          (list f (not selected) (and (not selected) is-group))
+          (if (= action hierarchy-select-append)
+              (list f t is-group)
+              (list f selected f)))))
+
+(define (hierarchy-gltf-selection-transition selected-mesh-count
+                                             mesh-count group-selected)
+  (if group-selected
+      1
+      (if (and (> mesh-count 0) (= selected-mesh-count mesh-count))
+          2
+          0)))
+
+(define (tree-selection-scroll-target
+         [row-top : Float] [row-height : Float] [view-height : Float]
+         [current-scroll : Float] -> Float)
+  (if (or (< row-top current-scroll)
+          (> row-top (+ current-scroll (- view-height row-height))))
+      (let ([target (- row-top (/ view-height 2.0))])
+        (if (< target 0.0) 0.0 target))
+      current-scroll))
+
+(define (tree-scroll-center-target [row-top : Float]
+                                   [view-height : Float] -> Float)
+  (let ([target (- row-top (* view-height 0.5))])
+    (if (< target 0.0) 0.0 target)))
+
+(define (tree-search-beam-row [previous-row : Float]
+                              [current-row : Float]
+                              [animation-time : Float] -> Float)
+  (let ([time (if (< animation-time 0.0)
+                  0.0
+                  (if (> animation-time 1.0) 1.0 animation-time))])
+    (let ([remaining (- 1.0 time)])
+      (let ([eased (- 1.0 (* remaining remaining remaining))])
+        (+ previous-row (* (- current-row previous-row) eased))))))
+
+(define (tree-scroll-animation-step
+         [scroll-start : Float] [scroll-target : Float]
+         [current-scroll : Float] [scroll-time : Float]
+         [delta-time : Float])
+  (if (< scroll-time 1.0)
+      (let ([next-time (+ scroll-time (* 3.0 delta-time))])
+        (if (>= next-time 1.0)
+            (list scroll-target 1.0)
+            (let ([inverse (- 1.0 next-time)])
+              (let ([eased (- 1.0 (* inverse inverse inverse))])
+                (list (+ scroll-start
+                         (* (- scroll-target scroll-start) eased))
+                      next-time)))))
+      (list current-scroll scroll-time)))
+
+(define (hierarchy-tree-row-click-action
+         [has-visibility : Int] [mouse-x : Float] [row-x : Float]
+         [visibility-x : Float] [visibility-width : Float]
+         [expandable : Int] -> Int)
+  (if (and (= has-visibility 1)
+           (>= mouse-x visibility-x)
+           (<= mouse-x (+ visibility-x visibility-width)))
+      3
+      (if (and (= expandable 1) (< mouse-x (+ row-x 18.0)))
+          2
+          1)))
+
+(define (hierarchy-tree-row-action
+         [mouse-down : Int] [clicked : Int] [has-visibility : Int]
+         [mouse-x : Float] [row-x : Float]
+         [visibility-x : Float] [visibility-width : Float]
+         [expandable : Int] -> Int)
+  (if (= mouse-down 1)
+      (if (= clicked 1)
+          (hierarchy-tree-row-click-action
+            has-visibility mouse-x row-x visibility-x visibility-width
+            expandable)
+          4)
+      (if (= clicked 1)
+          (hierarchy-tree-row-click-action
+            has-visibility mouse-x row-x visibility-x visibility-width
+            expandable)
+          0)))
+
+(define (viewport-marquee-requires-containment drag-left-to-right)
+  drag-left-to-right)
+
+(define (viewport-marquee-drag-active [delta-x : Float] [delta-y : Float]
+                                      -> Int)
+  (if (or (>= delta-x 3.0) (<= delta-x -3.0)
+          (>= delta-y 3.0) (<= delta-y -3.0))
+      1
+      0))
+
+(define (viewport-marquee-bounds-match
+         [min-x : Float] [min-y : Float] [max-x : Float] [max-y : Float]
+         [selection-min-x : Float] [selection-min-y : Float]
+         [selection-max-x : Float] [selection-max-y : Float]
+         [requires-containment : Int] -> Int)
+  (if (if (= requires-containment 1)
+          (and (>= min-x selection-min-x) (<= max-x selection-max-x)
+               (>= min-y selection-min-y) (<= max-y selection-max-y))
+          (and (>= max-x selection-min-x) (<= min-x selection-max-x)
+               (>= max-y selection-min-y) (<= min-y selection-max-y)))
+      1
+      0))
+
+(define (viewport-marquee-focus [selected-count : Int]
+                                [first-mesh : Int]
+                                [first-sdf : Int])
+  (if (<= selected-count 0)
+      (list 0 -1 0)
+      (if (>= first-mesh 0)
+          (list 1 first-mesh (if (= selected-count 1) 1 0))
+          (if (>= first-sdf 0)
+              (list 2 first-sdf (if (= selected-count 1) 1 0))
+              (list 0 -1 0)))))
+
+define hierarchy-panel
+  (obsidian-hierarchy-panel)
+
+define inspector-panel
+  (obsidian-inspector-panel)
+
+define repl-panel
+  (obsidian-repl-panel)
+
+define translate-mode
+  (obsidian-gizmo-mode-translate)
+
+define rotate-mode
+  (obsidian-gizmo-mode-rotate)
+
+define scale-mode
+  (obsidian-gizmo-mode-scale)
+
+define skybox-setting
+  (obsidian-render-setting-skybox)
+
+define ibl-setting
+  (obsidian-render-setting-ibl)
+
+define shadows-setting
+  (obsidian-render-setting-shadows)
+
+define culling-setting
+  (obsidian-render-setting-culling-frozen)
+
+define editor-state
+  (obsidian-editor)
+
+define translate-transform
+  (obsidian-transform-translate)
+
+define rotate-transform
+  (obsidian-transform-rotate)
+
+define view-transform-axis
+  (obsidian-transform-view-axis)
+
+define x-transform-axis
+  (obsidian-transform-x-axis)
+
+define y-transform-axis
+  (obsidian-transform-y-axis)
+
+define z-transform-axis
+  (obsidian-transform-z-axis)
+
+;; Generic Vertico presentation options. Width is in pixels; position defaults
+;; to the bottom. Every chooser and text prompt shares this selector surface.
+(define vertico-width 640)
+(define vertico-count 10)
+(define vertico-position 0)
+(define vertico-scroll-margin 4)
+(define vertico-resize-fixelwise f)
+(define vertico-cycle 0)
+(define vertico-completion-strategy obsidian-orderless-score)
+
+(define (editor-toggle-hierarchy-command)
+  (interactive)
+  (if (editor-panel-open? hierarchy-panel)
+      (editor-panel-open! hierarchy-panel f)
+      (editor-panel-open! hierarchy-panel t)))
+(define (editor-toggle-inspector-command)
+  (interactive)
+  (if (editor-panel-open? inspector-panel)
+      (editor-panel-open! inspector-panel f)
+      (editor-panel-open! inspector-panel t)))
+(define (editor-toggle-repl-command)
+  (interactive)
+  (if (editor-panel-open? repl-panel)
+      (editor-panel-open! repl-panel f)
+      (editor-panel-open! repl-panel t)))
+(define (editor-search-start-command)
+  (interactive) (editor-search-start))
+(define (editor-open-animation-command)
+  (interactive) (editor-open-animation-editor))
+(define (toggle-mesh-edit-mode-command)
+  (interactive)
+  (editor-toggle-mesh-edit-mode))
+(define (editor-edit-vertex-select-command)
+  (interactive)
+  (editor-mesh-edit-vertex-select))
+(define (editor-edit-edge-select-command)
+  (interactive)
+  (editor-mesh-edit-edge-select))
+(define (editor-edit-face-select-command)
+  (interactive)
+  (editor-mesh-edit-face-select))
+(define (editor-extrude-or-scale-command)
+  (interactive) (editor-extrude-or-scale))
+(define (editor-open-color-picker-command)
+  (interactive) (editor-open-color-picker))
+(define (editor-start-grab-command)
+  (interactive)
+  (if editor-grab-selected-only
+      (editor-grab-selected-mesh)
+      (if editor-grab-select-under-cursor
+          (editor-grab-cursor-and-select)
+          (editor-grab-cursor-without-selection))))
+(define (editor-start-rotate-command)
+  (interactive)
+  (editor-rotate-under-cursor))
+(define (editor-toggle-visibility-command)
+  (interactive) (editor-toggle-visibility))
+(define (editor-delete-selected-command)
+  (interactive) (editor-delete-selected))
+(define (editor-duplicate-selected-command)
+  (interactive) (editor-duplicate-selected))
+(define (gizmo-mode-rotate-command)
+  (interactive) (gizmo-mode! rotate-mode))
+(define (gizmo-mode-translate-command)
+  (interactive) (gizmo-mode! translate-mode))
+(define (editor-open-add-menu-command)
+  (interactive) (editor-open-add-menu))
+(define (camera-snap-left-command)
+  (interactive) (camera-snap-left))
+(define (camera-snap-right-command)
+  (interactive) (camera-snap-right))
+(define (camera-snap-up-command)
+  (interactive) (camera-snap-up))
+(define (camera-snap-down-command)
+  (interactive) (camera-snap-down))
+(define (editor-toggle-skybox-command)
+  (interactive)
+  (if (render-setting? skybox-setting)
+      (render-setting! skybox-setting f)
+      (render-setting! skybox-setting t)))
+(define (editor-toggle-ibl-command)
+  (interactive)
+  (if (render-setting? ibl-setting)
+      (render-setting! ibl-setting f)
+      (render-setting! ibl-setting t)))
+(define (editor-toggle-shadows-command)
+  (interactive)
+  (if (render-setting? shadows-setting)
+      (render-setting! shadows-setting f)
+      (render-setting! shadows-setting t)))
+(define (editor-show-keybindings-command)
+  (interactive) (editor-show-keybindings))
+(define (editor-show-commands-command)
+  (interactive) (editor-show-commands))
+(define (editor-show-variables-command)
+  (interactive) (editor-variable-list))
+(define (editor-show-materials-command)
+  (interactive) (editor-material-list))
+(define (editor-show-scene-buffers-command)
+  (interactive) (editor-scene-buffer-list))
+(define (editor-snap-cursor-selected-command)
+  (interactive)
+  (editor-snap-cursor-selected))
+(define (editor-undo-command)
+  (interactive) (editor-scene-undo))
+(define (other-mesh)
+  (interactive) (editor-other-mesh))
+(define (editor-open-scene-command)
+  (interactive) (editor-scene-buffer-find))
+(define (next-scene-command)
+  (interactive) (editor-next-scene))
+(define (previous-scene-command)
+  (interactive) (editor-previous-scene))
+(define (save-scene)
+  (interactive) (editor-scene-save))
+(define (editor-open-frame-scene-buffers-command)
+  (interactive)
+  (editor-frame-scene-buffer-list))
+(define (editor-open-frame-scene-command)
+  (interactive) (editor-frame-scene-buffer-find))
+(define (editor-frame-create-command)
+  (interactive) (editor-frame-create))
+(define (editor-frame-close-command)
+  (interactive) (editor-frame-close!))
+(define (editor-frame-close-others-command)
+  (interactive)
+  (editor-frame-close-others!))
+(define (editor-frame-other-command)
+  (interactive) (editor-frame-other!))
+(define (editor-frame-selected-command)
+  (interactive) (editor-frame-selected))
+(define (split-window-below)
+  (interactive) (editor-window-split-below))
+(define (split-window-right)
+  (interactive) (editor-window-split-right))
+(define (other-window count) (editor-window-other count))
+(obs-command-register! "p" other-window)
+(define (delete-window)
+  (interactive) (editor-window-delete))
+(define (delete-other-windows)
+  (interactive) (editor-window-delete-others))
+(define (balance-windows)
+  (interactive) (editor-window-balance))
+(define (selected-mesh-bounds-mode)
+  (interactive)
+  (let ([enabled (not (buffer-local-value 'show-selected-mesh-bounds))])
+    (buffer-set! 'show-selected-mesh-bounds enabled)
+    enabled))
+(define (editor-open-image-frame-command)
+  (interactive) (editor-image-frame-open))
+(define (editor-close-color-picker-command)
+  (interactive) (editor-close-color-picker))
+(define (image-editor-zoom-in-command)
+  (interactive) (image-editor-zoom-in))
+(define (image-editor-zoom-out-command)
+  (interactive) (image-editor-zoom-out))
+(define (image-editor-fit-command)
+  (interactive) (image-editor-fit))
+(define (editor-toggle-culling-freeze-command)
+  (interactive)
+  (if (render-setting? culling-setting)
+      (render-setting! culling-setting f)
+      (render-setting! culling-setting t)))
+(define (editor-transform-zero-command)
+  (interactive)
+  (editor-transform-zero! editor-state))
+
+(define (editor-search-cancel-command)
+  (interactive) (editor-search-cancel))
+(define (editor-search-commit-command)
+  (interactive) (editor-search-commit))
+(define (editor-search-next-command)
+  (interactive) (editor-search-next))
+(define (editor-search-prev-command)
+  (interactive) (editor-search-prev))
+(define (editor-search-backspace-command)
+  (interactive) (editor-search-backspace))
+(define (editor-search-cursor-left-command)
+  (interactive) (editor-search-cursor-left))
+(define (editor-search-cursor-right-command)
+  (interactive) (editor-search-cursor-right))
+(define (editor-search-cursor-start-command)
+  (interactive) (editor-search-cursor-start))
+(define (editor-search-cursor-end-command)
+  (interactive) (editor-search-cursor-end))
+(define (editor-search-delete-char-command)
+  (interactive) (editor-search-delete-char))
+(define (editor-search-kill-line-command)
+  (interactive) (editor-search-kill-line))
+
+(define (add-menu-next-command)
+  (interactive)
+  (if (< (add-menu-selection-index add-menu-state)
+         (- (add-menu-visible-count add-menu-state) 1))
+      (add-menu-set-selection-index!
+        add-menu-state
+        (+ (add-menu-selection-index add-menu-state) 1))
+      t))
+(define (add-menu-previous-command)
+  (interactive)
+  (if (> (add-menu-selection-index add-menu-state) 0)
+      (add-menu-set-selection-index!
+        add-menu-state
+        (- (add-menu-selection-index add-menu-state) 1))
+      t))
+(define (add-menu-last-command)
+  (interactive)
+  (if (> (add-menu-visible-count add-menu-state) 0)
+      (add-menu-set-selection-index!
+        add-menu-state
+        (- (add-menu-visible-count add-menu-state) 1))
+      t))
+(define (add-menu-first-command)
+  (interactive)
+  (if (> (add-menu-visible-count add-menu-state) 0)
+      (add-menu-set-selection-index! add-menu-state 0)
+      t))
+(define (add-menu-select-command)
+  (interactive) (add-menu-select))
+(define (add-menu-forward-command)
+  (interactive) (add-menu-forward))
+(define (add-menu-back-command)
+  (interactive) (add-menu-back))
+(define (add-menu-cancel-command)
+  (interactive) (add-menu-cancel))
+(define (add-menu-backspace-command)
+  (interactive) (add-menu-backspace))
+
+(define (animation-play-pause-command)
+  (interactive) (animation-play-pause))
+(define (animation-stop-command)
+  (interactive) (animation-stop))
+(define (animation-next-keyframe-command)
+  (interactive) (animation-next-keyframe))
+(define (animation-previous-keyframe-command)
+  (interactive) (animation-previous-keyframe))
+(define (animation-start-command)
+  (interactive) (animation-start))
+(define (animation-end-command)
+  (interactive) (animation-end))
+(define (animation-close-command)
+  (interactive) (animation-close))
+
+(define (repl-submit-command)
+  (interactive) (repl-submit))
+(define (repl-newline-command)
+  (interactive) (repl-newline))
+(define (repl-backspace-command)
+  (interactive) (repl-backspace))
+(define (repl-history-previous-command)
+  (interactive) (repl-history-previous))
+(define (repl-history-next-command)
+  (interactive) (repl-history-next))
+(define (repl-close-command)
+  (interactive) (repl-close))
+(define (repl-toggle-detached-command)
+  (interactive) (repl-toggle-detached))
+
+(define (text-next-line-command)
+  (interactive) (text-next-line))
+(define (text-previous-line-command)
+  (interactive) (text-previous-line))
+(define (text-forward-char-command)
+  (interactive) (text-forward-char))
+(define (text-backward-char-command)
+  (interactive) (text-backward-char))
+(define (text-forward-word-command)
+  (interactive) (text-forward-word))
+(define (text-backward-word-command)
+  (interactive) (text-backward-word))
+(define (text-beginning-of-line-command)
+  (interactive) (text-beginning-of-line))
+(define (text-end-of-line-command)
+  (interactive) (text-end-of-line))
+(define (text-beginning-of-buffer-command)
+  (interactive) (text-beginning-of-buffer))
+(define (text-end-of-buffer-command)
+  (interactive) (text-end-of-buffer))
+(define (text-delete-char-command)
+  (interactive) (text-delete-char))
+(define (text-backward-delete-char-command)
+  (interactive) (text-backward-delete-char))
+(define (text-kill-line-command)
+  (interactive) (text-kill-line))
+(define (text-kill-word-command)
+  (interactive) (text-kill-word))
+(define (text-set-mark-command)
+  (interactive) (text-set-mark))
+(define (text-kill-region-command)
+  (interactive) (text-kill-region))
+(define (text-kill-region-save-command)
+  (interactive) (text-kill-region-save))
+(define (text-yank-command)
+  (interactive) (text-yank))
+(define (text-undo-command)
+  (interactive) (text-undo))
+(define (text-redo-command)
+  (interactive) (text-redo))
+(define (text-recenter-command)
+  (interactive) (text-recenter))
+(define (text-scroll-up-command)
+  (interactive) (text-scroll-up))
+(define (text-scroll-down-command)
+  (interactive) (text-scroll-down))
+(define (text-kill-buffer-command)
+  (interactive) (text-kill-buffer))
+(define (text-save-buffer-command)
+  (interactive) (text-save-buffer))
+
+(define (vertico-next-command)
+  (interactive)
+  (let ([total (vertico-filtered-count)]
+        [index (vertico-selection-index)]
+        [offset (vertico-scroll-offset)]
+        [visible (vertico-visible-count)]
+        [target (if (> visible vertico-scroll-margin)
+                    (- visible vertico-scroll-margin 1)
+                    0)])
+    (if (> total 0)
+        (if (< index (- total 1))
+            (let ([next (+ index 1)])
+              (vertico-set-position!
+                next
+                (if (>= next (+ offset target))
+                    (if (> total visible)
+                        (if (> (- next target) (- total visible))
+                            (- total visible)
+                            (- next target))
+                        0)
+                    offset)))
+            (if (> vertico-cycle 0)
+                (vertico-set-position! 0 0)
+                t))
+        t)))
+(define (vertico-previous-command)
+  (interactive)
+  (let ([total (vertico-filtered-count)]
+        [index (vertico-selection-index)]
+        [offset (vertico-scroll-offset)]
+        [visible (vertico-visible-count)])
+    (if (> total 0)
+        (if (> index 0)
+            (let ([previous (- index 1)])
+              (vertico-set-position!
+                previous
+                (if (< previous offset) previous offset)))
+            (if (> vertico-cycle 0)
+                (let ([last (- total 1)])
+                  (vertico-set-position!
+                    last
+                    (if (> total visible) (- total visible) 0)))
+                t))
+        t)))
+(define (vertico-backspace-command)
+  (interactive) (vertico-backspace))
+(define (vertico-select-command)
+  (interactive) (vertico-select))
+(define (vertico-quit-command)
+  (interactive) (vertico-quit))
+(define (vertico-next-theme-command)
+  (interactive) (vertico-next-theme))
+(define (vertico-previous-theme-command)
+  (interactive) (vertico-previous-theme))
+(define (vertico-first-command)
+  (interactive)
+  (if (> (vertico-filtered-count) 0)
+      (vertico-set-position! 0 0)
+      True))
+(define (vertico-last-command)
+  (interactive)
+  (let ([total (vertico-filtered-count)]
+        [visible (vertico-visible-count)])
+    (if (> total 0)
+        (let ([last (- total 1)])
+          (vertico-set-position!
+            last
+            (if (> total visible) (- total visible) 0)))
+        True)))
+(define (vertico-cursor-left-command)
+  (interactive) (vertico-cursor-left))
+(define (vertico-cursor-right-command)
+  (interactive) (vertico-cursor-right))
+(define (vertico-cursor-start-command)
+  (interactive) (vertico-cursor-start))
+(define (vertico-cursor-end-command)
+  (interactive) (vertico-cursor-end))
+(define (vertico-delete-char-command)
+  (interactive) (vertico-delete-char))
+(define (vertico-kill-line-command)
+  (interactive) (vertico-kill-line))
+
+(define-key global-map "C-a" editor-toggle-hierarchy-command "Toggle hierarchy" 0)
+(define-key global-map "C-e" editor-toggle-inspector-command "Toggle inspector" 0)
+(define-key global-map "C-c r" editor-toggle-repl-command "Toggle Monad REPL" 0)
+(define-key global-map "C-s" editor-search-start-command "Search files" 0)
+(define-key global-map "a" editor-open-add-menu-command "Open Add Menu" 0)
+(define-key global-map "c" editor-open-color-picker-command "Pick mesh or SDF color" 0)
+(define-key global-map "C-g" editor-close-color-picker-command "Close color picker" 0)
+(define-key global-map "g" editor-start-grab-command "Grab (translate)" 0)
+(define-key global-map "r" editor-start-rotate-command "Rotate object under cursor" 0)
+(define-key global-map "h" editor-toggle-visibility-command "Toggle visibility" 0)
+(define-key global-map "M-d" editor-snap-cursor-selected-command "Snap cursor to selected mesh" 0)
+(define-key global-map "C-c d" editor-duplicate-selected-command "Duplicate and place selected object" 0)
+(define-key global-map "z" editor-undo-command "Undo scene edit" 0)
+(define-key global-map "C-z" editor-undo-command "Undo scene edit" 0)
+(define-key global-map "o" other-mesh "Select next mesh" 0)
+(define-key global-map "C-d" editor-delete-selected-command "Delete selected mesh" 0)
+(define-key global-map "d" editor-delete-selected-command "Delete selected mesh" 0)
+(define-key global-map "<delete>" editor-delete-selected-command "Delete selected mesh" 0)
+(define-key global-map "DEL" editor-delete-selected-command "Delete selected mesh" 0)
+(define-key global-map "q" gizmo-mode-rotate-command "Gizmo: rotate" 0)
+(define-key global-map "w" gizmo-mode-translate-command "Gizmo: translate" 0)
+(define-key global-map "e" editor-extrude-or-scale-command
+  "Extrude in Edit Mode; select scale gizmo in Object Mode" 0)
+(define-key global-map "A" editor-open-animation-command "Open animation editor" 0)
+(define-key global-map "<left>" camera-snap-left-command "Camera snap left" 0)
+(define-key global-map "<right>" camera-snap-right-command "Camera snap right" 0)
+(define-key global-map "<up>" camera-snap-up-command "Camera snap up" 0)
+(define-key global-map "<down>" camera-snap-down-command "Camera snap down" 0)
+(define-key global-map "M-b" camera-snap-left-command "Camera snap left" 0)
+(define-key global-map "M-f" camera-snap-right-command "Camera snap right" 0)
+(define-key global-map "M-p" camera-snap-up-command "Camera snap up" 0)
+(define-key global-map "M-n" camera-snap-down-command "Camera snap down" 0)
+(define-key global-map "M-h" mwm-left "MWM left: split or select left" 0)
+(define-key global-map "M-j" mwm-down "MWM down: split or select below" 0)
+(define-key global-map "M-k" mwm-up "MWM up: split or select above" 0)
+(define-key global-map "M-l" mwm-right "MWM right: split or select right" 0)
+(define-key global-map "M-SPC" mwm-monocle "Toggle monocle layout" 0)
+(define-key global-map "M-q" mwm-delete-window "Delete selected pane" 0)
+(define-key global-map "M-J" mwm-swap-next "Swap with next pane" 0)
+(define-key global-map "M-K" mwm-swap-prev "Swap with previous pane" 0)
+(define-key global-map "M-TAB" mwm-last-workspace "Switch to last workspace" 0)
+(define-key global-map "M-1" mwm-workspace-1 "Workspace 1" 0)
+(define-key global-map "M-2" mwm-workspace-2 "Workspace 2" 0)
+(define-key global-map "M-3" mwm-workspace-3 "Workspace 3" 0)
+(define-key global-map "M-4" mwm-workspace-4 "Workspace 4" 0)
+(define-key global-map "M-5" mwm-workspace-5 "Workspace 5" 0)
+(define-key global-map "M-6" mwm-workspace-6 "Workspace 6" 0)
+(define-key global-map "M-7" mwm-workspace-7 "Workspace 7" 0)
+(define-key global-map "M-8" mwm-workspace-8 "Workspace 8" 0)
+(define-key global-map "M-9" mwm-workspace-9 "Workspace 9" 0)
+(define-key global-map "TAB" toggle-mesh-edit-mode-command
+  "Toggle Object/Edit Mode" 0)
+(define-key global-map "1" editor-edit-vertex-select-command "Vertex Select" 0)
+(define-key global-map "2" editor-edit-edge-select-command "Edge Select" 0)
+(define-key global-map "3" editor-edit-face-select-command "Face Select" 0)
+(define-key global-map "C-c s" editor-toggle-skybox-command "Toggle skybox" 0)
+(define-key global-map "t" editor-toggle-ibl-command "Toggle IBL lighting" 0)
+(define-key global-map "l" editor-toggle-shadows-command "Toggle shadows" 0)
+(define-key global-map "C-h k" editor-show-keybindings-command "Help keybindings" 0)
+(define-key global-map "C-h c" editor-show-keybindings-command "Help keybindings" 0)
+(define-key global-map "C-h v" editor-show-variables-command "Describe variable" 0)
+(define-key global-map "C-h C-f" editor-show-materials-command "Describe material" 0)
+(define-key global-map "M-x" editor-show-commands-command "Open command palette" 0)
+(define-key global-map "C-t" editor-toggle-culling-freeze-command "Toggle culling freeze" 0)
+(define-key global-map "f" editor-frame-selected-command "Frame selected" 0)
+(define-key global-map "0" editor-transform-zero-command "Reset rotation or move selection to world origin" 0)
+(define-key global-map "C-x b" editor-show-scene-buffers-command "Switch scene buffer" 0)
+(define-key global-map "C-x f" editor-open-scene-command "Open scene buffer" 0)
+(define-key global-map "C-x <left>" previous-scene-command "Previous scene" 0)
+(define-key global-map "C-x <right>" next-scene-command "Next scene" 0)
+(define-key global-map "C-x C-s" save-scene "Save scene camera and assets" 0)
+(define-key global-map "C-x 2" split-window-below "Split window below" 0)
+(define-key global-map "C-x 3" split-window-right "Split window right" 0)
+(define-key global-map "C-x 0" delete-window "Delete window" 0)
+(define-key global-map "C-x 1" delete-other-windows "Delete other windows" 0)
+(define-key global-map "C-x o" other-window "Select other window" 0)
+(define-key global-map "C-x +" balance-windows "Balance windows" 0)
+(define-key global-map "C-x t b" selected-mesh-bounds-mode "Toggle selected mesh bounds minor mode" 0)
+(define-key global-map "C-x 5 2" editor-frame-create-command "Create frame" 0)
+(define-key global-map "C-x 5 0" editor-frame-close-command "Close frame" 0)
+(define-key global-map "C-x 5 1" editor-frame-close-others-command "Close other frames" 0)
+(define-key global-map "C-x 5 o" editor-frame-other-command "Other frame" 0)
+(define-key global-map "C-x 5 b" editor-open-frame-scene-buffers-command "Scene buffer in new frame" 0)
+(define-key global-map "C-x 5 f" editor-open-frame-scene-command "Open scene in new frame" 0)
+(define-key global-map "C-x 5 i" editor-open-image-frame-command "Open image editor frame" 0)
+
+(define-key frame-local-map "C-g" editor-frame-close-command "Close this frame" 0)
+(define-key image-editor-map "C-g" editor-frame-close-command "Close image editor frame" 0)
+(define-key image-editor-map "=" image-editor-zoom-in-command "Zoom image in" 0)
+(define-key image-editor-map "-" image-editor-zoom-out-command "Zoom image out" 0)
+(define-key image-editor-map "0" image-editor-fit-command "Fit image to frame" 0)
+
+(define-key search-map "C-g" editor-search-cancel-command "Cancel search" 0)
+(define-key search-map "RET" editor-search-commit-command "Finish search" 0)
+(define-key search-map "C-n" editor-search-next-command "Next match" 1)
+(define-key search-map "C-p" editor-search-prev-command "Previous match" 1)
+(define-key search-map "DEL" editor-search-backspace-command "Backspace" 1)
+(define-key search-map "C-b" editor-search-cursor-left-command "Cursor left" 1)
+(define-key search-map "C-f" editor-search-cursor-right-command "Cursor right" 1)
+(define-key search-map "C-a" editor-search-cursor-start-command "Cursor start" 0)
+(define-key search-map "C-e" editor-search-cursor-end-command "Cursor end" 0)
+(define-key search-map "C-d" editor-search-delete-char-command "Delete character" 1)
+(define-key search-map "C-k" editor-search-kill-line-command "Kill line" 0)
+
+(define-key add-menu-map "C-n" add-menu-next-command "Next candidate" 1)
+(define-key add-menu-map "C-p" add-menu-previous-command "Previous candidate" 1)
+(define-key add-menu-map "<down>" add-menu-next-command "Next candidate" 1)
+(define-key add-menu-map "<up>" add-menu-previous-command "Previous candidate" 1)
+(define-key add-menu-map "M-n" add-menu-next-command "Next candidate" 1)
+(define-key add-menu-map "M-p" add-menu-previous-command "Previous candidate" 1)
+(define-key add-menu-map "C-c n" add-menu-last-command "Last candidate" 0)
+(define-key add-menu-map "C-c p" add-menu-first-command "First candidate" 0)
+(define-key add-menu-map "RET" add-menu-select-command "Select" 0)
+(define-key add-menu-map "C-f" add-menu-forward-command "Forward/Enter" 1)
+(define-key add-menu-map "C-b" add-menu-back-command "Back/Left" 1)
+(define-key add-menu-map "<right>" add-menu-forward-command "Forward/Enter" 1)
+(define-key add-menu-map "<left>" add-menu-back-command "Back/Left" 1)
+(define-key add-menu-map "M-f" add-menu-forward-command "Forward/Enter" 1)
+(define-key add-menu-map "M-b" add-menu-back-command "Back/Left" 1)
+(define-key add-menu-map "C-g" add-menu-cancel-command "Cancel" 0)
+(define-key add-menu-map "ESC" add-menu-cancel-command "Cancel" 0)
+(define-key add-menu-map "DEL" add-menu-backspace-command "Backspace" 1)
+
+(define-key animation-map "SPC" animation-play-pause-command "Play / Pause" 0)
+(define-key animation-map "C-SPC" animation-stop-command "Stop & rewind" 0)
+(define-key animation-map "C-f" animation-next-keyframe-command "Next keyframe" 1)
+(define-key animation-map "C-b" animation-previous-keyframe-command "Prev keyframe" 1)
+(define-key animation-map "C-a" animation-start-command "Go to start" 0)
+(define-key animation-map "C-e" animation-end-command "Go to end" 0)
+(define-key animation-map "<right>" animation-next-keyframe-command "Next keyframe" 1)
+(define-key animation-map "<left>" animation-previous-keyframe-command "Prev keyframe" 1)
+(define-key animation-map "M-f" animation-next-keyframe-command "Next keyframe" 1)
+(define-key animation-map "M-b" animation-previous-keyframe-command "Prev keyframe" 1)
+(define-key animation-map "C-g" animation-close-command "Close editor" 0)
+
+(define-key repl-map "RET" repl-submit-command "Compile Monad input" 0)
+(define-key repl-map "C-j" repl-newline-command "Insert a source newline" 0)
+(define-key repl-map "DEL" repl-backspace-command "Delete previous Unicode scalar" 1)
+(define-key repl-map "C-p" repl-history-previous-command "Older REPL input" 1)
+(define-key repl-map "C-n" repl-history-next-command "Newer REPL input" 1)
+(define-key repl-map "C-g" repl-close-command "Close Monad REPL" 0)
+(define-key repl-map "ESC" repl-close-command "Close Monad REPL" 0)
+(define-key repl-map "C-c R" repl-toggle-detached-command "Toggle detached REPL" 0)
+
+(define-key text-map "C-n" text-next-line-command "Next line" 1)
+(define-key text-map "C-p" text-previous-line-command "Previous line" 1)
+(define-key text-map "C-f" text-forward-char-command "Forward char" 1)
+(define-key text-map "C-b" text-backward-char-command "Backward char" 1)
+(define-key text-map "<down>" text-next-line-command "Next line" 1)
+(define-key text-map "<up>" text-previous-line-command "Previous line" 1)
+(define-key text-map "M-n" text-next-line-command "Next line" 1)
+(define-key text-map "M-p" text-previous-line-command "Previous line" 1)
+(define-key text-map "<right>" text-forward-char-command "Forward char" 1)
+(define-key text-map "<left>" text-backward-char-command "Backward char" 1)
+(define-key text-map "M-f" text-forward-word-command "Forward word" 1)
+(define-key text-map "M-b" text-backward-word-command "Backward word" 1)
+(define-key text-map "C-a" text-beginning-of-line-command "Beginning of line" 1)
+(define-key text-map "C-e" text-end-of-line-command "End of line" 1)
+(define-key text-map "C-c p" text-beginning-of-buffer-command "Beginning of buffer" 0)
+(define-key text-map "C-c n" text-end-of-buffer-command "End of buffer" 0)
+(define-key text-map "M-<" text-beginning-of-buffer-command "Beginning of buffer" 0)
+(define-key text-map "M->" text-end-of-buffer-command "End of buffer" 0)
+(define-key text-map "C-d" text-delete-char-command "Delete char forward" 1)
+(define-key text-map "DEL" text-backward-delete-char-command "Delete char backward" 1)
+(define-key text-map "C-k" text-kill-line-command "Kill line" 0)
+(define-key text-map "M-d" text-kill-word-command "Kill word" 1)
+(define-key text-map "C-SPC" text-set-mark-command "Set mark" 0)
+(define-key text-map "C-w" text-kill-region-command "Kill region" 0)
+(define-key text-map "M-w" text-kill-region-save-command "Kill region save" 0)
+(define-key text-map "C-y" text-yank-command "Yank" 0)
+(define-key text-map "C-/" text-undo-command "Undo" 1)
+(define-key text-map "C-S-z" text-redo-command "Redo" 1)
+(define-key text-map "C-l" text-recenter-command "Recenter" 0)
+(define-key text-map "C-v" text-scroll-up-command "Scroll up" 1)
+(define-key text-map "M-v" text-scroll-down-command "Scroll down" 1)
+(define-key text-map "C-x k" text-kill-buffer-command "Close buffer" 0)
+(define-key text-map "C-x C-s" text-save-buffer-command "Save buffer" 0)
+
+(define-key vertico-map "C-n" vertico-next-command "Next candidate" 1)
+(define-key vertico-map "C-p" vertico-previous-command "Previous candidate" 1)
+(define-key vertico-map "DEL" vertico-backspace-command "Vertico backspace" 1)
+(define-key vertico-map "RET" vertico-select-command "Select candidate" 0)
+(define-key vertico-map "C-g" vertico-quit-command "Vertico quit" 0)
+(define-key vertico-map "<down>" vertico-next-command "Next candidate" 1)
+(define-key vertico-map "<up>" vertico-previous-command "Previous candidate" 1)
+(define-key vertico-map "M-n" vertico-next-command "Next candidate" 1)
+(define-key vertico-map "M-p" vertico-previous-command "Previous candidate" 1)
+(define-key vertico-map "M-=" vertico-next-theme-command "Next theme" 1)
+(define-key vertico-map "M--" vertico-previous-theme-command "Previous theme" 1)
+(define-key vertico-map "C-c p" vertico-first-command "Vertico first" 0)
+(define-key vertico-map "C-c n" vertico-last-command "Vertico last" 0)
+(define-key vertico-map "C-b" vertico-cursor-left-command "Cursor left" 1)
+(define-key vertico-map "C-f" vertico-cursor-right-command "Cursor right" 1)
+(define-key vertico-map "C-a" vertico-cursor-start-command "Cursor start" 0)
+(define-key vertico-map "C-e" vertico-cursor-end-command "Cursor end" 0)
+(define-key vertico-map "C-d" vertico-delete-char-command "Delete char" 1)
+(define-key vertico-map "C-k" vertico-kill-line-command "Kill line" 0)

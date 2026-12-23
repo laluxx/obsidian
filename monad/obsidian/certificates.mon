@@ -1,0 +1,47 @@
+;;; certificates.mon --- Source-publication QTT diagnostics, not fabricated proofs The counts below originate from MonadC'...
+
+:author Laluxx
+:version 0.1.0
+:keywords obsidian engine certificates
+
+;;; Commentary:
+
+The counts below originate from MonadC's published source-result evidence.
+They are diagnostics, NOT proof that all live Scene/GPU resources are safe.
+
+;;; Code:
+(define (native-publication)
+  (list (native-catalog-epoch)
+        (native-export-count)
+        (native-resource-proof-count)
+        (native-inferred-count)))
+
+(define (native-resource-evidence-complete?)
+  (and (> (native-catalog-epoch) 0)
+       (= (native-inferred-count) 0)))
+
+(define (publication-health)
+  (list (native-publication)
+        (native-image-count)
+        (reload-active-calls)
+        (reload-phase)))
+
+;; Cycle 12: structural ABI *observability*. These figures never grant host
+;; resource loans or authorize transactional state migration.
+(define (native-abi-transition)
+  (list (native-transition-complete?)
+        (native-abi-changes)
+        (native-abi-unknown)
+        (native-export-removals)
+        (native-proof-drift)
+        (native-cert-fingerprint-removed)))
+
+(define (native-overlap-abi-stable?)
+  (and (= (native-transition-complete?) 1)
+       (= (native-abi-changes) 0)
+       (= (native-abi-unknown) 0)
+       (= (native-export-removals) 0)
+       (= (native-cert-fingerprint-removed) 0)))
+
+;;; This is deliberately NOT named 'hot-reload-safe?': no whole-image/QTT state
+;;; migration or GPU resource proof can be derived from these source snapshots.

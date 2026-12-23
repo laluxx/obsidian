@@ -1,0 +1,115 @@
+;;; language.mon --- concise native Monad language forms for Obsidian.
+
+:author Laluxx
+:version 0.1.0
+:keywords obsidian engine language
+
+;;; Commentary:
+
+;;; Inspired by Glemax/lisp/subr.mon: syntax transformers, not a second VM.
+;;; Native C functions such as scene, mesh, and node remain registered in the
+;;; object space. The live editor bundles this file before editor.mon and
+;;; project init.mon, so these macros expand to ordinary Monad forms there.
+;;; Example:
+;;;   (with-mesh m 0
+;;;     (mesh-visible! m True)
+;;;     (mesh-name m))
+;;; This expands to a let and borrows the mesh once. The caller chooses the
+;;; lexical binder; the macro introduces no private identifier or hidden state.
+
+;;; Code:
+(define (with-mesh [binding] [index] . [body] -> Syntax)
+  (syntax-list
+    (syntax-symbol "let")
+    (syntax-list
+      (syntax-list binding (syntax-list (syntax-symbol "mesh") index)))
+    (syntax-list-tail (quote (begin . body)))))
+
+(define (with-node [binding] [index] . [body] -> Syntax)
+  (syntax-list
+    (syntax-symbol "let")
+    (syntax-list
+      (syntax-list binding (syntax-list (syntax-symbol "node") index)))
+    (syntax-list-tail (quote (begin . body)))))
+
+(define (with-scene [binding] . [body] -> Syntax)
+  (syntax-list
+    (syntax-symbol "let")
+    (syntax-list
+      (syntax-list binding (syntax-list (syntax-symbol "scene"))))
+    (syntax-list-tail (quote (begin . body)))))
+
+;; Frame-scoped lexical borrowing. Prefer the callback argument inside
+;; `on-frame!` handlers; this macro is useful for interactive work during a
+;; frame, but (frame) intentionally rejects calls between frames.
+(define (with-frame [binding] . [body] -> Syntax)
+  (syntax-list
+    (syntax-symbol "let")
+    (syntax-list
+      (syntax-list binding (syntax-list (syntax-symbol "frame"))))
+    (syntax-list-tail (quote (begin . body)))))
+
+;;; Cycle 22: the same one-borrow syntax for every dense scene resource.
+;;; These macros expand to Monad's ordinary lexical `let`; no new interpreter.
+(define (with-sdf [binding] [index] . [body] -> Syntax)
+  (syntax-list
+    (syntax-symbol "let")
+    (syntax-list
+      (syntax-list binding (syntax-list (syntax-symbol "sdf") index)))
+    (syntax-list-tail (quote (begin . body)))))
+
+(define (with-gltf [binding] [index] . [body] -> Syntax)
+  (syntax-list
+    (syntax-symbol "let")
+    (syntax-list
+      (syntax-list binding (syntax-list (syntax-symbol "gltf") index)))
+    (syntax-list-tail (quote (begin . body)))))
+
+;;; Cycle 24: typed, stable views of mesh-owned material and world transform.
+;;; These are foreign capabilities, not script-side alists or raw pointers.
+(define (with-material [binding] [mesh-value] . [body] -> Syntax)
+  (syntax-list
+    (syntax-symbol "let")
+    (syntax-list
+      (syntax-list binding (syntax-list (syntax-symbol "material") mesh-value)))
+    (syntax-list-tail (quote (begin . body)))))
+
+(define (with-transform [binding] [mesh-value] . [body] -> Syntax)
+  (syntax-list
+    (syntax-symbol "let")
+    (syntax-list
+      (syntax-list binding (syntax-list (syntax-symbol "transform") mesh-value)))
+    (syntax-list-tail (quote (begin . body)))))
+
+;;; Cycle 25: borrow one native glTF node or independent scene material asset.
+(define (with-gltf-node [binding] [instance] [index] . [body] -> Syntax)
+  (syntax-list
+    (syntax-symbol "let")
+    (syntax-list
+      (syntax-list binding
+        (syntax-list (syntax-symbol "gltf-node") instance index)))
+    (syntax-list-tail (quote (begin . body)))))
+
+(define (with-material-asset [binding] [index] . [body] -> Syntax)
+  (syntax-list
+    (syntax-symbol "let")
+    (syntax-list
+      (syntax-list binding
+        (syntax-list (syntax-symbol "material-asset") index)))
+    (syntax-list-tail (quote (begin . body)))))
+
+;;; Define a named interactive command with GLEMAX-style declaration syntax:
+;;; (defcommand command (arg) (interactive "n: ") body...)
+(define (defcommand [name] [arguments] [interaction] . [body] -> Syntax)
+  (syntax-list
+    (syntax-symbol "begin")
+    (syntax-list
+      (syntax-symbol "define")
+      name
+      (syntax-lambda
+        arguments
+        (syntax-list-tail (quote (begin . body)))))
+    (syntax-list
+      (syntax-symbol "obs-command-register!")
+      (syntax-list-ref interaction 1)
+      name)))

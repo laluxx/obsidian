@@ -1,0 +1,23 @@
+;;; live-frame.mon --- small but genuine frame-driven Monad game behavior.
+
+:author Laluxx
+:version 0.1.0
+:keywords obsidian engine live-frame
+
+;;; Commentary:
+
+Example boot: OBSIDIAN_MONAD_BOOT=monad/obsidian/live-frame.mon ./obsidian
+The frame is passed as a typed foreign capability. This is *not* interpreted
+source on every tick: the host retains a Monad closure from the object space.
+WARNING: the actual MonadC/Vulkan runtime execution remains unverified.
+
+;;; Code:
+(define (move-camera-each-frame f)
+  ;; Move at 0.25 units per SECOND, independently of refresh rate.
+  ;; Camera mutation is validated by the host and followed by camera_update.
+  let distance = frame-delta f * 0.25
+    (camera-move! (camera) distance 0.0 0.0)))
+
+;; Recompile/reload to replace the callback. Old closures are retired before
+;; the boot image is reloaded; a rejected reload leaves the hook disabled.
+(on-frame! move-camera-each-frame)

@@ -1,0 +1,14 @@
+;;; material-asset.mon --- Cycle 25: reusable MATERIAL ASSET, distinct from a mesh material VIEW.
+
+:author Laluxx
+:version 0.1.0
+:keywords obsidian engine material-asset
+
+;;; Commentary:
+
+`material-store` returns a new, independent, scene-owned foreign object.
+`material-apply!` explicitly copies a snapshot to the selected mesh.
+
+;;; Code:
+(define (mesh-save-material m) (material-store m))
+(define (mesh-use-material! m asset) (material-apply! asset m))

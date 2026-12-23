@@ -836,3 +836,19 @@ geometric growth, the uint64 overflow edge, and unchanged output on invalid
 requests. This checks the policy used by the persistent Vulkan upload staging
 arena; it does not simulate Vulkan allocation failure or exercise a GPU-side
 growth on its own.
+
+* Headless callback and compiler regressions
+
+=make test-headless-editor-keymaps= also creates an isolated temporary
+filesystem tree and uses the real C-s/C-n/C-g dispatcher routes. It verifies
+nested matches, wraparound and release of modal text input. The fixture uses
+the published Monad editor image rather than parsing binding declarations.
+=make test-headless-script= exercises the certified scalar script entry and
+checks that guest failure cannot leave a success receipt. Both require Vulkan.
+
+The companion MonadC regression
+=tests/codegen/branches/collections/lists/tail-branch-list-operands.mon=
+checks that conditionals evaluated inside collection elements and call
+arguments do not return prematurely from the enclosing function. Rebuild
+MonadC before rebuilding Obsidian; the executable and shared engine library
+now depend on the linked Monad archives and shared libraries.

@@ -3097,7 +3097,23 @@ static bool register_map_function(ObsLiveKeymap *map) {
   return ok;
 }
 
+static RuntimeValue *live_interactive_marker(void *context, int argc,
+                                               RuntimeValue **argv) {
+  (void)context;
+  (void)argc;
+  (void)argv;
+  return rt_value_bool(true);
+}
+
 static bool register_live_keymap_api(void) {
+  char *marker_scheme = nullary_scheme(type_bool());
+  if (!marker_scheme)
+    return false;
+  bool marker_ok = publish_function("interactive", marker_scheme,
+                                    (void *)live_interactive_marker, NULL);
+  free(marker_scheme);
+  if (!marker_ok)
+    return false;
   char *keymap_scheme = nullary_scheme(keymap_type());
   char *define_scheme = define_key_scheme();
   char *set_scheme = map_set_scheme();

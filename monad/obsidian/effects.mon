@@ -1,0 +1,18 @@
+;;; effects.mon --- Host-side runtime effect readiness Compiler-owned QTT proofs are a separate authority. These predicates
+
+:author Laluxx
+:version 0.1.0
+:keywords obsidian engine effects
+
+;;; Commentary:
+
+effects.mon — Host-side runtime effect readiness
+only answer whether Obsidian's current engine checkpoint permits writes.
+No unmanaged engine pointer or GPU handle is exposed to Monad.
+
+;;; Code:
+(define (live-engine-mutable?)
+  (engine-mutable?))
+
+(define (live-gpu-mutable?)
+  (engine-gpu-mutable?))

@@ -1,0 +1,45 @@
+;;; sculpture.mon --- Obsidian Cycle 50: scene is constructed INSIDE compiled Monad, not C.
+
+:author Laluxx
+:version 0.1.0
+:keywords obsidian engine sculpture
+
+;;; Commentary:
+
+Start the headless agent with this source. Every frame is a real Vulkan
+submission; the engine owns renderer and transient frame capabilities.
+
+;;; Code:
+(module Main)
+
+(define (sculpture-frame f)
+  (if (= (sdf-count (scene)) 0)
+      (begin
+        (sdf-sphere!  0.0  0.0  0.0  1.00  0.96  0.25  0.22)
+        (sdf-sphere! -1.6  0.0 -0.3  0.54  0.20  0.55  1.00)
+        (sdf-sphere!  1.6  0.0 -0.3  0.54  0.20  1.00  0.75)
+        (sdf-sphere!  0.0  1.6 -0.3  0.54  1.00  0.60  0.20)
+        (sdf-sphere!  0.0 -1.6 -0.3  0.54  0.65  0.30  1.00))
+      (begin
+        ;; Persistent ticket survives SDF array relocation during append.
+        ;; No writes to another GPU frame's mapped buffer are permitted.
+        (if (= (frame-number f) 2)
+            ;; Actual Monad-side spatial query picks the left sphere, rather
+            ;; than relying on an array slot or an engine C pointer.
+            (begin
+              (sdf-inspect-select!
+                (sdf-raycast -1.6 0.0 -3.0 0.0 0.0 1.0 10.0))
+              ;; A live speculative gesture can be cancelled without creating
+              ;; undo history or leaving any visual change in the scene.
+              (sdf-inspect-begin-group!)
+              (sdf-inspect-tint! 1.0 0.0 0.0)
+              (sdf-inspect-abort-group!)
+              (sdf-inspect-tint! 0.10 0.75 0.95)
+              (sdf-inspect-undo!)
+              (sdf-inspect-redo!))
+            True)
+        (sdf-move! (sdf-ticket 0) (* (frame-number f) 0.12) 0.0 0.0)
+        (sdf-tint! (sdf-ticket 0) 0.95 0.35 0.15)))
+  True)
+
+(on-frame! sculpture-frame)

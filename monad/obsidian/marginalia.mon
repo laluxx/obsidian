@@ -1,0 +1,19 @@
+;;; marginalia.mon --- candidate annotations for Vertico.
+
+;;; :author Laluxx
+;;; :version 0.1.0
+;;; :keywords obsidian engine marginalia
+
+;;; Commentary:
+
+;; Monad chooses the leading annotation; the host appends bounded details.
+
+;;; Code:
+(define (marginalia-scene-buffer cached detail)
+  cached)
+
+(define (marginalia-variable type value documentation)
+  type)
+
+(define (marginalia-material kind detail)
+  kind)

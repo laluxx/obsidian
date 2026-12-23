@@ -1,0 +1,122 @@
+;;; widgets.mon --- Monad-owned vertical widget layout and interaction.
+
+;;; Commentary:
+
+;;; Code:
+(define widget-background-color (list 0.075 0.085 0.11 1.0))
+(define widget-panel-color (list 0.13 0.15 0.19 1.0))
+(define widget-focus-color (list 0.20 0.36 0.52 1.0))
+(define widget-text-color (list 0.92 0.94 0.97 1.0))
+(define widget-row-height 36)
+(define widget-inset 12)
+
+(define (widget-label text)
+  (list "label" text))
+
+(define (widget-button action-id text)
+  (list action-id text))
+
+(define (widget-selectable-count rows)
+  (if (= (length rows) 0)
+      0
+      (+ (if (equal? (head (head rows)) "label") 0 1)
+         (widget-selectable-count (cdr rows)))))
+
+(define (widget-normalize-selection selected count)
+  (if (<= count 0)
+      -1
+      (if (< selected 0)
+          0
+          (if (>= selected count)
+              (- count 1)
+              selected))))
+
+(define (widget-action-at rows selected)
+  (if (or (= (length rows) 0) (< selected 0))
+      False
+      (if (equal? (head (head rows)) "label")
+          (widget-action-at (cdr rows) selected)
+          (if (= selected 0)
+              (head (head rows))
+              (widget-action-at (cdr rows) (- selected 1))))))
+
+(define (widget-hit-index rows x y width row-top selected)
+  (if (= (length rows) 0)
+      -1
+      (let ([row (head rows)]
+            [row_bottom (+ row-top widget-row-height)])
+        (if (and (>= x widget-inset)
+                 (< x (- width widget-inset))
+                 (>= y row-top)
+                 (< y row_bottom))
+            (if (equal? (head row) "label") -1 selected)
+            (widget-hit-index
+              (cdr rows) x y width row_bottom
+              (+ selected (if (equal? (head row) "label") 0 1)))))))
+
+(define (widget-input [rows] [selected : Int] [kind : Int] [input] -> Int)
+  (if (and (= kind 0) (= (head input) 264))
+      (if (< selected (- (widget-selectable-count rows) 1))
+          (+ selected 1)
+          (- (widget-selectable-count rows) 1))
+      (if (and (= kind 0) (= (head input) 265))
+          (if (<= selected 0) 0 (- selected 1))
+          (if (and (= kind 1) (= (head input) 0))
+              (let ([hit
+                      (widget-hit-index
+                        rows
+                        (head (cdr input))
+                        (head (cdr (cdr input)))
+                        (head (cdr (cdr (cdr input))))
+                        widget-inset
+                        0)])
+                (if (>= hit 0) hit selected))
+              selected))))
+
+(define (widget-input-action rows selected kind input)
+  (if (and (= kind 0) (= (head input) 257))
+        (widget-action-at rows selected)
+        (if (and (= kind 1) (= (head input) 0))
+            (let ([hit
+                    (widget-hit-index
+                      rows
+                      (head (cdr input))
+                      (head (cdr (cdr input)))
+                      (head (cdr (cdr (cdr input))))
+                      widget-inset
+                      0)])
+              (if (>= hit 0)
+                  (widget-action-at rows hit)
+                  False))
+            False)))
+
+(define (widget-color-rect window x y width height color)
+  (window-rect! window x y width height
+                (head color) (head (cdr color))
+                (head (cdr (cdr color)))
+                (head (cdr (cdr (cdr color))))))
+
+(define (widget-render-rows window rows x y width selected button-index)
+  (if (= (length rows) 0)
+      (list y button-index)
+      (let ([label (head (cdr (head rows)))])
+        (if (equal? (head (head rows)) "label")
+            0
+            (widget-color-rect window x y width widget-row-height
+              (if (= selected button-index)
+                  widget-focus-color
+                  widget-panel-color)))
+        (window-text! window label (+ x widget-inset) (+ y 24)
+                      (head widget-text-color)
+                      (head (cdr widget-text-color))
+                      (head (cdr (cdr widget-text-color)))
+                      (head (cdr (cdr (cdr widget-text-color)))))
+        (widget-render-rows window (cdr rows) x (+ y widget-row-height)
+                            width selected
+                            (+ button-index
+                               (if (equal? (head (head rows)) "label")
+                                   0 1))))))
+
+(define (widget-render! window rows width selected)
+  (widget-render-rows window rows widget-inset widget-inset
+                      (- width (* widget-inset 2)) selected 0))

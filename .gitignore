@@ -5,7 +5,7 @@
 *.o
 *.so
 *.a
-obsidian
+/obsidian
 assets/fonts/*.h
 *.d
 
@@ -21,3 +21,6 @@ __pycache__/
 /build/
 *.spv
 *.spv.h
+
+# Compiler failure IR dumps are generated diagnostics.
+*.bad.ll

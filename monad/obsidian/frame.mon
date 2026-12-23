@@ -1,0 +1,36 @@
+;;; frame.mon --- Monad owns game-frame behavior, not another C script VM.
+
+:author Laluxx
+:version 0.1.0
+:keywords obsidian engine frame
+
+;;; Commentary:
+
+Loaded in an embedded object space, after frame host bindings are defined.
+Callback registration is a host capability with one active subscriber.
+NOTE: real MonadC integration/ABI testing remains a gated task.
+Run each frame, with a short-lived foreign `obsidian.frame` argument.
+Do not store the frame in a persistent variable: it expires at endFrame.
+
+;;; Code:
+(define (frame-summary f)
+  '((frame-number f)
+    (frame-delta f)
+    (frame-width f)
+    (frame-height f)
+    (frame-slot f)))
+
+(define (frame-aspect f)
+  (let ([h (frame-height f)])
+    (if (> h 0)
+        (/ (frame-width f) h)
+        0)))
+
+(define (game-tick f)
+  ;; Real game policy remains in Monad, the host provides typed capabilities.
+  ;; Example: move visible geometry or update the camera here.
+  (frame-number f))
+
+;; Register from your boot source:
+;;   (on-frame! game-tick)
+;; Change game-tick and reload to replace the behavior at the frame safe point.

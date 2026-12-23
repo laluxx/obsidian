@@ -1,0 +1,48 @@
+;;; physics.mon --- Glemax-style language over Obsidian's Jolt capabilities.
+
+:author Laluxx
+:version 0.1.0
+:keywords physics jolt rigid-body commands
+
+;;; Commentary:
+
+;;; The native host owns Jolt, body storage and handle generations. This module
+;;; supplies Lisp-shaped constructors; it does not duplicate simulation state
+;;; or expose native body IDs.
+
+;;; Units: meters, kilograms, seconds, newtons, and newton-seconds.
+
+;;; (define ball
+;;;   (sphere :radius 0.5 :position (list 0.0 4.0 0.0)
+;;;           :mass 1.0 :friction 0.45 :restitution 0.2))
+;;; (physics-body-apply-impulse! ball 0.0 2.0 0.0)
+;;; (physics-raycast-hit? 0.0 5.0 0.0 0.0 -1.0 0.0 20.0)
+;;; (physics-point-overlap-count 0.0 4.0 0.0)
+
+;;; Code:
+(define (physics-sphere-from-options options)
+  (physics-sphere-options! options))
+
+(define (physics-box-from-options options)
+  (physics-box-options! options))
+
+(define sphere
+  (lambda (. options)
+    (physics-sphere-from-options options)))
+
+(define box
+  (lambda (. options)
+    (physics-box-from-options options)))
+
+(define (physics-body-position body)
+  (list (physics-body-x body)
+        (physics-body-y body)
+        (physics-body-z body)))
+
+(define (physics-body-velocity body)
+  (list (physics-body-vx body)
+        (physics-body-vy body)
+        (physics-body-vz body)))
+
+(define (physics-point-overlap? x y z)
+  (> (physics-point-overlap-count x y z) 0))

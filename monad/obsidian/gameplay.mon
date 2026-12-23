@@ -1,0 +1,28 @@
+;;; gameplay.mon --- native Monad prototype of a live game rule.
+
+:author Laluxx
+:version 0.1.0
+:keywords obsidian engine gameplay
+
+;;; Commentary:
+
+Boot: OBSIDIAN_MONAD_BOOT=monad/obsidian/gameplay.mon ./obsidian
+Press C-M-<right> to move 0.250 engine units. Change 250 and press F5.
+This targets the currently proven Int -> Int C embedding signature.
+Foreign scene and camera object calls require separate ABI validation.
+
+;;; Code:
+(module Main)
+
+(define (obsidian_camera_step_mm previoust) -> Int
+  (+ previous 250))
+
+| TODO Those 2 should be equivalent, and if you want to extend obsidian with wisp syntax and proofs,
+| you are allowed to do it freely, you should be able to take the core, without the language and the edito
+| and build your own, the engine itself will remain C, we still have no clue what the final engine language
+| will look like
+
+define obsidian_gameplay_tick_value :: Num t => Int -> Int
+  t -> t + 1
+
+gameplay-tick t = t + 1

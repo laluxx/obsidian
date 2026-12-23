@@ -1,0 +1,20 @@
+;;; animation.mon --- persistent additive editing of native glTF node locals Requires the engine-owned gltf-node foreign o...
+
+:author Laluxx
+:version 0.1.0
+:keywords obsidian engine animation
+
+;;; Commentary:
+
+Requires the engine-owned gltf-node foreign object. No raw OMDL pointers,
+no script heap ownership and no duplicate animation runtime.
+
+;;; Code:
+(define (node-local-offset! instance node-index x y z)
+  (gltf-node-offset! (gltf-node instance node-index) x y z))
+
+(define (node-local-offset-clear! instance node-index)
+  (gltf-node-offset-clear! (gltf-node instance node-index)))
+
+;; The offset is applied after the sampled animation local matrix every tick.
+;; It affects descendants and skinning. A zero offset restores authored poses.

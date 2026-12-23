@@ -217,3 +217,28 @@ The patch does not delete files. If an old generated
 =obsidian/tests/font-unicode= ELF is present, remove it manually only if you
 intend to regenerate that local test program. No cleanup command is performed
 by archive extraction.
+
+* Headless scalar scripts
+
+=--script FILE= publishes one compiled module and calls its
+=obsidian_script_step : Int -> Int= entry before each headless render. The
+argument is the zero-based frame number. Return zero to continue, or a nonzero
+status to fail the job. The host pins the published native generation during
+lookup and invocation. A missing entry, publication failure or nonzero status
+returns an unsuccessful process exit and removes any previous success receipt.
+This mode does not require the camera policy used by =--eval-file=.
+
+#+begin_src sh
+./obsidian --output /tmp/frame.rgba \
+  --script tests/monad/headless-script-contract.mon --frames 3 \
+  --agent-report /tmp/receipt.json --width 64 --height 64
+#+end_src
+
+Put work in the entry function: publishing a module is not a guarantee that
+arbitrary top-level assertions or effects execute. This entry currently uses
+MonadC's certified scalar native ABI; it does not extend compiled publication
+to every live-editor host capability. Headless rendering still requires a
+Vulkan-capable device, but no display or interactive input.
+
+=make test-headless-script= checks successful multi-frame execution, guest
+failure on the fourth frame, missing entry rejection and stale-receipt cleanup.

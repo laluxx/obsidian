@@ -1,3 +1,5 @@
+#include "headless_script.h"
+#include "headless_editor_contract.h"
 #define _POSIX_C_SOURCE 200809L
 /// main — app subsystem
 #include "add_menu.h"
@@ -270,6 +272,7 @@ static void benchmark_capture_engine_gpu_allocations(ObsEngineBench *bench,
 typedef struct {
   const char *path;
   bool uses_camera_policy;
+  bool uses_script;
   bool antialiasing_transition_test;
   monad_value_t *render_policy;
 } ObsRawAgentFrame;
@@ -323,6 +326,8 @@ static monad_status_t headless_antialiasing_set(ObsRawAgentFrame *job,
  * not a parallel test renderer or a script interpreter. */
 static bool render_agent_frame(uint32_t index, bool last, void *userdata) {
   ObsRawAgentFrame *job = userdata;
+  if (job->uses_script && !obs_headless_script_step(index))
+    return false;
   if (job->antialiasing_transition_test) {
     static const int64_t requests[] = {2, 4, 8, 0};
     if (index == 0) {
@@ -3333,7 +3338,8 @@ static int run_headless_raw(const char *path, const char *eval_source,
                             uint32_t width, uint32_t height, uint32_t frames,
                             bool middle_orbit_test, bool editor_panels_test,
                             bool antialiasing_transition_test, bool test_matcap,
-                            bool test_no_sun, const char *test_obj_async_path) {
+                            bool test_no_sun, const char *test_obj_async_path,
+                            bool script_only) {
   /* A pre-existing success receipt must never survive an unsuccessful
    * new run and be mistaken for this invocation's result. */
   if (receipt_path && unlink(receipt_path) != 0 && errno != ENOENT) {
@@ -3429,7 +3435,7 @@ static int run_headless_raw(const char *path, const char *eval_source,
         ready = false;
       }
     }
-    if (ready && (eval_source || eval_file)) {
+    if (ready && (eval_source || eval_file) && !script_only) {
       monad_i64_function_t camera_step = NULL;
       monad_error_t error = {0};
       if (monad_find_i64_function(obs_monad_engine()->runtime,
@@ -3444,6 +3450,8 @@ static int run_headless_raw(const char *path, const char *eval_source,
   }
   if (ready && middle_orbit_test)
     ready = headless_middle_orbit_fixture();
+  if (ready && editor_panels_test)
+    ready = obs_headless_editor_search_contract();
   if (ready && editor_panels_test) {
     static const char *const keys[] = {"C-a", "C-e", "C-c r"};
     static const char *const labels[] = {"hierarchy", "inspector", "REPL"};
@@ -3953,7 +3961,8 @@ static int run_headless_raw(const char *path, const char *eval_source,
     ready = false;
   }
   ObsRawAgentFrame job = {.path = path,
-                          .uses_camera_policy = eval_source || eval_file,
+                          .uses_camera_policy = (eval_source || eval_file) && !script_only,
+                          .uses_script = script_only,
                           .antialiasing_transition_test =
                               antialiasing_transition_test};
   if (ready && test_obj_async_path) {
@@ -4343,6 +4352,7 @@ int main(int argc, char **argv) {
     const char *eval_file = NULL;
     const char *agent_report = NULL;
     const char *test_obj_async_path = NULL;
+    bool script_only = false;
     bool middle_orbit_test = false;
     bool editor_panels_test = false;
     bool antialiasing_transition_test = false;
@@ -4363,11 +4373,30 @@ int main(int argc, char **argv) {
       } else if ((strcmp(argv[i], "--eval") == 0 ||
                   strcmp(argv[i], "-e") == 0) &&
                  i + 1 < argc) {
+        if (script_only) {
+          fprintf(stderr, "--script cannot be combined with --eval\n");
+          return EXIT_FAILURE;
+        }
         eval_source = argv[++i];
       } else if (!strncmp(argv[i], "--eval=", 7)) {
+        if (script_only) {
+          fprintf(stderr, "--script cannot be combined with --eval\n");
+          return EXIT_FAILURE;
+        }
         eval_source = argv[i] + 7;
       } else if (strcmp(argv[i], "--eval-file") == 0 && i + 1 < argc) {
+        if (script_only) {
+          fprintf(stderr, "--script cannot be combined with --eval-file\n");
+          return EXIT_FAILURE;
+        }
         eval_file = argv[++i];
+      } else if (strcmp(argv[i], "--script") == 0 && i + 1 < argc) {
+        if (eval_source || eval_file) {
+          fprintf(stderr, "--script accepts exactly one source file\n");
+          return EXIT_FAILURE;
+        }
+        eval_file = argv[++i];
+        script_only = true;
       } else if (strcmp(argv[i], "--agent-report") == 0 && i + 1 < argc) {
         agent_report = argv[++i];
       } else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
@@ -4402,7 +4431,7 @@ int main(int argc, char **argv) {
                 "Usage: %s (--output PATH | --headless-raw PATH | "
                 "--headless-benchmark REPORT [--scene GLTF | "
                 "--monad-boot MODULE]) [--eval MONAD-SOURCE] "
-                "[--eval-file MODULE] [--frames 1..10000] "
+                "[--eval-file MODULE | --script MODULE] [--frames 1..10000] "
                 "[--agent-report JSON] [--middle-orbit-test] "
                 "[--editor-panels-test] [--test-antialiasing] [--test-matcap] "
                 "[--test-no-sun] "
@@ -4438,7 +4467,7 @@ int main(int argc, char **argv) {
               "Usage: %s (--output PATH | --headless-raw PATH | "
               "--headless-benchmark REPORT [--scene GLTF | "
               "--monad-boot MODULE]) [--eval MONAD-SOURCE] "
-              "[--eval-file MODULE] [--frames 1..10000] "
+              "[--eval-file MODULE | --script MODULE] [--frames 1..10000] "
               "[--agent-report JSON] [--middle-orbit-test] "
               "[--editor-panels-test] [--test-antialiasing] [--test-matcap] "
               "[--test-no-sun] "
@@ -4450,7 +4479,7 @@ int main(int argc, char **argv) {
     return run_headless_raw(output, eval_source, eval_file, agent_report, width,
                             height, frames, middle_orbit_test,
                             editor_panels_test, antialiasing_transition_test,
-                            test_matcap, test_no_sun, test_obj_async_path);
+                            test_matcap, test_no_sun, test_obj_async_path, script_only);
   }
   const char *bench_frames_env = getenv("OBSIDIAN_BENCHMARK_FRAMES");
   bool benchmark_enabled = bench_frames_env != NULL;

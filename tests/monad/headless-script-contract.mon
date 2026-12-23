@@ -1,0 +1,5 @@
+;;; Invoked once per frame without defining a camera policy.
+(module Main)
+
+(define (obsidian_script_step [frame : Int] -> Int)
+  (if (and (>= frame 0) (< frame 3)) 0 17))

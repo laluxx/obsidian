@@ -1,0 +1,38 @@
+;;; live-publication.mon --- Source-publication-safe game callbacks The compiled module is the unit of publication.
+
+:author Laluxx
+:version 0.1.0
+:keywords obsidian engine live-publication
+
+;;; Commentary:
+
+The compiled module is the unit of publication. Registering `on-frame!`
+or `bind-key!` during loading stages the host change until MonadC reports
+native publication success. On a rejected load, the previous bindings stay.
+Integration gate: this file requires actual compiled Monad execution.
+
+;;; Code:
+(define (describe-current-frame f)
+  (list (frame-number f)
+        (frame-delta f)
+        (frame-width f)
+        (frame-height f)))
+
+(define (sample-frame-step f)
+  ;; Only performs scene mutations at an active runtime callback, not while
+  ;; a new image is being compiled/published.
+  (camera-move! (camera)
+                (* 0.1 (frame-delta f))
+                0.0 0.0))
+
+(define (sample-mesh-command)
+  ;; Binding is replaced together with its compiler publication generation.
+  (mesh-name (mesh 0)))
+
+(on-frame! sample-frame-step)
+(bind-key! "C-c m" sample-mesh-command)
+
+;; Cycle 19: compiler-language inspection of host publication health.
+;; The numbers are engine admission diagnostics, not a QTT certificate.
+(define (binding-publication-health)
+  (list (binding-commits) (binding-rejections)))

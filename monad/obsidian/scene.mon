@@ -1,0 +1,72 @@
+;;; scene.mon --- Experimental host-object module, pending the MonadC compiled-image vs object-space dynamic-binding integration gate O...
+
+:author Laluxx
+:version 0.1.0
+:keywords obsidian engine scene
+
+;;; Commentary:
+
+vs object-space dynamic-binding integration gate OBS-C005.
+scene.mon — Monad-facing, live Obsidian scene operations
+The engine owns scene storage.  Foreign values are borrowed, typed,
+generation checked references and must never be treated as raw pointers.
+
+;;; Code:
+(define (obsidian-scene)
+  (scene))
+
+(define (obsidian-node-count)
+  (obs-scene-node-count (obsidian-scene)))
+
+(define (obsidian-node-name index)
+  (obs-scene-node-name (obsidian-scene) index))
+
+(define (obsidian-node-parent index)
+  (obs-scene-node-parent (obsidian-scene) index))
+
+(define (obsidian-node-visible? index)
+  (obs-scene-node-visible? (obsidian-scene) index))
+
+;;; Cycle 2: borrowed node handles expire on scene structural mutation.
+
+(define (obsidian-node index)
+  (node index))
+
+(define (obsidian-node-label index)
+  (node-name (obsidian-node index)))
+
+(define (obsidian-set-node-ui-visible index visible)
+  (node-visible! (obsidian-node index) visible))
+
+(define (obsidian-mesh-count)
+  (mesh-count (obsidian-scene)))
+
+;;; Cycle 47: frame-scoped, live scene queries for Monad policies.
+;; These helpers keep iteration and name lookup in Monad. The host returns
+;; borrowed handles; do not retain them past the active frame or structural
+;; scene mutation.
+(define (obsidian-frame-mesh-count current-frame)
+  (frame-scene-mesh-count (frame-scene current-frame)))
+
+(define (obsidian-frame-mesh current-frame index)
+  (frame-scene-mesh (frame-scene current-frame) index))
+
+(define (obsidian-frame-mesh-index-by-name-from live-scene name index count)
+  (if (>= index count)
+      -1
+      (let ([candidate (frame-scene-mesh live-scene index)])
+        (if (= (mesh-name candidate) name)
+            index
+            (obsidian-frame-mesh-index-by-name-from
+              live-scene name (+ index 1) count)))))
+
+(define (obsidian-frame-mesh-index-by-name current-frame name)
+  (let* ([live-scene (frame-scene current-frame)]
+         [count (frame-scene-mesh-count live-scene)])
+    (obsidian-frame-mesh-index-by-name-from live-scene name 0 count)))
+
+(define (obsidian-frame-mesh-world-position current-frame index)
+  (let ([view (mesh-transform (obsidian-frame-mesh current-frame index))])
+    '((transform-x view)
+      (transform-y view)
+      (transform-z view))))

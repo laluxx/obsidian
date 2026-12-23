@@ -1,0 +1,22 @@
+;;; input.mon --- sampled input, no GPU or physics mutation.
+
+:author Laluxx
+:version 0.1.0
+:keywords obsidian engine input
+
+;;; Commentary:
+
+Experimental dynamic object-space API until OBS-C005 is integrated.
+
+;;; Code:
+(define (obsidian-key-held? code)
+  (obs-key-down? code))
+
+(define (obsidian-pointer-x)
+  (obs-cursor-x))
+
+(define (obsidian-pointer-y)
+  (obs-cursor-y))
+
+(define (obsidian-delta-milliseconds)
+  (obs-frame-delta-ms))

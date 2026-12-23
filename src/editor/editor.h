@@ -213,6 +213,15 @@ ColorPickerState *editor_color_picker(void);
 /* Reports whether an existing modal input owns editor key-to-character input.
  */
 bool editor_text_input_is_active(void);
+/* Owner-thread snapshot; query remains owned by the active search buffer. */
+typedef struct {
+    bool active;
+    const char *query;
+    int match_count;
+    int current_index;
+} ObsEditorSearchState;
+ObsEditorSearchState editor_search_state(void);
+
 /* Dispatches committed Unicode text to the active text-entry surface. */
 void editor_process_text_codepoint(uint32_t codepoint);
 /* Reports whether editor UI owns the current pointer location. */
@@ -253,6 +262,7 @@ bool hierarchy_select_additive_sdf(int index);
 
 /// File Manager API
 
+void file_manager_refresh(void);
 bool file_manager_navigate(const char *path);
 void file_manager_navigate_up(void);
 

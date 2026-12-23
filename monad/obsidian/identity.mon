@@ -1,0 +1,31 @@
+;;; identity.mon --- stable borrowed objects; no script-side allocation/free.
+
+:author Laluxx
+:version 0.1.0
+:keywords obsidian engine identity
+
+;;; Commentary:
+
+Host identity survives unrelated mesh/node compaction. The engine and
+Monad's nominal foreign-object space enforce type/lifetime validation.
+Stale references fail after the REFERENCED object itself is destroyed.
+REQUIRES live engine + actual MonadC foreign procedure integration.
+
+;;; Code:
+(define (describe-mesh m)
+  (mesh-name m))
+
+(define (describe-node n)
+  (node-name n))
+
+(define (mesh-current-slot m)
+  (mesh-index m))
+
+(define (node-current-slot n)
+  (node-index n))
+
+;; Example REPL session:
+;;   (define saved (mesh 0))
+;;   ; add an unrelated mesh, or remove a mesh preceding 'saved'
+;;   (mesh-current-slot saved)  ; resolves relocated object, not old C pointer
+;;   (mesh-visible? saved)

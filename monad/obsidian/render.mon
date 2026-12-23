@@ -1,0 +1,28 @@
+;;; render.mon --- Monad-level high-level renderer policy controls.
+
+:author Laluxx
+:version 0.1.0
+:keywords obsidian engine render
+
+;;; Commentary:
+
+Engine policy is borrowed, not raw VkDevice or command buffers.
+Compiled/dynamic bridge OBS-C005 still awaits proof.
+
+;;; Code:
+(define (obsidian-render-settings)
+  (let ([policy (render)])
+    '((render-ao? policy)
+      (render-ibl? policy)
+      (render-culling-frozen? policy))))
+
+;; These are live, session-only controls. They affect subsequent frames and
+;; do not expose pipelines, images, command buffers, or editor preferences.
+(define (obsidian-render-ao! enabled)
+  (render-ao! (render) enabled))
+
+(define (obsidian-render-ibl! enabled)
+  (render-ibl! (render) enabled))
+
+(define (obsidian-render-culling-frozen! enabled)
+  (render-culling-frozen! (render) enabled))

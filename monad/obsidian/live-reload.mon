@@ -1,0 +1,105 @@
+;;; live-reload.mon --- introspection of the embedded Monad image.
+
+:author Laluxx
+:version 0.1.0
+:keywords obsidian engine live-reload
+
+;;; Commentary:
+
+This is native Monad code, not a second scripting VM. The host procedures
+are implemented in src/monad/hotreload_api.c and share the REPL object space.
+A published image is not yet a QTT-verified transactional image; the
+runtime explicitly exposes its legacy publication phase.
+
+;;; Code:
+(define (live-generation)
+  (reload-generation))
+
+(define (live-ready?)
+  (= (reload-phase) 1))
+
+(define (live-loading?)
+  (= (reload-phase) 2))
+
+(define (live-rejected?)
+  (= (reload-phase) 3))
+
+(define (live-idle?)
+  (= (reload-active-calls) 0))
+
+(define (live-request!)
+  (reload!))
+
+(define (live-report)
+  (list (live-generation)
+        (reload-phase)
+        (reload-active-calls)
+        (reload-load-count)
+        (obs-reload-p95-us)
+        (obs-reload-p99-us)))
+
+;; Publication request scheduler is host-side. It never claims to contain
+;; independently compiled native candidates; MonadC remains authoritative.
+(define (publication-queue)
+  (list (publish-queued)
+        (publish-completed)
+        (publish-coalesced)
+        (publish-failed)
+        (publish-cancelled)))
+
+(define (publication-queue-idle?)
+  (= (publish-queued) 0))
+
+;; Source preparation happens off-thread; compiled Monad publication does not.
+;; These are observability predicates, not proof of QTT or a staged native image.
+(define (live-source-worker?)
+  (= (source-worker?) 1))
+
+(define (live-source-staged?)
+  (= (source-staged?) 1))
+
+;; Cycle 15: real owner-thread checkpoint profiling, not synthetic FPS data.
+;; Queue waiting and blocking execution are different costs; neither is GPU
+;; timestamp data. Use :latency in Obsidian's native REPL for a readable view.
+(define (publication-latency)
+  (list (publish-last-us)
+        (publish-p95-us)
+        (publish-p99-us)
+        (publish-wait-p95-us)
+        (publish-stalls)
+        (publish-budget-us)))
+
+(define (publication-latency-by-source)
+  (list (publish-boot-p95-us)
+        (publish-repl-p95-us)))
+
+(define (publication-over-budget?)
+  (> (publish-last-us) (publish-budget-us)))
+
+;; Cycle 16: independent thread-affine Monad compiler advisory analysis.
+;; This is not a native image, QTT authorization, or a publication veto.
+(define (source-preflight)
+  (list (preflight-status)
+        (preflight-diagnostics)
+        (preflight-us)))
+
+(define (source-preflight-accepted?)
+  (= (preflight-status) 1))
+
+;; Cycle 21: constant-memory, opt-in owner-thread dispatch CPU profiler.
+;; Numbers are conservative log2-nanosecond p95 bucket upper bounds.
+;; Does not claim to measure GPU time, actual native compilation, or QTT proof.
+(define (dispatch-profile-active?)
+  (= (dispatch-profile?) 1))
+
+(define (frame-dispatch-health)
+  (list (dispatch-frame-calls)
+        (dispatch-frame-failures)
+        (dispatch-frame-p95-ns)
+        (dispatch-frame-guest-p95-ns)))
+
+(define (camera-dispatch-health)
+  (list (dispatch-camera-calls)
+        (dispatch-camera-failures)
+        (dispatch-camera-p95-ns)
+        (dispatch-camera-guest-p95-ns)))

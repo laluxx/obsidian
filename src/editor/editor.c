@@ -2670,8 +2670,20 @@ static void editor_async_gltf_poll(void) {
        load = load->next) {
     if (!load->ticket)
       continue;
-    const ObsGltfAsyncStatus status =
+    ObsGltfAsyncStatus status =
         obs_gltf_async_poll(&load->owner, load->ticket);
+    if (status == OBS_GLTF_ASYNC_NEEDS_COOK) {
+      ObsSceneBuffer *buffer = obs_scene_buffer_for_scene(load->target);
+      ObsSceneBufferScope scope = {0};
+      if (buffer && load->source_path &&
+          obs_scene_buffer_scope_enter(buffer, &scope)) {
+        // The worker has joined without publishing. Cook on the owner thread
+        // in the destination buffer, including previews in another frame.
+        const bool loaded = load_gltf(load->source_path, load->target);
+        obs_scene_buffer_scope_leave(&scope);
+        status = loaded ? OBS_GLTF_ASYNC_PUBLISHED : OBS_GLTF_ASYNC_FAILED;
+      }
+    }
     if (status == OBS_GLTF_ASYNC_PUBLISHED) {
       ObsSceneBuffer *preview_buffer = obs_scene_buffer_for_scene(load->target);
       const bool is_preview =
@@ -8833,6 +8845,15 @@ void search_execute(void) {
   }
 }
 
+ObsEditorSearchState editor_search_state(void) {
+  return (ObsEditorSearchState){
+      .active = s_is_searching,
+      .query = s_search_input.text,
+      .match_count = s_search_match_count,
+      .current_index = s_search_current_idx,
+  };
+}
+
 void editor_search_insert_char(uint32_t codepoint) {
   if (obs_buffer_insert(&s_search_input, codepoint)) {
     search_execute();
@@ -9735,18 +9756,27 @@ static void editor_mesh_edit_render_overlay(void) {
   const float height = (float)context.drawExtent.height;
 
   if (editor.mesh_edit_selection_mode == 0) {
-    for (uint32_t vertex = 0; vertex < s_mesh_edit.vertex_count; ++vertex) {
-      vec2 point;
-      if (!editor_mesh_edit_project_vertex(vertex, point, NULL))
-        continue;
-      point[1] = height - point[1];
-      const bool is_selected = s_mesh_edit.selection[vertex] != 0;
-      const bool is_active =
-          is_selected && s_mesh_edit.active_element == (int)vertex;
-      const Color color = is_active ? active : selected_vertex;
-      circle2D(point, 3.1f,
-               is_selected ? vertex_outline : unselected_vertex_outline);
-      circle2D(point, 2.25f, is_selected ? color : unselected);
+    // Draw selected markers after their coincident unselected neighbours,
+    // and the active marker last.
+    for (int layer = 0; layer < 3; ++layer) {
+      for (uint32_t vertex = 0; vertex < s_mesh_edit.vertex_count; ++vertex) {
+        const bool selected = s_mesh_edit.selection[vertex] != 0;
+        const int vertex_layer = !selected ? 0
+            : s_mesh_edit.active_element == (int)vertex ? 2 : 1;
+        if (vertex_layer != layer)
+          continue;
+        vec2 point;
+        if (!editor_mesh_edit_project_vertex(vertex, point, NULL))
+          continue;
+        point[1] = height - point[1];
+        const bool is_selected = s_mesh_edit.selection[vertex] != 0;
+        const bool is_active =
+            is_selected && s_mesh_edit.active_element == (int)vertex;
+        const Color color = is_active ? active : selected_vertex;
+        circle2D(point, 3.1f,
+                 is_selected ? vertex_outline : unselected_vertex_outline);
+        circle2D(point, 2.25f, is_selected ? color : unselected);
+      }
     }
     return;
   }

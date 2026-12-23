@@ -1,0 +1,33 @@
+;;; lifecycle.mon --- native Monad syntax for live engine frame programs.
+
+:author Laluxx
+:version 0.1.0
+:keywords obsidian engine lifecycle
+
+;;; Commentary:
+
+No Elisp interpreter, no second dispatch runtime. Compile as Monad.
+This file provides syntactic sugar over the C-owned (on-frame!) capability.
+(every-frame f (camera-move! (camera) 0.0 0.0 (* (frame-delta f) 1.0)))
+Compiles to (on-frame! (lambda (f) (begin ...))).
+
+;;; Code:
+(define (every-frame [binding] . [body] -> Syntax)
+  (syntax-list
+    (syntax-symbol "on-frame!")
+    (syntax-lambda
+      (syntax-list binding)
+      (syntax-list-tail (quote (begin . body)))))
+
+;; Consistent borrowing syntax for long-lived engine objects.
+(define (with-camera [binding] . [body] -> Syntax)
+  (syntax-list
+    (syntax-symbol "let")
+    (syntax-list (syntax-list binding (syntax-list (syntax-symbol "camera"))))
+    (syntax-list-tail (quote (begin . body)))))
+
+(define (with-render [binding] . [body] -> Syntax)
+  (syntax-list
+    (syntax-symbol "let")
+    (syntax-list (syntax-list binding (syntax-list (syntax-symbol "render"))))
+    (syntax-list-tail (quote (begin . body)))))

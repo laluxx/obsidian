@@ -56,6 +56,7 @@ define editor-state
 ;;; Commands: pure policy over host state.
 
 (define (tour-start-command)
+  (interactive)
   (begin
     (selection-mesh! (editor-selection editor-state) 0)
     (editor-panel-open! inspector-panel t)
@@ -64,6 +65,7 @@ define editor-state
     (render-setting! skybox-setting t)))
 
 (define (tour-stop-command)
+  (interactive)
   (begin
     (selection-mesh! (editor-selection editor-state) -1)
     (editor-panel-open! inspector-panel f)

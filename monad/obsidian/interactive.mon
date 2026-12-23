@@ -1,0 +1,44 @@
+;;; interactive.mon --- Monad-side vocabulary for live Obsidian development.
+
+:author Laluxx
+:version 0.1.0
+:keywords obsidian engine interactive
+
+;;; Commentary:
+
+The engine is a client of Monad's native compiler and runtime; no C
+interpreter, fabricated QTT rules, or source evaluator is installed here.
+The expressions are intended for the real embedded Monad runner; tests
+that require such a runner remain explicitly integration-gated.
+
+;;; Code:
+(define (world-summary)
+  (let ([world (scene)])
+    (list (scene-node-count world)
+          (scene-mesh-count world)
+          (reload-generation))))
+
+(define (editing-ready?)
+  (and (= (reload-phase) 1)
+       (= (reload-active-calls) 0)))
+
+(define (live-statistics)
+  (list (reload-generation)
+        (reload-phase)
+        (obs-reload-p95-us)
+        (obs-reload-p99-us)))
+
+;; Compiler-owned image census, NOT a host-maintained refcount. In particular
+;; a temporarily elevated count can represent an executing generation pin.
+(define (native-image-health)
+  (list (native-image-count)
+        (reload-generation)
+        (reload-active-calls)))
+
+;; The frame compiler/runtime APIs are still synchronous in this cycle.
+;; This is deliberately diagnostic, not a promise of frame-safe async compile.
+(define (live-development-health)
+  (list (editing-ready?)
+        (native-image-health)
+        (obs-reload-p95-us)
+        (obs-reload-p99-us)))

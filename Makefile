@@ -35,6 +35,9 @@ MONADC_LIB = $(MONADC_ROOT)/build/lib
 MONADC_DEP_OBJECT ?= $(MONADC_ROOT)/build/obj/debug/compiler/src/dep.o
 MONADC_INTERNAL_FLAGS = -iquote $(MONADC_ROOT)/src -iquote $(MONADC_ROOT)/src/tooling
 MONADC_LLVM_FLAGS = $(shell llvm-config --ldflags --libs core orcjit native passes --system-libs 2>/dev/null)
+MONADC_LINK_INPUTS = $(MONADC_DEP_OBJECT) $(MONADC_LIB)/libmonad-live.a \
+	$(MONADC_LIB)/libmonad.a $(MONADC_LIB)/libmonad-embed.so \
+	$(MONADC_LIB)/libmonad-compiler.so
 MONADC_LIVE_LINK = $(MONADC_DEP_OBJECT) \
 	$(MONADC_LIB)/libmonad-live.a $(MONADC_LIB)/libmonad.a \
 	-pthread -lreadline -lgmp -lclang $(MONADC_LLVM_FLAGS)
@@ -147,7 +150,7 @@ $(LIB_OBJECTS) $(MAIN_OBJECT): %.o: %.c $(SPV_HEADERS) $(FONT_HEADERS)
 -include $(DEPFILES)
 
 # Build executable by linking all objects directly
-$(EXECUTABLE): Makefile $(ALL_OBJECTS) $(JOLTC_STATIC)
+$(EXECUTABLE): Makefile $(ALL_OBJECTS) $(JOLTC_STATIC) $(MONADC_LINK_INPUTS)
 	$(CC) $(ALL_OBJECTS) -o $@ $(LDFLAGS)
 
 # Static library (optional, for distribution)
@@ -155,7 +158,7 @@ $(LIB_NAME).a: $(LIB_OBJECTS)
 	ar rcs $@ $(LIB_OBJECTS)
 
 # Shared library (optional, for distribution)
-$(LIB_NAME).so: $(LIB_OBJECTS) $(JOLTC_STATIC) $(JOLT_STATIC)
+$(LIB_NAME).so: $(LIB_OBJECTS) $(JOLTC_STATIC) $(JOLT_STATIC) $(MONADC_LINK_INPUTS)
 	$(CC) -shared -o $@ $(LIB_OBJECTS) $(LDFLAGS)
 
 # Build both libraries
@@ -267,7 +270,7 @@ $(TEST_BUILD)/headless-job: tests/native/headless_job.c src/app/headless_job.c s
 	$(CC) $(TEST_NATIVE_CFLAGS) -Isrc/app -Isrc/core \
 		tests/native/headless_job.c src/app/headless_job.c src/core/atomic_file.c -o $@
 
-.PHONY: test test-native test-monad test-frame test-all bench-font test-tooling test-editor-keymaps test-headless-editor-keymaps test-editor-window-manager test-scene-modeline-format
+.PHONY: test-headless-script test test-native test-monad test-frame test-all bench-font test-tooling test-editor-keymaps test-headless-editor-keymaps test-editor-window-manager test-scene-modeline-format
 
 $(TEST_BUILD)/buffer: tests/native/buffer.c src/editor/buffer.c src/editor/buffer.h
 	@mkdir -p $(TEST_BUILD)
@@ -1007,6 +1010,9 @@ test-headless-middle-orbit: $(EXECUTABLE)
 test-editor-keymaps:
 	monad test tests/monad/editor-keymaps-contract.mon
 
+test-headless-script: $(EXECUTABLE)
+	python3 tests/run_headless_script.py
+
 test-headless-editor-keymaps: $(EXECUTABLE)
 	@mkdir -p $(TEST_BUILD)
 	env -u OBSIDIAN_MONAD_BOOT \
@@ -1070,7 +1076,7 @@ test-frame:
 test: test-native test-tooling test-editor-keymaps
 	@python3 tests/tooling/test_rgba_png.py
 	@if [ "$(OBSIDIAN_GPU_TESTS)" = 1 ]; then \
-	  $(MAKE) --no-print-directory test-headless-editor-keymaps test-headless-editor-materials || exit $$?; \
+	  $(MAKE) --no-print-directory test-headless-editor-keymaps test-headless-editor-materials test-headless-script || exit $$?; \
 	else \
 	  printf '%s\n' 'SKIP: headless editor Vulkan surfaces; run make test OBSIDIAN_GPU_TESTS=1'; \
 	fi

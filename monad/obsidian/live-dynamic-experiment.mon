@@ -1,0 +1,19 @@
+;;; live-dynamic-experiment.mon --- Experimental dynamic host API:
+
+:author Laluxx
+:version 0.1.0
+:keywords obsidian engine live-dynamic-experiment
+
+;;; Commentary:
+
+Experimental dynamic host API: this is NOT a verified compiled Monad
+module, because MonadC's compiled module image may not resolve dynamic
+object-space procedures.  Use it only after OBS-C005 proves that bridge.
+
+;;; Code:
+(define (obsidian-demo-step)
+  (let ([cam (obs-current-camera)])
+    (obs-camera-set-position
+     cam (+ (obs-camera-x cam) 0.5) (obs-camera-y cam) (obs-camera-z cam))))
+
+(obs-bind-key "C-M-k" obsidian-demo-step)

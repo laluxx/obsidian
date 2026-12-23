@@ -1,0 +1,24 @@
+;;; live-demo.mon --- directly native, compiled Monad camera policy.
+
+:author Laluxx
+:version 0.1.0
+:keywords obsidian engine live-demo
+
+;;; Commentary:
+
+live-demo.mon — directly native, compiled Monad camera policy.
+This is a genuine compiled Monad function, not an interpreted C callback.
+Start: OBSIDIAN_MONAD_BOOT=monad/obsidian/live-demo.mon ./obsidian
+Press C-M-<right> to apply the step. Edit 500 to another Int and press F5.
+
+;;; Code:
+(module Main)
+
+(define (obsidian_camera_step_mm [current : Int] -> Int)
+  (+ current 500))
+
+(define (obsidian_middle_orbit_yaw_urad [delta_millipixels : Int] -> Int)
+  (* delta_millipixels 10))
+
+(define (obsidian_middle_orbit_pitch_urad [delta_millipixels : Int] -> Int)
+  (* delta_millipixels 10))

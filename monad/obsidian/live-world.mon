@@ -1,0 +1,40 @@
+;;; live-world.mon --- small gameplay/editor policies in native Monad.
+
+:author Laluxx
+:version 0.1.0
+:keywords obsidian engine live-world
+
+;;; Commentary:
+
+Read-only by default. Load language.mon first to use with-mesh macros.
+This file is a program fragment; it is NOT proof of the embed object-space
+bridge on the current MonadC toolchain.
+
+;;; Code:
+(define (world-summary)
+  (let ([world (scene)])
+    '((node-count world)
+      (mesh-count world)
+      (sdf-count world)
+      (gltf-count world))))
+
+(define (mesh-snapshot index)
+  (let ([m (mesh index)])
+    '((mesh-name m)
+      (mesh-index m)
+      (mesh-visible? m)
+      (mesh-material-index m))))
+
+(define (toggle-mesh index)
+  (let ([m (mesh index)])
+    (mesh-visible! m (not (mesh-visible? m)))))
+
+(define (orbit-look yaw pitch)
+  (camera-angles! (camera) yaw pitch))
+
+(define (move-camera-right amount)
+  (camera-move! (camera) amount 0.0 0.0))
+
+;; Macro spelling after loading language.mon:
+;; (with-mesh m 0 (mesh-visible! m True))
+;; (with-scene world (mesh-count world))

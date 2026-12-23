@@ -1,0 +1,36 @@
+;;; orderless.mon --- Monad-owned per-command completion history.
+
+;;; :author Laluxx
+;;; :version 0.1.0
+;;; :keywords obsidian engine orderless history
+
+;;; Commentary:
+
+;; Candidate history is isolated by completion context. Re-recording a pick
+;; moves it to the front. The C host supplies only the current context and
+;; persists the returned immutable list.
+
+;;; Code:
+(define vertico-completion-history
+  (list))
+
+(define (completion-history-without context candidate entries)
+  (if (null? entries)
+      (list)
+      (let ([entry-context (head entries)]
+            [entry-candidate (head (tail entries))]
+            [rest (tail (tail entries))])
+        (if (and (equal? context entry-context)
+                 (equal? candidate entry-candidate))
+            (completion-history-without context candidate rest)
+            (prepend entry-context
+                     (prepend entry-candidate
+                              (completion-history-without context candidate rest)))))))
+
+(define (completion-history-record context candidate entries)
+  (prepend context
+           (prepend candidate
+                    (completion-history-without context candidate entries))))
+
+(define (obsidian-orderless-score query candidate)
+  (vertico-orderless-score query candidate))

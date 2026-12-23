@@ -1,0 +1,24 @@
+;;; editor-orbit.mon --- Monad-owned middle-drag orbit policy.
+
+:author Laluxx
+:version 0.1.0
+:keywords obsidian engine editor-orbit
+
+;;; Commentary:
+
+;; Monad-owned middle-drag orbit policy. GLFW and camera storage stay in the
+;; engine host; screen-space direction and sensitivity live in this module.
+
+;;; Code:
+(module Main)
+
+(define (obsidian_camera_step_mm [current : Int] -> Int)
+  current)
+
+;; Cursor deltas arrive in thousandths of a pixel. One pixel is 0.01 radians;
+;; positive screen Y (dragging down) therefore raises the orbit camera.
+(define (obsidian_middle_orbit_yaw_urad [delta_millipixels : Int] -> Int)
+  (* delta_millipixels 10))
+
+(define (obsidian_middle_orbit_pitch_urad [delta_millipixels : Int] -> Int)
+  (* delta_millipixels 10))
