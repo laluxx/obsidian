@@ -105,6 +105,17 @@ static void test_v2(void) {
     assert(!omdl_cache_layout_v2(f,MAGIC,sizes,source,abi+1,&l));
     assert(memcmp(&l,&sentinel,sizeof l)==0);
     fclose(f);
+    /* Long inputs take another path than short ones; both must agree at every
+     * length, alignment and starting value. */
+    unsigned char noise[1100];
+    for (size_t i=0;i<sizeof noise;++i) noise[i]=(unsigned char)(i*i*7u+i*31u+(i>>3));
+    for (size_t from=0; from<17; ++from)
+        for (size_t n=0; n<=1024; n+=(n<200?1:37)) {
+            const uint64_t start=from*UINT64_C(0x9e3779b97f4a7c15);
+            uint64_t slow=start;
+            for (size_t i=0;i<n;++i) slow=omdl_cache_digest_bytes(slow,noise+from+i,1);
+            assert(omdl_cache_digest_bytes(start,noise+from,n)==slow);
+        }
     assert(omdl_cache_digest_bytes(0,"123456789",9)==UINT64_C(0x6c40df5f0b497347));
     assert(omdl_cache_digest_size(123,456)!=omdl_cache_digest_size(123,457));
     assert(omdl_cache_abi_tag(sizes,extra,3)!=omdl_cache_abi_tag(sizes,extra,2));

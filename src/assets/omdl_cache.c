@@ -3,6 +3,9 @@
 #include <limits.h>
 #include <stdalign.h>
 #include <string.h>
+#if defined(__x86_64__)
+#include <immintrin.h>
+#endif
 
 /// Layout validation
 static uint32_t section_count(const OmdlHeader *h, OmdlSection section) {
@@ -156,14 +159,54 @@ static const uint64_t crc64_table[256] = {
 };
 static const unsigned char omdl_v2_magic[8] = {'O','M','D','L','2',0,0,0};
 
+static uint64_t digest_by_table(uint64_t crc, const unsigned char *p, size_t count) {
+    while (count--)
+        crc = (crc << 8) ^ crc64_table[(unsigned)(crc >> 56) ^ *p++];
+    return crc;
+}
+
+#if defined(__x86_64__)
+/* The same CRC by carry-less multiplication, some twenty times faster. A block
+ * moves n bits ahead when its halves are multiplied by x^(n+64) and x^n modulo
+ * the polynomial; the last 16 bytes left standing go through the table. */
+__attribute__((target("pclmul,ssse3")))
+static __m128i digest_fold(__m128i block, __m128i ahead) {
+    return _mm_xor_si128(_mm_clmulepi64_si128(block, ahead, 0x11),
+                         _mm_clmulepi64_si128(block, ahead, 0x00));
+}
+
+__attribute__((target("pclmul,ssse3")))
+static uint64_t digest_by_folding(uint64_t crc, const unsigned char *p, size_t count) {
+    const __m128i swap = _mm_set_epi8(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15);
+    const __m128i by_four = _mm_set_epi64x((long long)UINT64_C(0xddf4b6981205b83f),
+                                           (long long)UINT64_C(0x5f6843ca540df020));
+    const __m128i by_one = _mm_set_epi64x((long long)UINT64_C(0x4eb938a7d257740e),
+                                          (long long)UINT64_C(0x05f5c3c7eb52fab6));
+#define LOAD(i) _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(const void *)(p + (i) * 16)), swap)
+    __m128i lane[4] = {LOAD(0), LOAD(1), LOAD(2), LOAD(3)};
+    lane[0] = _mm_xor_si128(lane[0], _mm_set_epi64x((long long)crc, 0));
+    for (p += 64, count -= 64; count >= 64; p += 64, count -= 64)
+        for (int i = 0; i < 4; ++i)
+            lane[i] = _mm_xor_si128(digest_fold(lane[i], by_four), LOAD(i));
+    __m128i left = lane[0];
+    for (int i = 1; i < 4; ++i)
+        left = _mm_xor_si128(digest_fold(left, by_one), lane[i]);
+    for (; count >= 16; p += 16, count -= 16)
+        left = _mm_xor_si128(digest_fold(left, by_one), LOAD(0));
+#undef LOAD
+    unsigned char tail[16];
+    _mm_storeu_si128((__m128i *)(void *)tail, _mm_shuffle_epi8(left, swap));
+    return digest_by_table(digest_by_table(0, tail, sizeof tail), p, count);
+}
+#endif
+
 uint64_t omdl_cache_digest_bytes(uint64_t crc, const void *bytes, size_t count) {
     if (!bytes) return crc; /* callers reject nonzero missing source buffers */
-    const unsigned char *p = bytes;
-    while (count--) {
-        unsigned index = (unsigned)(crc >> 56) ^ *p++;
-        crc = (crc << 8) ^ crc64_table[index];
-    }
-    return crc;
+#if defined(__x86_64__)
+    if (count >= 128 && __builtin_cpu_supports("pclmul") && __builtin_cpu_supports("ssse3"))
+        return digest_by_folding(crc, bytes, count);
+#endif
+    return digest_by_table(crc, bytes, count);
 }
 
 uint64_t omdl_cache_digest_size(uint64_t crc, uint64_t value) {
@@ -192,7 +235,7 @@ static uint64_t get64(const unsigned char *p) {
 /* Chunked streaming: no payload-size allocation, output published on success. */
 static bool digest_segment(FILE *f, long start, uint64_t bytes, uint64_t *out) {
     if (!f || !out || start < 0 || fseek(f,start,SEEK_SET) != 0) return false;
-    unsigned char chunk[16384];
+    unsigned char chunk[65536];
     uint64_t crc=0;
     while (bytes) {
         size_t size = bytes < sizeof chunk ? (size_t)bytes : sizeof chunk;
@@ -208,7 +251,7 @@ bool omdl_cache_digest_file(const char *path, uint64_t *out) {
     if (!path || !out) return false;
     FILE *f=fopen(path,"rb");
     if (!f) return false;
-    unsigned char chunk[16384];
+    unsigned char chunk[65536];
     uint64_t crc=0, total=0;
     size_t n;
     while ((n=fread(chunk,1,sizeof chunk,f)) != 0) {
