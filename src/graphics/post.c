@@ -1,4 +1,5 @@
 /// post — lens, atmosphere and tone mapping between the scene and the screen
+#include "exposure.h"
 #include "post.h"
 #include "camera.h"
 #include "gpu_util.h"
@@ -56,7 +57,8 @@ static VkPipeline s_pipelines[PASS_COUNT];
 static VkDescriptorSetLayout s_set_layout;
 static VkPipelineLayout s_layout;
 static VkSampler s_sampler;
-static float s_adapted, s_metered, s_elapsed;
+static ObsExposure s_eye;
+static float s_elapsed;
 static uint32_t s_frame;
 static float s_distances[OBS_FOCUS_POINTS];
 static bool s_measured;
@@ -303,7 +305,7 @@ void obs_post_shutdown(VulkanContext *ctx) {
   s_layout = VK_NULL_HANDLE;
   s_set_layout = VK_NULL_HANDLE;
   s_sampler = VK_NULL_HANDLE;
-  s_adapted = s_metered = 0.0f;
+  s_eye = (ObsExposure){0};
   s_measured = false;
 }
 
@@ -321,23 +323,16 @@ static void read_meter(struct ObsPost *post, uint32_t f) {
   const _Float16 *rgba = post->meter[f].mapped;
   float sum = 0.0f;
   for (uint32_t i = 0; i < texels; ++i, rgba += 4)
-    sum += log2f(0.2126f * (float)rgba[0] + 0.7152f * (float)rgba[1] +
-                 0.0722f * (float)rgba[2] + 1.0e-4f);
-  s_metered = sum / (float)texels;
-  if (isfinite(s_metered) && s_adapted == 0.0f)
-    s_adapted = s_metered;
+    sum += obs_exposure_texel((float)rgba[0], (float)rgba[1], (float)rgba[2]);
+  obs_exposure_measured(&s_eye, sum / (float)texels);
 }
 
 static float exposure(void) {
-  if (!postSettings.auto_exposure || !isfinite(s_metered) || s_metered == 0.0f)
+  if (!postSettings.auto_exposure)
     return postSettings.exposure;
-  /* Eyes adjust to brightness faster than to the dark. */
-  const float speed = s_metered > s_adapted ? 2.6f : 1.2f;
-  s_adapted += (s_metered - s_adapted) * (1.0f - expf(-speed * s_elapsed));
+  const float settled = obs_exposure_settle(&s_eye, s_elapsed);
   s_elapsed = 0.0f;
-  /* Correct only part of the way, so dim rooms still read as dim. */
-  const float stops = fminf(fmaxf((-1.2f - s_adapted) * 0.55f, -1.6f), 1.5f);
-  return postSettings.exposure * exp2f(stops);
+  return postSettings.exposure * settled;
 }
 
 /// Recording
