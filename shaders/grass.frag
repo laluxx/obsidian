@@ -5,7 +5,7 @@
 layout(location = 0) in vec3 inPos;
 layout(location = 1) in vec3 inNormal;
 layout(location = 2) in vec4 inBlade;
-layout(location = 3) in flat uint inPetal;
+layout(location = 3) flat in uint inPetal;
 layout(location = 0) out vec4 outColor;
 
 layout(set = 0, binding = 0) uniform UBO {
@@ -16,58 +16,26 @@ layout(set = 0, binding = 0) uniform UBO {
     float time;
 } ubo;
 
-struct DirLight { vec4 direction; vec4 color; };
-struct PointLight { vec4 position; vec4 color; };
-layout(set = 3, binding = 0) uniform LightingUBO {
-    DirLight   sun;
-    PointLight pointLights[8];
-    int        pointLightCount;
-    float      ambientIntensity;
-    int        iblEnabled;
-    int        shadowsEnabled;
-    vec4       cameraPos;
-    mat4       cascadeSpace[4];
-    vec4       cascadeSplits;
-    mat4       cullSpace;
-    vec4       cullCameraPos;
-    mat4       prev_vp;
-    int        freezeCulling;
-    int        hzbValid;
-    int        multiViewCullingDisabled;
-    int        _pad2;
-    vec4       cascadeTexelWorld;
-    vec4       cascadeDepthRange;
-    vec4       shadowParams;
-    vec4       skyVolumeMin;
-    vec4       skyVolumeSize;
-    vec4       skyShade;
-} lighting;
-layout(set = 3, binding = 1) uniform samplerCube     irradianceMap;
-layout(set = 3, binding = 5) uniform sampler2DShadow shadowMap;
-layout(set = 3, binding = 9)  uniform sampler3D      skyVisibility;
-layout(set = 3, binding = 10) uniform sampler3D      skyBounce;
-
+#define LIGHTING_SET 3
+#include "lighting.glsl"
+#include "shadow_sampling.glsl"
 #include "sky_volume.glsl"
 
 // Blades overlap many times per pixel, so four jittered taps stand in for the
 // full penumbra search that ordinary surfaces use.
 float bladeShadow(vec3 p) {
     float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-    for (int c = 0; c < 4; c++) {
-        vec3 s = (lighting.cascadeSpace[c] * vec4(p, 1.0)).xyz;
-        if (max(abs(s.x), abs(s.y)) > 0.97) continue;
-        if (s.z >= 1.0) return 1.0;
-        vec2  uv  = (s.xy * 0.5 + 0.5) * 0.5 + vec2(c & 1, c >> 1) * 0.5;
-        float bias = 1.5 * lighting.cascadeTexelWorld[c] / lighting.cascadeDepthRange[c];
-        float lit = 0.0;
-        for (int i = 0; i < 4; i++) {
-            float a = (float(i) + noise) * 1.5707963;
-            lit += textureLod(shadowMap, vec3(uv + vec2(cos(a), sin(a)) * 1.8 * lighting.shadowParams.y,
-                                              s.z - bias), 0.0);
-        }
-        return mix(1.0, lit * 0.25, lighting.shadowParams.w);
+    int   c;
+    vec3  s = shadowAtlas(p, c);
+    if (s.z >= 1.0) return 1.0;
+    float bias = 1.5 * lighting.cascadeTexelWorld[c] / lighting.cascadeDepthRange[c];
+    float lit = 0.0;
+    for (int i = 0; i < 4; i++) {
+        float a = (float(i) + noise) * 1.5707963;
+        lit += textureLod(shadowMap, vec3(s.xy + vec2(cos(a), sin(a)) * 1.8 * lighting.shadowParams.y,
+                                          s.z - bias), 0.0);
     }
-    return 1.0;
+    return mix(1.0, lit * 0.25, lighting.shadowParams.w);
 }
 
 /// Shader entry

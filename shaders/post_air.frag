@@ -3,30 +3,9 @@
 #extension GL_GOOGLE_include_directive : require
 #include "post_common.glsl"
 
-struct DirLight { vec4 direction; vec4 color; };
-struct PointLight { vec4 position; vec4 color; };
-layout(set = 1, binding = 0) uniform LightingUBO {
-    DirLight   sun;
-    PointLight pointLights[8];
-    int        pointLightCount;
-    float      ambientIntensity;
-    int        iblEnabled;
-    int        shadowsEnabled;
-    vec4       cameraPos;
-    mat4       cascadeSpace[4];
-    vec4       cascadeSplits;
-    mat4       cullSpace;
-    vec4       cullCameraPos;
-    mat4       prev_vp;
-    int        freezeCulling;
-    int        hzbValid;
-    int        multiViewCullingDisabled;
-    int        _pad2;
-    vec4       cascadeTexelWorld;
-    vec4       cascadeDepthRange;
-    vec4       shadowParams;
-} lighting;
-layout(set = 1, binding = 5) uniform sampler2DShadow shadowMap;
+#define LIGHTING_SET 1
+#include "lighting.glsl"
+#include "shadow_sampling.glsl"
 
 layout(push_constant) uniform AirPush {
     vec4 right;   // camera basis in world space, scaled to the view edge
@@ -38,7 +17,10 @@ layout(push_constant) uniform AirPush {
     float density;
 } pc;
 
-const int   STEPS = 20;
+#ifndef SHAFT_STEPS
+#define SHAFT_STEPS 20
+#endif
+const int   STEPS = SHAFT_STEPS;
 const float REACH = 36.0;
 
 float viewDistance(vec2 uv) {
@@ -50,17 +32,14 @@ vec3 ray(vec2 uv) { // unit view depth
 }
 // A 4x4 tile the composite's 4x4 filter averages away exactly.
 float bayer(ivec2 p) {
-    const float tile[16] = float[16](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
+    const float tile[16] = float[16](
+        0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
     return (tile[(p.y & 3) * 4 + (p.x & 3)] + 0.5) / 16.0;
 }
 float sunlit(vec3 p) {
-    for (int c = 0; c < 4; c++) {
-        vec3 s = (lighting.cascadeSpace[c] * vec4(p, 1.0)).xyz;
-        if (max(abs(s.x), abs(s.y)) > 0.97) continue;
-        if (s.z >= 1.0) return 1.0;
-        return textureLod(shadowMap, vec3((s.xy * 0.5 + 0.5) * 0.5 + vec2(c & 1, c >> 1) * 0.5, s.z), 0.0);
-    }
-    return 1.0;
+    int  c;
+    vec3 s = shadowAtlas(p, c);
+    return s.z >= 1.0 ? 1.0 : textureLod(shadowMap, s, 0.0);
 }
 float shafts(vec3 dir, float distance_, float noise) {
     if (pc.eye.w <= 0.0 || lighting.sun.color.w <= 0.0 || lighting.shadowsEnabled == 0) return 0.0;

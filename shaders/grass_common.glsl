@@ -27,10 +27,7 @@ layout(push_constant) uniform GrassPush {
     vec4  visitor; // xyz, radius
 } pc;
 
-const int BLADES_PER_GROUP = 32;
-const int GROUPS_PER_PATCH = 4;
-
-struct GrassPayload { uint groups[32 * GROUPS_PER_PATCH]; };
+struct GrassPayload { uint groups[32 * 4]; };
 
 vec2 grassSample(vec2 xz) {
     vec2  p = clamp((xz - pc.origin) / pc.cell, vec2(0.0), vec2(pc.size - 1u) - 1e-3);
@@ -39,10 +36,4 @@ vec2 grassSample(vec2 xz) {
     uint  a = i.y * pc.size.x + i.x;
     return mix(mix(pc.grid.samples[a],              pc.grid.samples[a + 1u], f.x),
                mix(pc.grid.samples[a + pc.size.x],  pc.grid.samples[a + pc.size.x + 1u], f.x), f.y);
-}
-
-// Blades a patch keeps at a distance. Fewer, wider blades cover the same area.
-float grassCount(float dist) {
-    float keep = mix(1.0, 0.09, smoothstep(5.0, 38.0, dist));
-    return float(BLADES_PER_GROUP * GROUPS_PER_PATCH) * keep;
 }

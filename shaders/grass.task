@@ -5,6 +5,7 @@
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_GOOGLE_include_directive : require
 #include "grass_common.glsl"
+#include "grass_blade.glsl"
 
 layout(local_size_x = 8, local_size_y = 4, local_size_z = 1) in;
 

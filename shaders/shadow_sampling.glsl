@@ -1,9 +1,10 @@
 /// shadow_sampling.glsl — cascaded directional shadow lookup
-// Shared by pbr.frag and sdf.frag. The includer must first declare
-// `lighting` (LightingUBO), `shadowMap` (comparison) and `shadowDepthMap`.
+// The includer must first include lighting.glsl.
 
-const int   SHADOW_BLOCKER_TAPS = 16;
-const int   SHADOW_FILTER_TAPS  = 32;
+#ifndef SHADOW_FILTER_TAPS
+#define SHADOW_BLOCKER_TAPS 16
+#define SHADOW_FILTER_TAPS  32
+#endif
 const float SHADOW_MIN_RADIUS   = 1.5;  // texels
 const float SHADOW_MAX_RADIUS   = 40.0; // texels
 
@@ -18,12 +19,28 @@ vec2 shadowVogel(int i, int count, float phi) {
     return r * vec2(cos(theta), sin(theta));
 }
 
+vec2 shadowTile(int cascade) {
+    return vec2(cascade % SHADOW_GRID, cascade / SHADOW_GRID) / float(SHADOW_GRID);
+}
+
+// For things too small or too many for a penumbra: atlas position and depth of a
+// point in the finest map that holds it, z >= 1 where nothing can shade it.
+vec3 shadowAtlas(vec3 p, out int cascade) {
+    for (cascade = 0; cascade < SHADOW_CASCADES; cascade++) {
+        vec3 s = (lighting.cascadeSpace[cascade] * vec4(p, 1.0)).xyz;
+        if (max(abs(s.x), abs(s.y)) <= 0.97)
+            return vec3((s.xy * 0.5 + 0.5) / float(SHADOW_GRID) + shadowTile(cascade), s.z);
+    }
+    cascade = 0;
+    return vec3(0.0, 0.0, 1.0);
+}
+
 float sampleShadowCascade(int cascade, vec3 worldPos, vec3 Ng, float NdotL) {
     mat4  M        = lighting.cascadeSpace[cascade];
     float texel    = lighting.cascadeTexelWorld[cascade];
     float range    = lighting.cascadeDepthRange[cascade];
     float atlasPx  = lighting.shadowParams.y; // 1 / atlas resolution
-    float tilePx   = 2.0 * atlasPx;           // 1 / tile resolution
+    float tilePx   = float(SHADOW_GRID) * atlasPx; // 1 / tile resolution
 
     // Offset along the geometric normal by a texel-proportional distance only:
     // small scenes keep contact shadows because no world-space constant exists.
@@ -45,9 +62,10 @@ float sampleShadowCascade(int cascade, vec3 worldPos, vec3 Ng, float NdotL) {
     dzduv *= min(1.0, maxSlope / max(slope, 1e-9));
 
     vec2 uv    = p.xy * 0.5 + 0.5;
-    vec2 tile  = vec2(cascade & 1, cascade >> 1) * 0.5;
+    const float SIDE = 1.0 / float(SHADOW_GRID);
+    vec2 tile  = shadowTile(cascade);
     vec2 lo    = tile + 1.5 * atlasPx;
-    vec2 hi    = tile + 0.5 - 1.5 * atlasPx;
+    vec2 hi    = tile + SIDE - 1.5 * atlasPx;
     float phi  = shadowNoise(gl_FragCoord.xy) * 6.28318531;
     float zRef = p.z - 0.5 * texel / range;
 
@@ -62,7 +80,7 @@ float sampleShadowCascade(int cascade, vec3 worldPos, vec3 Ng, float NdotL) {
         for (int i = 0; i < SHADOW_BLOCKER_TAPS; i++) {
             vec2  d = shadowVogel(i, SHADOW_BLOCKER_TAPS, phi) * search * tilePx;
             float z = textureLod(shadowDepthMap,
-                                 clamp(tile + (uv + d) * 0.5, lo, hi), 0.0).r;
+                                 clamp(tile + (uv + d) * SIDE, lo, hi), 0.0).r;
             if (z < zRef + dot(d, dzduv)) { sum += z; count += 1.0; }
         }
         if (count == 0.0) return 1.0;
@@ -74,7 +92,7 @@ float sampleShadowCascade(int cascade, vec3 worldPos, vec3 Ng, float NdotL) {
     float vis = 0.0;
     for (int i = 0; i < taps; i++) {
         vec2 d = shadowVogel(i, taps, phi) * radius * tilePx;
-        vis += textureLod(shadowMap, vec3(clamp(tile + (uv + d) * 0.5, lo, hi),
+        vis += textureLod(shadowMap, vec3(clamp(tile + (uv + d) * SIDE, lo, hi),
                                           zRef + dot(d, dzduv)), 0.0);
     }
     return vis / float(taps);
@@ -90,15 +108,15 @@ float shadowVisibility(vec3 worldPos, vec3 Ng, vec3 L) {
     // depth, so split viewports sharing one atlas resolve correctly too.
     const float BAND = 0.1;
     float vis = 1.0;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < SHADOW_CASCADES; i++) {
         vec2  c    = abs((lighting.cascadeSpace[i] * vec4(worldPos, 1.0)).xy);
-        float edge = max(c.x, c.y) + 2.0 * SHADOW_MAX_RADIUS * 2.0 * lighting.shadowParams.y;
+        float edge = max(c.x, c.y) + 2.0 * SHADOW_MAX_RADIUS * float(SHADOW_GRID) * lighting.shadowParams.y;
         if (edge >= 1.0) continue;
         vis = sampleShadowCascade(i, worldPos, Ng, NdotL);
         float blend = smoothstep(1.0 - BAND, 1.0, edge);
         if (blend > 0.0) {
             float next = 1.0; // past the last cascade shadows fade to lit
-            if (i < 3) next = sampleShadowCascade(i + 1, worldPos, Ng, NdotL);
+            if (i < SHADOW_CASCADES - 1) next = sampleShadowCascade(i + 1, worldPos, Ng, NdotL);
             vis = mix(vis, next, blend);
         }
         break;

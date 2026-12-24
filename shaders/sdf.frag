@@ -72,39 +72,8 @@ layout(set = 0, binding = 0) uniform UniformBufferObject {
 
 layout(set = 1, binding = 0) uniform sampler2D textures[];
 
-struct PointLight { vec4 position; vec4 color; };
-struct DirLight { vec4 direction; vec4 color; };
-layout(set = 3, binding = 0) uniform LightingUBO {
-    DirLight   sun;
-    PointLight pointLights[8];
-    int        pointLightCount;
-    float      ambientIntensity;
-    int        iblEnabled;
-    int        shadowsEnabled;
-    vec4       cameraPos;
-    mat4       cascadeSpace[4];
-    vec4       cascadeSplits;
-    mat4       cullSpace;
-    vec4       cullCameraPos;
-    mat4       prev_vp;
-    int        freezeCulling;
-    int        hzbValid;            // scalars: std140 int arrays stride 16 bytes
-    int        multiViewCullingDisabled;
-    int        _pad2;
-    vec4       cascadeTexelWorld; // world size of one shadow texel
-    vec4       cascadeDepthRange; // world length of shadow depth [0,1]
-    vec4       shadowParams;      // x=tan(half light angle) y=1/atlas z=PCSS w=strength
-    vec4       skyVolumeMin;
-    vec4       skyVolumeSize;
-    vec4       skyShade;          // rgb=share of sky light removed (night)
-} lighting;
-
-layout(set = 3, binding = 1) uniform samplerCube irradianceMap;
-layout(set = 3, binding = 2) uniform samplerCube prefilterMap;
-layout(set = 3, binding = 3) uniform sampler2D   brdfLUT;
-layout(set = 3, binding = 4) uniform samplerCube skyboxMap;
-layout(set = 3, binding = 5) uniform sampler2DShadow shadowMap;
-layout(set = 3, binding = 8) uniform sampler2D        shadowDepthMap;
+#define LIGHTING_SET 3
+#include "lighting.glsl"
 #include "shadow_sampling.glsl"
 
 /// PBR Lighting Functions
