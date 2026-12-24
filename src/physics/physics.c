@@ -1,6 +1,7 @@
 /// physics --- physics subsystem
 
 #include "physics.h"
+#include "physics_internal.h"
 #include "vulkan_setup.h"
 #include "scene.h"
 #include "context.h"
@@ -164,11 +165,9 @@ bool physics_rebuild_mesh(Mesh* m) {
     glm_vec3_sub(m->aabbMax, m->aabbMin, size);
     glm_vec3_scale(size, 0.5f, size);
 
-    vec3 scale = {
-        glm_vec3_norm((vec3){m->local_transform[0][0], m->local_transform[1][0], m->local_transform[2][0]}),
-        glm_vec3_norm((vec3){m->local_transform[0][1], m->local_transform[1][1], m->local_transform[2][1]}),
-        glm_vec3_norm((vec3){m->local_transform[0][2], m->local_transform[1][2], m->local_transform[2][2]})
-    };
+    vec3 scale;
+    mat4 rotation;
+    glm_decompose_rs(m->local_transform, rotation, scale);
 
     JPH_Shape* shape = NULL;
 
@@ -178,7 +177,9 @@ bool physics_rebuild_mesh(Mesh* m) {
         float hz = fmaxf(size[2] * scale[2], 0.01f);
         JPH_Vec3 extents = {hx, hy, hz};
 
-        JPH_BoxShapeSettings* box_settings = JPH_BoxShapeSettings_Create(&extents, JPH_DEFAULT_CONVEX_RADIUS);
+        /* Jolt rejects boxes thinner than their convex radius. */
+        const float radius = fminf(JPH_DEFAULT_CONVEX_RADIUS, 0.5f * fminf(hx, fminf(hy, hz)));
+        JPH_BoxShapeSettings* box_settings = JPH_BoxShapeSettings_Create(&extents, radius);
         shape = (JPH_Shape*)JPH_BoxShapeSettings_CreateShape(box_settings);
         JPH_ShapeSettings_Destroy((JPH_ShapeSettings*)box_settings);
     } else if (m->collider_type == 2) { // Sphere
@@ -194,10 +195,9 @@ bool physics_rebuild_mesh(Mesh* m) {
 
     JPH_RVec3 jph_pos = {m->local_transform[3][0], m->local_transform[3][1], m->local_transform[3][2]};
 
-    vec3 euler;
-    glm_euler_angles(m->local_transform, euler);
     versor q;
-    glm_euler_xyz_quat(euler, q);
+    glm_mat4_quat(rotation, q);
+    glm_quat_normalize(q);
     JPH_Quat jph_quat = {q[0], q[1], q[2], q[3]};
 
     JPH_BodyCreationSettings* body_settings = NULL;
@@ -229,7 +229,10 @@ bool physics_rebuild_mesh(Mesh* m) {
 void physics_step(float dt) {
     if (!physics_system || dt <= 0.0f) return;
 
-    JPH_PhysicsSystem_Update(physics_system, dt, 1, job_system);
+    /* A loading hitch must not become one enormous tunnelling step. */
+    dt = fminf(dt, 0.1f);
+    const int substeps = (int)fmaxf(ceilf(dt * 60.0f - 1.0e-3f), 1.0f);
+    JPH_PhysicsSystem_Update(physics_system, dt, substeps, job_system);
 
     JPH_BodyInterface* bi = JPH_PhysicsSystem_GetBodyInterface(physics_system);
     bool dirty = false;
@@ -256,11 +259,8 @@ void physics_step(float dt) {
             glm_quat_mat4(q, rot_mat);
             glm_mat4_mul(m->local_transform, rot_mat, m->local_transform);
 
-            vec3 scale = {
-                glm_vec3_norm((vec3){m->model[0][0], m->model[1][0], m->model[2][0]}),
-                glm_vec3_norm((vec3){m->model[0][1], m->model[1][1], m->model[2][1]}),
-                glm_vec3_norm((vec3){m->model[0][2], m->model[1][2], m->model[2][2]})
-            };
+            vec3 scale;
+            glm_decompose_scalev(m->model, scale);
             glm_scale(m->local_transform, scale);
 
             glm_mat4_copy(m->local_transform, m->model);
@@ -679,9 +679,9 @@ bool physics_body_set_active(void *candidate, bool active) {
     return true;
 }
 
-bool physics_raycast(const float origin[3], const float direction[3],
+static bool cast_ray(const float origin[3], const float direction[3],
                      float max_distance, float *distance,
-                     float position[3]) {
+                     float position[3], ObsSurface *surface) {
     if (!physics_system || !origin || !direction || !distance || !position ||
         !isfinite(max_distance) || max_distance <= 0.0f ||
         !isfinite(origin[0]) || !isfinite(origin[1]) ||
@@ -708,6 +708,32 @@ bool physics_raycast(const float origin[3], const float direction[3],
     position[0] = origin[0] + ray.x * hit.fraction;
     position[1] = origin[1] + ray.y * hit.fraction;
     position[2] = origin[2] + ray.z * hit.fraction;
+    if (surface) {
+        const uint64_t tag = JPH_BodyInterface_GetUserData(
+            JPH_PhysicsSystem_GetBodyInterface(physics_system), hit.bodyID);
+        *surface = tag < OBS_SURFACE_COUNT ? (ObsSurface)tag : OBS_SURFACE_STONE;
+    }
+    return true;
+}
+
+bool physics_raycast(const float origin[3], const float direction[3],
+                     float max_distance, float *distance,
+                     float position[3]) {
+    return cast_ray(origin, direction, max_distance, distance, position, NULL);
+}
+
+bool physics_raycast_surface(const float origin[3], const float direction[3],
+                             float max_distance, ObsSurface *surface) {
+    float distance, position[3];
+    return surface && cast_ray(origin, direction, max_distance, &distance,
+                               position, surface);
+}
+
+bool physics_mesh_set_surface(Mesh *mesh, ObsSurface surface) {
+    if (!physics_mesh_has_body(mesh)) return false;
+    JPH_BodyInterface_SetUserData(
+        JPH_PhysicsSystem_GetBodyInterface(physics_system),
+        mesh->physics_body_id, (uint64_t)surface);
     return true;
 }
 
@@ -730,4 +756,72 @@ bool physics_point_overlap_count(const float point[3], uint64_t *count) {
         query, &position, JPH_CollisionCollectorType_AllHit,
         physics_count_point_overlap, count, NULL, NULL, NULL, NULL);
     return true;
+}
+
+/// Static level geometry
+
+JPH_PhysicsSystem *physics_internal_system(void) { return physics_system; }
+
+static bool add_static_shape(JPH_Shape *shape, const float position[3],
+                             const float rotation[4], ObsSurface surface) {
+    if (!shape) return false;
+    const JPH_RVec3 pos = {position[0], position[1], position[2]};
+    const JPH_Quat quat = {rotation[0], rotation[1], rotation[2], rotation[3]};
+    JPH_BodyCreationSettings *settings = JPH_BodyCreationSettings_Create3(
+        shape, &pos, &quat, JPH_MotionType_Static, OBJ_LAYER_NON_MOVING);
+    bool added = false;
+    if (settings) {
+        JPH_BodyCreationSettings_SetFriction(settings, 0.7f);
+        JPH_BodyCreationSettings_SetUserData(settings, (uint64_t)surface);
+        added = JPH_BodyInterface_CreateAndAddBody(
+                    JPH_PhysicsSystem_GetBodyInterface(physics_system),
+                    settings, JPH_Activation_DontActivate) !=
+                UINT32_MAX /* cInvalidBodyID */;
+        JPH_BodyCreationSettings_Destroy(settings);
+    }
+    JPH_Shape_Destroy(shape);
+    return added;
+}
+
+bool physics_static_box_create(const float center[3],
+                               const float half_extent[3],
+                               const float rotation[4], ObsSurface surface) {
+    if (!physics_system || !center || !half_extent ||
+        !(half_extent[0] > 0.0f) || !(half_extent[1] > 0.0f) ||
+        !(half_extent[2] > 0.0f))
+        return false;
+    const float identity[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    const JPH_Vec3 half = {half_extent[0], half_extent[1], half_extent[2]};
+    /* Jolt rejects boxes thinner than their convex radius. */
+    const float thinnest = fminf(half.x, fminf(half.y, half.z));
+    const float radius = fminf(JPH_DEFAULT_CONVEX_RADIUS, thinnest * 0.5f);
+    return add_static_shape((JPH_Shape *)JPH_BoxShape_Create(&half, radius),
+                            center, rotation ? rotation : identity, surface);
+}
+
+bool physics_static_mesh_create(const float (*vertices)[3],
+                                uint32_t vertex_count, const uint32_t *indices,
+                                uint32_t index_count, ObsSurface surface) {
+    if (!physics_system || !vertices || !indices || !vertex_count ||
+        index_count < 3 || index_count % 3)
+        return false;
+    for (uint32_t i = 0; i < index_count; ++i)
+        if (indices[i] >= vertex_count) return false;
+    const uint32_t triangle_count = index_count / 3;
+    JPH_IndexedTriangle *triangles = calloc(triangle_count, sizeof(*triangles));
+    if (!triangles) return false;
+    for (uint32_t i = 0; i < triangle_count; ++i) {
+        triangles[i].i1 = indices[3 * i];
+        triangles[i].i2 = indices[3 * i + 1];
+        triangles[i].i3 = indices[3 * i + 2];
+    }
+    _Static_assert(sizeof(JPH_Vec3) == sizeof(float[3]), "packed vertices");
+    JPH_MeshShapeSettings *settings = JPH_MeshShapeSettings_Create2(
+        (const JPH_Vec3 *)vertices, vertex_count, triangles, triangle_count);
+    free(triangles);
+    if (!settings) return false;
+    JPH_Shape *shape = (JPH_Shape *)JPH_MeshShapeSettings_CreateShape(settings);
+    JPH_ShapeSettings_Destroy((JPH_ShapeSettings *)settings);
+    const float origin[3] = {0}, identity[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    return add_static_shape(shape, origin, identity, surface);
 }

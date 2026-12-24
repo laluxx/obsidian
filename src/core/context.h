@@ -67,6 +67,9 @@ typedef struct ObsWindow {
   VkImage multisampleColorImage[MAX_FRAMES_IN_FLIGHT];
   VkDeviceMemory multisampleColorMemory[MAX_FRAMES_IN_FLIGHT];
   VkImageView multisampleColorView[MAX_FRAMES_IN_FLIGHT];
+  VkImage multisampleSceneImage[MAX_FRAMES_IN_FLIGHT]; // linear light
+  VkDeviceMemory multisampleSceneMemory[MAX_FRAMES_IN_FLIGHT];
+  VkImageView multisampleSceneView[MAX_FRAMES_IN_FLIGHT];
   VkImage multisampleDepthImage[MAX_FRAMES_IN_FLIGHT];
   VkDeviceMemory multisampleDepthMemory[MAX_FRAMES_IN_FLIGHT];
   VkImageView multisampleDepthView[MAX_FRAMES_IN_FLIGHT];
@@ -83,6 +86,7 @@ typedef struct ObsWindow {
   VkImageView hzbMipViews[MAX_FRAMES_IN_FLIGHT][16];
   VkDescriptorSet hzbSets[MAX_FRAMES_IN_FLIGHT][16];
   VkDescriptorPool hzbDescriptorPool;
+  struct ObsPost *post; // owned by post.c
   uint32_t hzbMipCount;
   bool hzbValid[MAX_FRAMES_IN_FLIGHT];
 
@@ -303,13 +307,26 @@ typedef struct {
   VkDeviceMemory shadowMemory[MAX_FRAMES_IN_FLIGHT];
   VkImageView shadowView[MAX_FRAMES_IN_FLIGHT];
   VkSampler shadowSampler;
-  uint64_t shadowCacheKey[MAX_FRAMES_IN_FLIGHT];
-  bool shadowCacheValid[MAX_FRAMES_IN_FLIGHT];
-  uint64_t shadowCachePendingKey;
+  bool depthClampEnabled;
+  VkSampler shadowDepthSampler; /* non-comparison, for blocker search */
+  /* Cascade tiles are cached independently per frame slot. */
+  uint64_t shadowCacheKey[MAX_FRAMES_IN_FLIGHT][4];
+  uint32_t shadowCacheValid[MAX_FRAMES_IN_FLIGHT]; /* cascade bit mask */
+  bool shadowAtlasReady[MAX_FRAMES_IN_FLIGHT];     /* left shader-readable */
+  uint64_t shadowCachePendingKey[4];
   uint32_t shadowCachePendingFrameSlot;
   bool shadowCachePending;
-  bool shadowCachePendingInvalidate;
-  bool shadowCacheReuse;
+  /* Resting casters only; copied under the moving ones when either changes. */
+  VkImage shadowRestImage;
+  VkDeviceMemory shadowRestMemory;
+  VkImageView shadowRestView;
+  uint64_t shadowRestKey[4];
+  uint32_t shadowRestValid;
+  uint32_t shadowRestDirty; /* cached tiles to redraw this frame */
+  uint32_t shadowMoving;    /* tiles overlapped by moving casters */
+  bool shadowRestReady;     /* left in TRANSFER_SRC layout */
+  uint32_t shadowCascadesUsed;
+  uint32_t shadowCascadesDirty; /* tiles to recompose this frame */
 
   // ── bindless texture array ───────────────────────────────────────
   VkDescriptorSetLayout bindlessSetLayout;

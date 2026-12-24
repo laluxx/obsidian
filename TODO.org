@@ -176,7 +176,12 @@
   active feature flags and shadow work; verify pixel behavior and timings.
 - [ ] Lazily create/release shadow-map resources when active directional-light
   and shadow settings require them; currently the zero-sun path still allocates
-  about 32 MiB of shadow resources.
+  about 192 MiB of shadow resources (two frame atlases and the cached layer).
+- [X] Cascaded PCSS shadows with a cached resting layer, depth of field, and
+  mesh-shader grass; see the museum section of =docs/ARCHITECTURE.org=.
+- [X] Render to an HDR target with one tone-mapping pass, bloom and automatic
+  exposure (=src/graphics/post.c=).
+- [ ] Editor panel for sun, =shadowSettings=, =dofSettings= and post settings.
 - [ ] Lazily create/load IBL resources when active lit materials use an
   environment; retain explicit runtime environment overrides.
 - [ ] Replace fixed eight-point-light ceiling with a scalable clustered/tiled

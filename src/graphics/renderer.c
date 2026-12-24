@@ -1792,7 +1792,14 @@ static void primitive_init_mesh(Mesh *m, const char *name, vec3 origin,
 static void primitive_commit(Mesh *m, const char *name, Vertex *verts,
                              uint32_t v_count, uint32_t *indices,
                              uint32_t i_count) {
+  /* Culling, shadows, picking and colliders all rely on true bounds. */
+  if (v_count) {
+    glm_vec3_copy(verts[0].pos, m->aabbMin);
+    glm_vec3_copy(verts[0].pos, m->aabbMax);
+  }
   for (uint32_t i = 0; i < v_count; i++) {
+    glm_vec3_minv(m->aabbMin, verts[i].pos, m->aabbMin);
+    glm_vec3_maxv(m->aabbMax, verts[i].pos, m->aabbMax);
     if (verts[i].tangent[3] == 0.0f) {
       verts[i].tangent[0] = 1.0f;
       verts[i].tangent[3] = 1.0f;
@@ -4102,6 +4109,114 @@ static bool load_texture_dds(VulkanContext *ctx, const char *filepath,
     return true;
   }
   return false;
+}
+
+int32_t texture_pool_add_tile(VulkanContext *ctx, const uint8_t *rgba,
+                              uint32_t size, bool normal) {
+  if (!ctx || !rgba || !size || (size & (size - 1)) ||
+      textureCount >= MAX_TEXTURES)
+    return -1;
+  uint32_t mips = 1;
+  VkDeviceSize bytes = 0;
+  for (uint32_t s = size; s > 1; s /= 2)
+    ++mips;
+  for (uint32_t i = 0, s = size; i < mips; ++i, s /= 2)
+    bytes += (VkDeviceSize)s * s * 4;
+  uint8_t *chain = malloc(bytes);
+  if (!chain)
+    return -1;
+  memcpy(chain, rgba, (size_t)size * size * 4);
+  VkBufferImageCopy regions[16] = {0};
+  uint8_t *level = chain;
+  for (uint32_t i = 0, s = size; i < mips && i < 16; ++i, s /= 2) {
+    regions[i] = (VkBufferImageCopy){
+        .bufferOffset = (VkDeviceSize)(level - chain),
+        .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, 1},
+        .imageExtent = {s, s, 1}};
+    uint8_t *next = level + (size_t)s * s * 4;
+    for (uint32_t y = 0; s > 1 && y < s / 2; ++y)
+      for (uint32_t x = 0; x < s / 2; ++x) {
+        const uint8_t *q = level + ((size_t)y * 2 * s + x * 2) * 4;
+        float sum[4];
+        for (int c = 0; c < 4; ++c)
+          sum[c] = (float)(q[c] + q[4 + c] + q[s * 4 + c] + q[s * 4 + 4 + c]) / 4;
+        if (normal) {
+          vec3 n = {sum[0] / 127.5f - 1, sum[1] / 127.5f - 1, sum[2] / 127.5f - 1};
+          glm_vec3_normalize(n);
+          for (int c = 0; c < 3; ++c)
+            sum[c] = (n[c] + 1) * 127.5f;
+        }
+        for (int c = 0; c < 4; ++c)
+          next[((size_t)y * (s / 2) + x) * 4 + c] = (uint8_t)(sum[c] + 0.5f);
+      }
+    level = next;
+  }
+
+  const VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+  Texture2D *texture = &texturePool[textureCount];
+  VkBuffer staging = VK_NULL_HANDLE;
+  VkDeviceMemory memory = VK_NULL_HANDLE;
+  const VkBufferCreateInfo info = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                                   .size = bytes,
+                                   .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
+  void *mapped = NULL;
+  bool ok = vkCreateBuffer(ctx->device, &info, NULL, &staging) == VK_SUCCESS;
+  if (ok) {
+    VkMemoryRequirements need;
+    vkGetBufferMemoryRequirements(ctx->device, staging, &need);
+    const VkMemoryAllocateInfo allocate = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        .allocationSize = need.size,
+        .memoryTypeIndex =
+            findMemoryType(ctx->physicalDevice, need.memoryTypeBits,
+                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                               VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)};
+    ok = vkAllocateMemory(ctx->device, &allocate, NULL, &memory) == VK_SUCCESS &&
+         vkBindBufferMemory(ctx->device, staging, memory, 0) == VK_SUCCESS &&
+         vkMapMemory(ctx->device, memory, 0, bytes, 0, &mapped) == VK_SUCCESS;
+  }
+  if (ok) {
+    memcpy(mapped, chain, bytes);
+    vkUnmapMemory(ctx->device, memory);
+    ok = alloc_texture_image_mips(ctx, size, size, mips, format,
+                                  &texture->image, &texture->memory);
+  }
+  free(chain);
+  if (!ok) {
+    vkDestroyBuffer(ctx->device, staging, NULL);
+    vkFreeMemory(ctx->device, memory, NULL);
+    return -1;
+  }
+  VkCommandBuffer cmd = begin_async_cmd(ctx);
+  VkImageMemoryBarrier barrier = {
+      .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+      .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+      .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      .image = texture->image,
+      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mips, 0, 1},
+      .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT};
+  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                       VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1,
+                       &barrier);
+  vkCmdCopyBufferToImage(cmd, staging, texture->image,
+                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, mips, regions);
+  barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+  barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+  barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0,
+                       NULL, 1, &barrier);
+  end_async_cmd(cmd);
+  submit_async_upload(ctx, staging, memory, cmd, &texture->loaded);
+  if (!finalize_texture_mips(ctx, texture, format,
+                             VK_SAMPLER_ADDRESS_MODE_REPEAT, mips))
+    return -1;
+  texture->width = texture->height = size;
+  texture->status = TEXTURE_STATUS_READY;
+  return textureCount++;
 }
 
 bool load_texture_ex(VulkanContext *ctx, const char *filename,

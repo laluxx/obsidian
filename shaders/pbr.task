@@ -161,14 +161,17 @@ void main() {
         float scale = max(length(m.model[0].xyz), max(length(m.model[1].xyz), length(m.model[2].xyz)));
         float worldRadius = b.radius * scale;
 
+        // Bounds describe the rest shape; morph targets may leave it far behind.
         accept = true;
-        if (lighting.multiViewCullingDisabled == 0) {
+        if (lighting.multiViewCullingDisabled == 0 && m.morphCount == 0) {
             mat4 cullMatrix = pc.cascadeIndex >= 0
                             ? lighting.cascadeSpace[pc.cascadeIndex]
                             : lighting.cullSpace;
             vec4 planes[6];
             extractPlanes(cullMatrix, planes);
             for (int i = 0; i < 6; i++) {
+                // Casters before a cascade's near plane are depth-clamped, not culled.
+                if (i == 4 && pc.cascadeIndex >= 0) continue;
                 if (dot(planes[i].xyz, worldCenter) + planes[i].w < -worldRadius) {
                     accept = false; break;
                 }
@@ -186,7 +189,8 @@ void main() {
         }
 
         // Hierarchical Z-Buffer (HZB) Occlusion Culling
-        if (accept && pc.cascadeIndex < 0 && lighting.freezeCulling == 0 && lighting.hzbValid != 0) {
+        if (accept && pc.cascadeIndex < 0 && lighting.freezeCulling == 0 && lighting.hzbValid != 0 &&
+            m.morphCount == 0) {
             vec4 prevCenter = lighting.prev_vp * vec4(worldCenter, 1.0);
 
             // Only cull if the sphere is strictly in front of the camera

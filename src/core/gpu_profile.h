@@ -17,6 +17,7 @@ typedef enum ObsGpuProfileStage {
     OBS_GPU_PROFILE_MAIN_FORWARD,
     OBS_GPU_PROFILE_TRANSMISSION_COPY,
     OBS_GPU_PROFILE_TRANSPARENT_WIREFRAME,
+    OBS_GPU_PROFILE_POST,
     OBS_GPU_PROFILE_UI,
     OBS_GPU_PROFILE_READBACK,
     OBS_GPU_PROFILE_HZB,
@@ -55,6 +56,7 @@ static inline const char *obs_gpu_profile_stage_name(ObsGpuProfileStage stage) {
     case OBS_GPU_PROFILE_MAIN_FORWARD: return "main_forward";
     case OBS_GPU_PROFILE_TRANSMISSION_COPY: return "transmission_copy";
     case OBS_GPU_PROFILE_TRANSPARENT_WIREFRAME: return "transparent_wireframe";
+    case OBS_GPU_PROFILE_POST: return "post";
     case OBS_GPU_PROFILE_UI: return "ui";
     case OBS_GPU_PROFILE_READBACK: return "readback";
     case OBS_GPU_PROFILE_HZB: return "hzb";

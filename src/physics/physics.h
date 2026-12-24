@@ -1,6 +1,7 @@
 /// physics — physics subsystem
 #pragma once
 #include "renderer.h"
+#include "surface.h"
 
 /// Public interface
 
@@ -45,7 +46,18 @@ void *physics_body_from_token(int64_t token);
 bool physics_raycast(const float origin[3], const float direction[3],
                      float max_distance, float *distance,
                      float position[3]);
+/* Material of whatever a short ray meets; false when it meets nothing. */
+bool physics_raycast_surface(const float origin[3], const float direction[3],
+                             float max_distance, ObsSurface *surface);
+/* What a dynamic mesh is made of, for feet and falling things. */
+bool physics_mesh_set_surface(Mesh *mesh, ObsSurface surface);
 bool physics_point_overlap_count(const float point[3], uint64_t *count);
 
-
-
+/* Level geometry without a render mesh. Bodies live until physics_cleanup().
+ * rotation is an xyzw quaternion or NULL. Mesh vertices are in world space. */
+bool physics_static_box_create(const float center[3],
+                               const float half_extent[3],
+                               const float rotation[4], ObsSurface surface);
+bool physics_static_mesh_create(const float (*vertices)[3],
+                                uint32_t vertex_count, const uint32_t *indices,
+                                uint32_t index_count, ObsSurface surface);

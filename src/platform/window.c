@@ -864,9 +864,9 @@ GLFWwindow *initWindow(int width, int height, const char *title) {
 
   // Default scene lighting — sun from upper-right, moderate ambient
   LightingData *ld = CTX_LIGHTING(&context);
-  ld->sun.direction[0] = -0.3f;
-  ld->sun.direction[1] = -0.8f;
-  ld->sun.direction[2] = -0.5f;
+  ld->sun.direction[0] = 0.3f;
+  ld->sun.direction[1] = -1.0f;
+  ld->sun.direction[2] = 0.2f;
   ld->sun.direction[3] = 0.0f;
   ld->sun.color[0] = 1.0f;
   ld->sun.color[1] = 0.95f;
@@ -1117,9 +1117,9 @@ bool obs_headless_init(uint32_t width, uint32_t height, bool readback_enabled) {
   scene_init(scene);
   texture_pool_init();
   LightingData *lighting = CTX_LIGHTING(&context);
-  lighting->sun.direction[0] = -0.3f;
-  lighting->sun.direction[1] = -0.8f;
-  lighting->sun.direction[2] = -0.5f;
+  lighting->sun.direction[0] = 0.3f;
+  lighting->sun.direction[1] = -1.0f;
+  lighting->sun.direction[2] = 0.2f;
   lighting->sun.color[0] = 1.0f;
   lighting->sun.color[1] = 0.95f;
   lighting->sun.color[2] = 0.8f;

@@ -8,6 +8,11 @@
 |--------------------+------------------------------+----------------------------------|
 | =make test-native= | C23 compiler                 | Unicode, reload stats, watcher   |
 | =make test=        | C23 compiler                 | Native; visible integration SKIPs|
+| =make test-character-controller= | C++ runtime, Jolt; no GPU | Stairs, walls, crouch headroom, jumps, step cadence |
+| =make test-spatial-audio= | C compiler; Steam Audio optional | Foley per surface, direction, occlusion, limits, on both backends |
+| =make test-sky-volume= | C23 compiler | Interior ambient bake: analytic visibility, bounce, no leaks through walls |
+| =make test-shadow-cascades= | C23 compiler | Cascade coverage, texel stability, tile reuse while walking |
+| =build/tests/render-capture= | Vulkan GPU | Manual pixel capture and GPU stage timings; =--museum= for the gallery, with =--press LABEL=, =--press-all=, =--click=, =--focus STEPS= and =--audio FILE= |
 | =make test-monad=  | Real embedded Monad runner   | =tests/monad/*.mon=              |
 | =make test-all=    | Full Monad runner            | Native + Monad integration       |
 | =make bench-font=  | C23 compiler                 | UTF-8 CPU scan throughput        |

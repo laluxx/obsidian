@@ -1,0 +1,406 @@
+/// character — first-person character controller on Jolt's CharacterVirtual
+#include "character.h"
+#include "physics_internal.h"
+#include <math.h>
+#include <stdlib.h>
+
+#define TICK (1.0f / 120.0f)
+#define MAX_TICKS_PER_UPDATE 12
+#define EVENT_CAPACITY 16u
+#define EYE_BELOW_TOP 0.12f
+#define TAU 6.28318531f
+
+const ObsCharacterTuning OBS_CHARACTER_TUNING_DEFAULT = {
+    .radius = 0.30f,
+    .stand_height = 1.80f,
+    .crouch_height = 1.10f,
+    .walk_speed = 2.7f,
+    .sprint_speed = 5.2f,
+    .crouch_speed = 1.3f,
+    .acceleration = 20.0f,
+    .deceleration = 24.0f,
+    .air_acceleration = 7.0f,
+    .gravity = 15.0f,
+    .jump_height = 0.75f,
+    .coyote_time = 0.12f,
+    .jump_buffer = 0.12f,
+    .step_height = 0.40f,
+    .max_slope = 0.82f,
+    .bob = 1.0f,
+};
+
+struct ObsCharacter {
+    ObsCharacterTuning tuning;
+    JPH_CharacterVirtual *body;
+    JPH_Shape *stand_shape, *crouch_shape;
+
+    float previous[3], current[3];
+    float velocity[3];
+    float accumulator;
+    float coyote, jump_queued;
+    float speed;
+    bool jump_was_held, grounded, crouched, jumping;
+    ObsSurface surface;
+
+    /* view response */
+    float eye_height, step_offset;
+    float slide[2];     /* horizontal part of a stair step still to show */
+    float before[3];    /* slide and step_offset one tick ago, to blend like feet */
+    float dip, dip_velocity;
+    float roll, bob_weight;
+    float gait;         /* steps taken; a foot lands at each whole number */
+    int foot;
+
+    ObsCharacterEvent events[EVENT_CAPACITY];
+    uint32_t event_head, event_tail;
+};
+
+/// Helpers
+
+static float approach(float value, float target, float rate, float dt) {
+    return target + (value - target) * expf(-rate * dt);
+}
+
+static JPH_Shape *standing_cylinder(float height, float radius) {
+    /* A flat base lands squarely on stair treads. A capsule would perch on
+     * their edges, which reads as ground too steep to stand on. */
+    const float half = 0.5f * height;
+    JPH_CylinderShape *cylinder = JPH_CylinderShape_Create(half, radius);
+    if (!cylinder) return NULL;
+    /* Origin at the feet keeps crouching and teleporting trivial. */
+    const JPH_Vec3 offset = {0.0f, half, 0.0f};
+    const JPH_Quat identity = {0.0f, 0.0f, 0.0f, 1.0f};
+    JPH_Shape *shape = (JPH_Shape *)JPH_RotatedTranslatedShape_Create(
+        &offset, &identity, (const JPH_Shape *)cylinder);
+    JPH_Shape_Destroy((JPH_Shape *)cylinder);
+    return shape;
+}
+
+static void push_event(ObsCharacter *c, ObsCharacterEventType type,
+                       float intensity) {
+    if (c->event_head - c->event_tail == EVENT_CAPACITY) ++c->event_tail;
+    c->events[c->event_head++ % EVENT_CAPACITY] = (ObsCharacterEvent){
+        .type = type,
+        .surface = c->surface,
+        .foot = c->foot,
+        .intensity = fminf(fmaxf(intensity, 0.0f), 1.0f)};
+}
+
+static bool on_ground(ObsCharacter *c) {
+    return JPH_CharacterBase_GetGroundState((JPH_CharacterBase *)c->body) ==
+           JPH_GroundState_OnGround;
+}
+
+static void read_surface(ObsCharacter *c) {
+    const uint64_t tag =
+        JPH_CharacterBase_GetGroundUserData((JPH_CharacterBase *)c->body);
+    c->surface = tag < OBS_SURFACE_COUNT ? (ObsSurface)tag : OBS_SURFACE_STONE;
+}
+
+static void update_crouch(ObsCharacter *c, JPH_PhysicsSystem *system,
+                          bool wanted) {
+    if (wanted == c->crouched) return;
+    /* Jolt rejects the taller shape when it would overlap, so the character
+     * simply stays crouched until there is headroom. */
+    if (JPH_CharacterVirtual_SetShape(
+            c->body, wanted ? c->crouch_shape : c->stand_shape,
+            wanted ? INFINITY : 0.02f, OBS_PHYSICS_LAYER_MOVING, system, NULL,
+            NULL))
+        c->crouched = wanted;
+}
+
+/// Simulation
+
+static void tick_gait(ObsCharacter *c, float distance) {
+    const ObsCharacterTuning *t = &c->tuning;
+    const bool walking = c->grounded && c->speed > 0.35f;
+    c->bob_weight = approach(c->bob_weight,
+                             walking ? fminf(c->speed / t->walk_speed, 1.5f) : 0,
+                             walking ? 7.0f : 10.0f, TICK);
+    if (!walking) {
+        /* Finish a nearly complete stride with one soft step, then rest so
+         * the next departure is heard promptly. */
+        if (c->grounded) {
+            const float phase = c->gait - floorf(c->gait);
+            if (c->speed < 0.3f && phase > 0.55f && phase < 0.999f) {
+                c->foot ^= 1;
+                push_event(c, OBS_CHARACTER_FOOTSTEP, 0.22f);
+                c->gait = ceilf(c->gait);
+            }
+            if (c->speed < 0.05f && phase < 0.55f && phase > 0.0f)
+                c->gait = floorf(c->gait);
+        }
+        return;
+    }
+    if (c->gait == floorf(c->gait)) c->gait += 0.55f;
+    const float stride = 0.55f + 0.28f * c->speed;
+    const float before = floorf(c->gait);
+    c->gait += distance / stride;
+    if (floorf(c->gait) > before) {
+        c->foot ^= 1;
+        push_event(c, OBS_CHARACTER_FOOTSTEP,
+                   (c->crouched ? 0.18f : 0.30f) +
+                       0.55f * c->speed / t->sprint_speed);
+    }
+    if (c->gait > 1024.0f) c->gait -= 1024.0f;
+}
+
+static void tick(ObsCharacter *c, JPH_PhysicsSystem *system,
+                 const ObsCharacterInput *input) {
+    const ObsCharacterTuning *t = &c->tuning;
+    update_crouch(c, system, input->crouch);
+
+    JPH_CharacterVirtual_UpdateGroundVelocity(c->body);
+    JPH_Vec3 ground = {0};
+    c->coyote = fmaxf(c->coyote - TICK, 0.0f);
+    if (c->grounded && !c->jumping) {
+        JPH_CharacterBase_GetGroundVelocity((JPH_CharacterBase *)c->body,
+                                            &ground);
+        c->coyote = t->coyote_time;
+    }
+
+    float strafe = input->move[0], forward = input->move[1];
+    const float length = hypotf(strafe, forward);
+    if (length > 1.0f) {
+        strafe /= length;
+        forward /= length;
+    }
+    const float speed = c->crouched                        ? t->crouch_speed
+                        : input->sprint && forward > 0.1f ? t->sprint_speed
+                                                          : t->walk_speed;
+    const float cy = cosf(input->yaw), sy = sinf(input->yaw);
+    const float wish_x = (cy * forward - sy * strafe) * speed + ground.x;
+    const float wish_z = (sy * forward + cy * strafe) * speed + ground.z;
+    const float rate = !c->grounded     ? t->air_acceleration
+                       : length > 0.01f ? t->acceleration
+                                        : t->deceleration;
+    float dx = wish_x - c->velocity[0], dz = wish_z - c->velocity[2];
+    const float change = hypotf(dx, dz), limit = rate * TICK;
+    if (change > limit) {
+        dx *= limit / change;
+        dz *= limit / change;
+    }
+    /* Without input the air keeps momentum instead of braking. */
+    if (c->grounded || length > 0.01f) {
+        c->velocity[0] += dx;
+        c->velocity[2] += dz;
+    }
+
+    c->jump_queued = input->jump && !c->jump_was_held
+                         ? t->jump_buffer
+                         : fmaxf(c->jump_queued - TICK, 0.0f);
+    c->jump_was_held = input->jump;
+    if (c->jump_queued > 0.0f && c->coyote > 0.0f && !c->crouched) {
+        c->velocity[1] = sqrtf(2.0f * t->gravity * t->jump_height);
+        c->jump_queued = c->coyote = 0.0f;
+        c->jumping = true;
+        push_event(c, OBS_CHARACTER_JUMP, 0.45f);
+    } else if (c->grounded && !c->jumping) {
+        c->velocity[1] = ground.y;
+    } else {
+        /* Releasing early shortens the jump; falling is slightly heavier. */
+        const float weight = c->velocity[1] < 0.0f              ? 1.25f
+                             : c->jumping && !input->jump ? 2.0f
+                                                                : 1.0f;
+        c->velocity[1] = fmaxf(c->velocity[1] - t->gravity * weight * TICK,
+                               -40.0f);
+    }
+
+    JPH_Vec3 velocity = {c->velocity[0], c->velocity[1], c->velocity[2]};
+    if (!c->grounded) {
+        const JPH_Vec3 desired = velocity;
+        JPH_CharacterVirtual_CancelVelocityTowardsSteepSlopes(c->body, &desired,
+                                                              &velocity);
+    }
+    JPH_CharacterVirtual_SetLinearVelocity(c->body, &velocity);
+    const JPH_ExtendedUpdateSettings step = {
+        .stickToFloorStepDown = {0.0f, -t->step_height, 0.0f},
+        .walkStairsStepUp = {0.0f, t->step_height, 0.0f},
+        /* Enough to land on the tread even when it is met at an angle; the
+         * view absorbs the extra distance below. */
+        .walkStairsMinStepForward = 0.12f,
+        .walkStairsStepForwardTest = 0.15f,
+        /* Climb at almost any angle; Jolt's default gives up beyond 75 degrees. */
+        .walkStairsCosAngleForwardContact = 0.03f,
+        .walkStairsStepDownExtra = {0.0f, 0.0f, 0.0f},
+    };
+    JPH_CharacterVirtual_ExtendedUpdate(c->body, TICK, &step,
+                                        OBS_PHYSICS_LAYER_MOVING, system, NULL,
+                                        NULL);
+
+    JPH_RVec3 position;
+    JPH_CharacterVirtual_GetPosition(c->body, &position);
+    for (int i = 0; i < 3; ++i) c->previous[i] = c->current[i];
+    c->before[0] = c->slide[0];
+    c->before[1] = c->step_offset;
+    c->before[2] = c->slide[1];
+    c->current[0] = (float)position.x;
+    c->current[1] = (float)position.y;
+    c->current[2] = (float)position.z;
+    const float moved_x = c->current[0] - c->previous[0];
+    const float moved_y = c->current[1] - c->previous[1];
+    const float moved_z = c->current[2] - c->previous[2];
+
+    /* Bleed speed that walls and ceilings absorbed. A walker pressing against
+     * a riser keeps its intent, which is what the stair test measures. */
+    const float real_x = moved_x / TICK, real_z = moved_z / TICK;
+    if ((!c->grounded || length < 0.01f) &&
+        hypotf(real_x, real_z) < hypotf(c->velocity[0], c->velocity[2])) {
+        c->velocity[0] += (real_x - c->velocity[0]) * 0.3f;
+        c->velocity[2] += (real_z - c->velocity[2]) * 0.3f;
+    }
+    if (c->velocity[1] > 0.0f && moved_y < 0.25f * c->velocity[1] * TICK)
+        c->velocity[1] = 0.0f;
+
+    const bool was_grounded = c->grounded;
+    const float impact = -c->velocity[1];
+    c->grounded = on_ground(c) && !(c->jumping && c->velocity[1] > 0.0f);
+    if (c->grounded) {
+        read_surface(c);
+        c->jumping = false;
+        if (!was_grounded && impact > 1.2f) {
+            c->foot ^= 1;
+            push_event(c, OBS_CHARACTER_LAND, impact / 8.0f);
+            c->dip_velocity -= fminf(impact * 0.16f, 1.3f);
+            c->gait = floorf(c->gait);
+        }
+    }
+    /* Stairs move the body in jumps; let the eye glide over whatever its
+     * velocity does not explain. */
+    const float leap = moved_y - velocity.y * TICK;
+    if (!c->jumping && fabsf(leap) > 0.03f) {
+        c->step_offset -= leap;
+        const float shown =
+            fminf(hypotf(velocity.x, velocity.z) * TICK /
+                      fmaxf(hypotf(moved_x, moved_z), 1.0e-5f), 1.0f);
+        c->slide[0] -= moved_x * (1.0f - shown);
+        c->slide[1] -= moved_z * (1.0f - shown);
+    }
+    c->step_offset = approach(c->step_offset, 0.0f, 11.0f, TICK);
+    for (int i = 0; i < 2; ++i)
+        c->slide[i] = approach(c->slide[i], 0.0f, 14.0f, TICK);
+
+    const float ground_x = moved_x - ground.x * TICK;
+    const float ground_z = moved_z - ground.z * TICK;
+    const float distance = hypotf(ground_x, ground_z);
+    c->speed = approach(c->speed, distance / TICK, 30.0f, TICK);
+    tick_gait(c, distance);
+
+    c->dip_velocity += (-190.0f * c->dip - 22.0f * c->dip_velocity) * TICK;
+    c->dip += c->dip_velocity * TICK;
+    c->eye_height = approach(
+        c->eye_height,
+        (c->crouched ? t->crouch_height : t->stand_height) - EYE_BELOW_TOP,
+        11.0f, TICK);
+    c->roll = approach(c->roll, strafe * 0.006f * t->bob, 6.0f, TICK);
+}
+
+/// API
+
+ObsCharacter *obs_character_create(const float feet[3],
+                                   const ObsCharacterTuning *tuning) {
+    JPH_PhysicsSystem *system = physics_internal_system();
+    if (!system || !feet) return NULL;
+    ObsCharacter *c = calloc(1, sizeof(*c));
+    if (!c) return NULL;
+    c->tuning = tuning ? *tuning : OBS_CHARACTER_TUNING_DEFAULT;
+    c->stand_shape = standing_cylinder(c->tuning.stand_height, c->tuning.radius);
+    c->crouch_shape =
+        standing_cylinder(c->tuning.crouch_height, c->tuning.radius);
+    if (!c->stand_shape || !c->crouch_shape) {
+        obs_character_destroy(c);
+        return NULL;
+    }
+    JPH_CharacterVirtualSettings settings;
+    JPH_CharacterVirtualSettings_Init(&settings);
+    settings.base.up = (JPH_Vec3){0.0f, 1.0f, 0.0f};
+    /* Only contacts near the base count as standing on something. */
+    settings.base.supportingVolume =
+        (JPH_Plane){{0.0f, 1.0f, 0.0f}, -0.1f};
+    settings.base.maxSlopeAngle = c->tuning.max_slope;
+    settings.base.enhancedInternalEdgeRemoval = true;
+    settings.base.shape = c->stand_shape;
+    settings.mass = 75.0f;
+    settings.maxStrength = 160.0f;
+    const JPH_RVec3 position = {feet[0], feet[1], feet[2]};
+    const JPH_Quat identity = {0.0f, 0.0f, 0.0f, 1.0f};
+    c->body = JPH_CharacterVirtual_Create(&settings, &position, &identity, 0,
+                                          system);
+    if (!c->body) {
+        obs_character_destroy(c);
+        return NULL;
+    }
+    c->eye_height = c->tuning.stand_height - EYE_BELOW_TOP;
+    obs_character_teleport(c, feet);
+    return c;
+}
+
+void obs_character_destroy(ObsCharacter *c) {
+    if (!c) return;
+    if (c->body) JPH_CharacterBase_Destroy((JPH_CharacterBase *)c->body);
+    if (c->stand_shape) JPH_Shape_Destroy(c->stand_shape);
+    if (c->crouch_shape) JPH_Shape_Destroy(c->crouch_shape);
+    free(c);
+}
+
+void obs_character_teleport(ObsCharacter *c, const float feet[3]) {
+    JPH_PhysicsSystem *system = physics_internal_system();
+    if (!c || !system || !feet) return;
+    const JPH_RVec3 position = {feet[0], feet[1], feet[2]};
+    JPH_CharacterVirtual_SetPosition(c->body, &position);
+    JPH_CharacterVirtual_RefreshContacts(c->body, OBS_PHYSICS_LAYER_MOVING,
+                                         system, NULL, NULL);
+    for (int i = 0; i < 3; ++i) {
+        c->previous[i] = c->current[i] = feet[i];
+        c->velocity[i] = 0.0f;
+    }
+    c->slide[0] = c->slide[1] = 0.0f;
+    c->before[0] = c->before[1] = c->before[2] = 0.0f;
+    c->accumulator = c->step_offset = c->dip = c->dip_velocity = 0.0f;
+    c->speed = c->coyote = c->jump_queued = 0.0f;
+    c->jumping = false;
+    c->grounded = on_ground(c);
+    if (c->grounded) read_surface(c);
+}
+
+void obs_character_update(ObsCharacter *c, const ObsCharacterInput *input,
+                          float delta_time) {
+    JPH_PhysicsSystem *system = physics_internal_system();
+    if (!c || !system || !input || !(delta_time > 0.0f)) return;
+    c->accumulator += fminf(delta_time, MAX_TICKS_PER_UPDATE * TICK);
+    while (c->accumulator >= TICK) {
+        tick(c, system, input);
+        c->accumulator -= TICK;
+    }
+}
+
+void obs_character_view(const ObsCharacter *c, ObsCharacterView *out) {
+    if (!c || !out) return;
+    const float alpha = c->accumulator / TICK;
+    for (int i = 0; i < 3; ++i)
+        out->feet[i] =
+            c->previous[i] + (c->current[i] - c->previous[i]) * alpha;
+    const float after[3] = {c->slide[0], c->step_offset, c->slide[1]};
+    float glide[3];
+    for (int i = 0; i < 3; ++i)
+        glide[i] = c->before[i] + (after[i] - c->before[i]) * alpha;
+    /* The head is lowest as a foot lands and highest at mid-stance. */
+    const float weight = c->bob_weight * c->tuning.bob;
+    const float lift = -cosf(c->gait * TAU) * 0.014f * weight;
+    out->eye[0] = out->feet[0] + glide[0];
+    out->eye[1] =
+        out->feet[1] + c->eye_height + glide[1] + c->dip + lift;
+    out->eye[2] = out->feet[2] + glide[2];
+    out->roll = c->roll + sinf(c->gait * 0.5f * TAU) * 0.0016f * weight;
+    out->speed = c->speed;
+    out->eye_height = c->eye_height;
+    out->grounded = c->grounded;
+    out->crouched = c->crouched;
+    out->surface = c->surface;
+}
+
+bool obs_character_poll_event(ObsCharacter *c, ObsCharacterEvent *out) {
+    if (!c || !out || c->event_head == c->event_tail) return false;
+    *out = c->events[c->event_tail++ % EVENT_CAPACITY];
+    return true;
+}

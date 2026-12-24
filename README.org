@@ -18,7 +18,7 @@ actively developed engine, with an evolving public API.
 
 | Area                  | Present implementation                                                                                   | Verification boundary                                                                     |
 |-----------------------+----------------------------------------------------------------------------------------------------------+-------------------------------------------------------------------------------------------|
-| Graphics              | Vulkan mesh/task shaders, GPU buffers, PBR/IBL, shadows, render graph, 2D drawing, 3D SDFs               | Engine builds and starts locally; broad rendering correctness remains unproven            |
+| Graphics              | Vulkan mesh/task shaders, GPU buffers, PBR/IBL, cascaded PCSS shadows, HDR post-processing, grass, render graph, 2D drawing, 3D SDFs | Engine builds and starts locally; broad rendering correctness remains unproven            |
 | Editor and scene      | Scene graph, gizmos, inspector, asset browser, text and animation editing                                | Startup smoke check; no complete editor interaction suite                                 |
 | Assets and simulation | glTF/OBJ, texture cooking/cache, EXR decoding, Jolt physics, audio backend                               | Included in the engine build; subsystem integration coverage varies                       |
 | Text                  | FreeType bitmap atlas, UTF-8 validation, fallback/font caching, face shader payloads                     | Native UTF-8/capacity tests pass; GPU lifetime and shaping work remain                    |
@@ -80,6 +80,29 @@ The restored =assets/= tree includes source TTFs, icons, demo models,
 textures, and HDR environments. Make generates font headers from TTF files
 and SPIR-V headers from GLSL. Keep source assets when packaging the project.
 Asset caches are written under =~/.cache/obsidian/=.
+
+** The museum
+
+=./obsidian --museum= opens a walkable gallery of the engine's features: five
+halls, a timber deck and a grass meadow, with 25 exhibits. Each exhibit has
+buttons: shoe materials, time of day, glass, animation clips, dominoes and more.
+The first start bakes interior light for a few seconds and caches it.
+
+| Input                | Action                                              |
+|----------------------+-----------------------------------------------------|
+| WASD, mouse          | Walk and look                                       |
+| Shift, C             | Run, crouch                                         |
+| Space                | Jump                                                |
+| Click                | Press the button in view, otherwise throw a ball    |
+| Scroll               | Move the focus nearer or farther                    |
+| Right mouse + scroll | Open or close the lens                              |
+| F                    | Autofocus, or depth of field off                    |
+| Escape               | Release the cursor, then close                      |
+
+Sound is synthesized: footsteps and impacts follow the surface material. With
+Steam Audio present, sources also get HRTF, traced occlusion and reverb; =make
+steam-audio= downloads the library (about 180 MB, checksum verified), which is
+not kept in git. Without it a built-in spatializer is used.
 
 ** Other targets
 

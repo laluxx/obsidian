@@ -7,7 +7,7 @@
 
 #define AUDIO_SAMPLE_RATE   48000
 #define AUDIO_CHANNELS      2
-#define AUDIO_BUFFER_SIZE   2048   // frames
+#define AUDIO_BUFFER_SIZE   512    // frames; ~11 ms so foley stays in sync
 
 // A buffer of PCM float samples you fill yourself
 typedef struct {
@@ -31,5 +31,11 @@ void         audio_buffer_fill_mono_i16(AudioBuffer *buf, const int16_t *samples
 void audio_buffer_play(AudioBuffer *buf);
 void audio_buffer_stop(AudioBuffer *buf);
 void audio_buffer_seek(AudioBuffer *buf, uint32_t frame);
+void audio_buffer_set_volume(AudioBuffer *buf, float volume);
 
 AudioBuffer *audio_load_wav(const char *path);
+
+/* A generator that adds interleaved stereo after the buffers, on the audio
+ * thread. When this returns, the previous generator is no longer running. */
+typedef void (*AudioMixer)(float *stereo, uint32_t frames);
+void audio_set_mixer(AudioMixer mixer);

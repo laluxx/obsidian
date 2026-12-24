@@ -24,8 +24,8 @@ explicit work, not parity claims.
 | Vertex/mesh stages | =shaders/pbr.vert=, =shaders/pbr.mesh= | Skinning, morphs, displacement and tangent basis generation; UV input is one shared coordinate set for all maps. Inverse-transpose model normal matrix is computed per vertex. |
 | Fragment material/lighting | =shaders/pbr.frag= | GGX NDF, Smith masking, Schlick Fresnel, directional sun plus up to eight point lights, alpha-mask discard, emissive, IBL, and approximate screen-space transmission. |
 | IBL preprocessing | =shaders/equirect2cube.comp=, =shaders/irradiance.comp=, =shaders/prefilter.comp=, =shaders/brdf_lut.comp= | Equirectangular conversion, diffuse irradiance convolution, GGX prefilter, and split-sum BRDF LUT. Current diffuse convolution samples about 396k directions per output texel; prefilter uses 4096 and BRDF integration 1024 samples per output texel. These build/startup costs have no isolated regression benchmark yet. |
-| Shadows | =shadow.vert=, =pbr.frag=, =vulkan_setup.c= | Four cascades, normal-offset bias and 16 Poisson PCF samples. No cascade blend/fade; the per-material receive-shadow policy and contact-hardening shadows are absent. |
-| Output | =pbr.frag=, swapchain format setup | ACES-like fitted tone curve followed by sRGB attachment conversion. Input color textures are UNORM and decoded with =pow(rgb, 2.2)=, an approximation rather than the piecewise sRGB transfer function. |
+| Shadows | =shadow_sampling.glsl=, =shadow_cascades.c=, =shadow_cache.c= | Four texel-stable cascades with blending and contact-hardening PCSS; resting casters are cached. The per-material receive-shadow policy is absent. |
+| Output | =pbr.frag=, swapchain format setup | Scene-linear RGBA16F; =post_tonemap.frag= applies exposure, then AgX or ACES, once. Input color textures are UNORM and decoded with =pow(rgb, 2.2)=, an approximation rather than the piecewise sRGB transfer function. |
 
 * AO fix and evidence
 

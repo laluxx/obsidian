@@ -10,6 +10,7 @@
 #include "miniaudio.h"
 #endif
 #include <limits.h>
+#include <math.h>
 
 #define MAX_BUFFERS 256
 
@@ -19,6 +20,8 @@ static bool       s_initialized = false;
 
 static AudioBuffer *s_buffers[MAX_BUFFERS];
 static int          s_buffer_count = 0;
+static AudioMixer   s_mixer;
+static float        s_limit = 1.0f;
 
 // Called on the audio thread. Mix all playing buffers into `output`.
 static void data_callback(ma_device *device, void *output, const void *input,
@@ -67,10 +70,34 @@ static void data_callback(ma_device *device, void *output, const void *input,
             }
         }
     }
+    if (s_mixer) s_mixer(out, frame_count);
     ma_mutex_unlock(&s_mutex);
+
+    /* Duck at once for a peak and recover over a quarter of a second, so a
+     * pile of impacts gets dense instead of clipping. */
+    float peak = 0.0f;
+    for (uint32_t i = 0; i < frame_count * AUDIO_CHANNELS; i++)
+        peak = fmaxf(peak, fabsf(out[i]));
+    const float wanted = peak > 1.0f ? 1.0f / peak : 1.0f;
+    if (wanted < s_limit) s_limit = wanted;
+    if (s_limit < 1.0f) {
+        const float recover = 1.0f / (0.25f * AUDIO_SAMPLE_RATE);
+        for (uint32_t f = 0; f < frame_count; f++) {
+            out[2 * f]     *= s_limit;
+            out[2 * f + 1] *= s_limit;
+            s_limit = fminf(s_limit + recover * (wanted - s_limit), wanted);
+        }
+    }
 }
 
 /// API
+
+void audio_set_mixer(AudioMixer mixer) {
+    if (!s_initialized) return;
+    ma_mutex_lock(&s_mutex);
+    s_mixer = mixer;
+    ma_mutex_unlock(&s_mutex);
+}
 
 bool audio_init(void) {
     if (s_initialized) return true;
@@ -102,6 +129,7 @@ void audio_shutdown(void) {
     if (!s_initialized) return;
     ma_device_uninit(&s_device);
     ma_mutex_uninit(&s_mutex);
+    s_mixer = NULL;
     s_initialized = false;
 }
 
@@ -188,6 +216,13 @@ void audio_buffer_seek(AudioBuffer *buf, uint32_t frame) {
     if (!s_initialized || !buf) return;
     ma_mutex_lock(&s_mutex);
     buf->cursor = frame < buf->frame_count ? frame : 0;
+    ma_mutex_unlock(&s_mutex);
+}
+
+void audio_buffer_set_volume(AudioBuffer *buf, float volume) {
+    if (!s_initialized || !buf || !(volume >= 0.0f)) return;
+    ma_mutex_lock(&s_mutex);
+    buf->volume = volume;
     ma_mutex_unlock(&s_mutex);
 }
 

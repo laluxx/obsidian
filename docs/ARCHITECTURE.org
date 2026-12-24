@@ -36,6 +36,33 @@
 - New code should include subsystem headers from their owning directories
   (the flattened header namespace is a migration aid, not final design).
 
+* Museum, character and outdoor rendering
+
+- =src/app/museum.c= is application code: it places exhibits and drives the
+  subsystems below through their public headers. =museum_build= makes rooms,
+  finishes and the ambient bake; =museum_panel= the buttons and what the
+  reticle selects; =museum_sound= everything heard.
+- =src/physics/character.[ch]= owns the first-person controller. It steps at a
+  fixed 120 Hz and interpolates the view; footsteps, jumps and landings leave
+  it as polled events, so physics never calls audio.
+- =src/audio/foley.[ch]= synthesizes footsteps and impacts per =ObsSurface=
+  (=src/core/surface.h=), which colliders carry as user data.
+- =src/audio/spatial.[ch]= mixes 48 voices. =spatial_steam.[ch]= opens Steam
+  Audio with =dlopen= for HRTF, occlusion and reverb; if that fails the
+  built-in path is used. Tracing stays off the audio callback.
+- =src/graphics/shadow_cache.[ch]= splits casters into a resting layer, cached
+  per cascade, and moving ones drawn over a copy of it. Cascades move in
+  256-texel steps so that a walking camera keeps its cached tiles.
+- =src/graphics/sky_volume.[ch]= bakes interior sky visibility on the CPU from
+  boxes; =sky_volume_gpu.[ch]= uploads it. Walls must be thicker than a cell.
+- =src/graphics/grass.[ch]= draws one height field of mesh-shader blades.
+- =src/graphics/post.[ch]= takes the HDR scene through ambient occlusion and
+  sun shafts, depth of field, bloom, metered exposure and one tone map before
+  the 2D pass. Material shaders write scene-linear color.
+- A graph node carries one mesh. The glTF loader gives every further primitive
+  of a glTF mesh a child node, so all of them follow their parent. Meshes with
+  morph targets skip meshlet culling: their bounds describe the rest shape.
+
 * Lifecycle
 
 1. =initWindow= initializes graphics, scene and editor state, registers the

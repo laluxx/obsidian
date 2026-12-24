@@ -90,6 +90,14 @@ typedef struct OmdlSceneGraph {
   ObsAnimationChannelIndex animation_channel_index;
 } OmdlSceneGraph;
 
+/* Lets an instance play its own clip instead of following the timeline.
+ * While fade > 0 the pose is blended with clip `from`. */
+typedef struct {
+  bool own_time;
+  uint32_t clip, from;
+  float time, from_time, fade;
+} ObsClipPlayback;
+
 typedef struct {
   Animation *animations;
   size_t animation_count;
@@ -97,6 +105,7 @@ typedef struct {
   char *source_path;       // owned source path for editor duplication
   size_t mesh_start_index; // First mesh from this glTF
   size_t mesh_count;       // Number of meshes from this glTF
+  ObsClipPlayback playback; // zeroed: follow the shared timeline
   mat4 instance_transform; // Transform applied above every glTF scene root
   size_t texture_count;    // glTF texture resources retained by this instance
   /* Retained cache-hit texture references; released at scene teardown. */

@@ -99,10 +99,11 @@ void main() {
             float saTexel  = 4.0 * PI / (6.0 * resolution * resolution);
             float saSample = 1.0 / (float(SAMPLE_COUNT) * pdf + 0.0001);
 
-            // Our source environmentMap only has 1 mip level (0.0).
-            // Sampling higher mips will return black on some drivers.
-            // With 4096 samples, forcing LOD 0.0 still yields cinematic quality.
-            prefilteredColor += textureLod(environmentMap, L, 0.0).rgb * NdotL;
+            // Read the mip whose texels match this sample's solid angle, or a
+            // tiny HDR sun is hit by some texels and missed by their neighbours.
+            float lod = pc.roughness > 0.0
+                            ? max(0.5 * log2(saSample / saTexel) + 1.0, 0.0) : 0.0;
+            prefilteredColor += textureLod(environmentMap, L, lod).rgb * NdotL;
             totalWeight      += NdotL;
         }
     }
