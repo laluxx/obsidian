@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 /// Shader declarations
 #extension GL_EXT_nonuniform_qualifier : enable
 #extension GL_EXT_buffer_reference     : require
@@ -35,8 +36,17 @@ layout(set = 3, binding = 0) uniform LightingUBO {
     vec4       cascadeSplits;
     mat4       cullSpace;
     vec4       cullCameraPos;
+    mat4       prev_vp;
     int        freezeCulling;
-    int        _pad2[3];
+    int        hzbValid;            // scalars: std140 int arrays stride 16 bytes
+    int        multiViewCullingDisabled;
+    int        _pad2;
+    vec4       cascadeTexelWorld; // world size of one shadow texel
+    vec4       cascadeDepthRange; // world length of shadow depth [0,1]
+    vec4       shadowParams;      // x=tan(half light angle) y=1/atlas z=PCSS w=strength
+    vec4       skyVolumeMin;      // xyz=corner w=1 when bound
+    vec4       skyVolumeSize;     // xyz=extent w=probe spacing
+    vec4       skyShade;          // rgb=share of sky light removed (night)
 } lighting;
 
 layout(set = 3, binding = 1) uniform samplerCube irradianceMap;
@@ -44,6 +54,11 @@ layout(set = 3, binding = 2) uniform samplerCube prefilterMap;
 layout(set = 3, binding = 3) uniform sampler2D   brdfLUT;
 layout(set = 3, binding = 4) uniform samplerCube skyboxMap;
 layout(set = 3, binding = 5) uniform sampler2DShadow shadowMap;
+layout(set = 3, binding = 8) uniform sampler2D        shadowDepthMap;
+layout(set = 3, binding = 9) uniform sampler3D        skyVisibility;
+layout(set = 3, binding = 10) uniform sampler3D       skyBounce;
+#include "shadow_sampling.glsl"
+#include "sky_volume.glsl"
 layout(set = 3, binding = 6) uniform sampler2D        opaqueScreenMap;
 
 /// Mesh data (buffer device address)
@@ -135,11 +150,12 @@ layout(location = 6) in flat int    inMeshIndex;
 
 layout(location = 0) out vec4 outColor;
 
+#include "scene_color.glsl"
+
 /// Constants
 const float PI          = 3.14159265358979;
 const float INV_PI      = 1.0 / PI;
 const float IBL_MAX_LOD = 4.0;
-const float EXPOSURE    = 0.6;
 
 /// BRDF
 // GGX normal distribution function
@@ -197,7 +213,7 @@ void lightContrib(
 /// IBL
 void iblAmbient(
     vec3 N, vec3 V, vec3 albedo, float metallic, float roughness,
-    vec3 F0, float ao, float visibility,
+    vec3 F0, float ao, float visibility, SkyAmbient sky,
     inout vec3 outDiffuse, inout vec3 outSpecular)
 {
     vec3 F  = F_SchlickRoughness(max(dot(N, V), 0.0), F0, roughness);
@@ -205,7 +221,9 @@ void iblAmbient(
 
     // Cubemaps are sampled with Y flipped to match Vulkan's clip-space convention
     vec3 sampleN = vec3(N.x, -N.y, N.z);
-    outDiffuse  += kD * texture(irradianceMap, sampleN).rgb * albedo * ao;
+    outDiffuse  += kD * albedo * ao *
+                   (texture(irradianceMap, sampleN).rgb * sky.diffuse +
+                    sky.bounce * (1.0 - sky.diffuse));
 
     vec3 R       = reflect(-V, N);
     vec3 sampleR = vec3(R.x, -R.y, R.z);
@@ -221,76 +239,8 @@ void iblAmbient(
         specOcclusion = mix(1.0, visibility,
                             smoothstep(0.5, 1.0, RdotSun) * (1.0 - roughness));
     }
-    outSpecular += prefilteredColor * (F * brdf.x + brdf.y) * ao * specOcclusion;
-}
-
-/// Cascaded shadow map (16-tap Poisson PCF on a 2×2 atlas)
-float shadowVisibility(vec3 worldPos, vec3 N, vec3 L, float NdotL) {
-    float z = abs((ubo.view * vec4(worldPos, 1.0)).z);
-
-    int cascade = 0;
-    for (int i = 0; i < 3; i++)
-        if (z > lighting.cascadeSplits[i]) cascade = i + 1;
-
-    // Normal-offset bias scaled per cascade because distant cascades have
-    // larger world-space texels.
-    float cascadeScale = float(1 << cascade); // 1, 2, 4, 8
-    vec3  biasedPos    = worldPos + N * (cascadeScale * mix(0.05, 0.15, 1.0 - NdotL));
-
-    vec4  fragLS    = lighting.cascadeSpace[cascade] * vec4(biasedPos, 1.0);
-    vec3  proj      = fragLS.xyz / fragLS.w;
-    proj.xy         = proj.xy * 0.5 + 0.5;
-
-    // Fragments outside the cascade frustum are considered fully lit
-    if (proj.z > 1.0 || proj.z < 0.0 ||
-        proj.x < 0.0 || proj.x > 1.0 ||
-        proj.y < 0.0 || proj.y > 1.0)
-        return 1.0;
-
-    float bias = mix(0.001, 0.004, 1.0 - NdotL)
-               * ((cascade == 0) ? 1.0 : (cascade == 1) ? 1.2 : (cascade == 2) ? 1.5 : 2.0);
-
-    const vec2 atlasOffsets[4] = vec2[](
-        vec2(0.0, 0.0), vec2(0.5, 0.0),
-        vec2(0.0, 0.5), vec2(0.5, 0.5)
-    );
-    vec2 shadowUV = proj.xy * 0.5 + atlasOffsets[cascade];
-    vec2 texelSize = 1.0 / vec2(textureSize(shadowMap, 0));
-    float depth = proj.z - bias;
-
-    // 16-tap Poisson disk — offsets chosen to minimise low-frequency banding
-    const vec2 poisson[16] = vec2[](
-        vec2(-0.94201624, -0.39906216), vec2( 0.94558609, -0.76890725),
-        vec2(-0.09418410, -0.92938870), vec2( 0.34495938,  0.29387760),
-        vec2(-0.91588581,  0.45771432), vec2(-0.81544232, -0.87912464),
-        vec2(-0.38277543,  0.27676845), vec2( 0.97484398,  0.75648379),
-        vec2( 0.44323325, -0.97511554), vec2( 0.53742981, -0.47373420),
-        vec2(-0.26496911, -0.41893023), vec2( 0.79197514,  0.19090188),
-        vec2(-0.24188840,  0.99706507), vec2(-0.81409955,  0.91437590),
-        vec2( 0.19984126,  0.78641367), vec2( 0.14383161, -0.14100467)
-    );
-
-    float vis = 0.0;
-    for (int i = 0; i < 16; i++)
-        vis += texture(shadowMap, vec3(shadowUV + poisson[i] * texelSize * 1.5, depth));
-    return vis * (1.0 / 16.0);
-}
-
-/// ACES tonemap and its analytic inverse
-vec3 tonemapACES(vec3 x) {
-    return (x * (2.51 * x + 0.03)) / (x * (2.51 * x + 0.59) + 0.06);
-}
-
-// Solves x = ACES(t) for t analytically.
-// Rearranged quadratic: 2.51*(x-1)*t^2 + (0.59*x - 0.03)*t + 0.06*x = 0
-// We always want the smaller (physically meaningful) root, so we use -sqrt.
-vec3 inverseACES(vec3 x) {
-    x       = clamp(x, 1e-4, 0.9999);
-    vec3 a  = 2.51 * (x - 1.0);
-    vec3 b  = 0.59 * x - 0.03;
-    vec3 c  = 0.06 * x;
-    vec3 disc = max(b * b - 4.0 * a * c, vec3(0.0));
-    return (-b - sqrt(disc)) / (2.0 * a);
+    outSpecular += (prefilteredColor * specOcclusion * sky.specular +
+                    sky.bounce * (1.0 - sky.specular)) * (F * brdf.x + brdf.y) * ao;
 }
 
 /// Screen-space refraction
@@ -341,10 +291,7 @@ vec3 getTransmittedColor(
             sampled = textureLod(opaqueScreenMap, refrUV, 0.0).rgb;
         }
 
-        // opaqueScreenMap is SRGB — the hardware has already linearised on sample.
-        // The stored value went through: scene_linear * EXPOSURE -> ACES -> gamma.
-        // Invert to recover scene_linear so we can apply absorption in linear space.
-        return max(inverseACES(sampled) / EXPOSURE, vec3(0.0));
+        return decodeScene(sampled);
     } else {
         // Off-screen: sample the prefiltered environment instead.
         // view transpose == view inverse for orthonormal matrices.
@@ -403,14 +350,14 @@ void main() {
     // ── Unlit / Wireframe early-out ───────────────────────────────────────────
     if (m.isUnlit != 0 || m.isWireframe != 0) {
         // Render wireframes completely unlit so they pop out against the geometry
-        outColor = vec4(baseColor.rgb, baseColor.a);
+        outColor = vec4(encodeDisplay(baseColor.rgb), baseColor.a);
         return;
     }
 
     if (m.matcapMode != 0) {
         vec3 viewNormal = normalize(mat3(ubo.view) * N);
         if (m.matcapMode == 2) {
-            outColor = vec4(viewNormal * 0.5 + 0.5, baseColor.a);
+            outColor = vec4(encodeDisplay(viewNormal * 0.5 + 0.5), baseColor.a);
             return;
         }
         vec2 matcapUv = viewNormal.xy /
@@ -424,7 +371,7 @@ void main() {
             (0.22 + 0.52 * max(viewNormal.z, 0.0)) +
             vec3(0.92, 0.96, 1.0) * keyLight * 0.62 +
             vec3(0.12, 0.28, 0.48) * rim * 0.24;
-        outColor = vec4(studio, baseColor.a);
+        outColor = vec4(encodeDisplay(studio), baseColor.a);
         return;
     }
 
@@ -439,9 +386,8 @@ void main() {
     float vis = 1.0;
     if (lighting.sun.color.w > 0.0) {
         vec3 sunL = normalize(-lighting.sun.direction.xyz);
-        float sunNdotL = max(dot(N, sunL), 0.0);
         if (lighting.shadowsEnabled != 0)
-            vis = shadowVisibility(inWorldPos, N, sunL, sunNdotL);
+            vis = shadowVisibility(inWorldPos, normalize(inTBN[2]), sunL);
 
         vec3 sunColor = lighting.sun.color.rgb * lighting.sun.color.w;
         lightContrib(sunL, sunColor, vis, N, V, albedo, metallic, roughness, F0,
@@ -466,10 +412,14 @@ void main() {
 
     bool useIBL = (lighting.iblEnabled != 0 && pc.iblEnabled != 0);
     if (useIBL) {
-        iblAmbient(N, V, albedo, metallic, roughness, F0, ao, vis,
+        vec3 directDiffuse = diffuseLight, directSpecular = specularLight;
+        SkyAmbient sky = skyAmbient(inWorldPos, normalize(inTBN[2]), N, reflect(-V, N));
+        iblAmbient(N, V, albedo, metallic, roughness, F0, ao, vis, sky,
                    diffuseLight, specularLight);
-        diffuseLight  *= lighting.ambientIntensity;
-        specularLight *= lighting.ambientIntensity;
+        // Night dims the sky and what it bounces, never the lamps.
+        vec3 skyLeft = 1.0 - lighting.skyShade.rgb;
+        diffuseLight  = lighting.ambientIntensity * mix(directDiffuse, diffuseLight, skyLeft);
+        specularLight = lighting.ambientIntensity * mix(directSpecular, specularLight, skyLeft);
     } else {
         diffuseLight += lighting.ambientIntensity * albedo * ao * mix(0.5, 1.0, vis);
     }
@@ -548,8 +498,7 @@ void main() {
         localLinear = diffuseLight + specularLight + emissive;
     }
 
-    // ── Tonemap ───────────────────────────────────────────────────────────────
-    vec3 color = clamp(tonemapACES(localLinear * EXPOSURE), 0.0, 1.0);
+    vec3 color = encodeScene(localLinear);
 
     // ── Alpha ─────────────────────────────────────────────────────────────────
     // OPAQUE and MASK modes: alpha is always 1. BLEND keeps baseColor.a.

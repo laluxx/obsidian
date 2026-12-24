@@ -81,7 +81,9 @@ bool grow_atlas(Font* font) {
                font->atlas_buffer + (size_t)y * font->width * 4u,
                (size_t)font->width * 4u);
     Texture2D replacement_texture = {0};
-    if (!load_texture_from_rgba_with_format(&context, replacement_pixels,
+    /* A font that is still loading has no texture yet and uploads one at the end. */
+    const bool uploaded = font->texture.image != VK_NULL_HANDLE;
+    if (uploaded && !load_texture_from_rgba_with_format(&context, replacement_pixels,
             font->width, new_height, &replacement_texture,
             VK_FORMAT_R8G8B8A8_SRGB)) {
         free(replacement_pixels);
@@ -98,7 +100,7 @@ bool grow_atlas(Font* font) {
         for (CharNode *node = font->char_table[i]; node; node = node->next)
             node->character.ty *= v_scale;
     free(old_pixels);
-    destroy_texture(&context, &old_texture);
+    if (uploaded) destroy_texture(&context, &old_texture);
     font->needs_update = false;
     if (font->profile_enabled) ++font->metrics.atlas_grows;
     return true;
@@ -394,6 +396,26 @@ Font* load_font(const char* fontPath, int fontSize) {
 /* The old generated MapleMono header was absent from the distributed source.
  * Prefer a local user-provided font when available, then Fontconfig. Fontconfig
  * selects a real, scalable file: it does not synthesize font bytes. */
+static Font *load_family(const char *family, int fontSize) {
+    if (!FcInit()) return NULL;
+    FcPattern *pattern = FcPatternCreate();
+    if (!pattern) return NULL;
+    FcPatternAddString(pattern, FC_FAMILY, (const FcChar8 *)family);
+    FcPatternAddBool(pattern, FC_SCALABLE, FcTrue);
+    FcConfigSubstitute(NULL, pattern, FcMatchPattern);
+    FcDefaultSubstitute(pattern);
+    FcResult result = FcResultNoMatch;
+    FcPattern *match = FcFontMatch(NULL, pattern, &result);
+    FcPatternDestroy(pattern);
+    if (!match) return NULL;
+    FcChar8 *path = NULL;
+    Font *font = NULL;
+    if (FcPatternGetString(match, FC_FILE, 0, &path) == FcResultMatch && path)
+        font = load_font((const char *)path, fontSize);
+    FcPatternDestroy(match);
+    return font;
+}
+
 Font *load_editor_font(int fontSize) {
     const char *custom = getenv("OBSIDIAN_EDITOR_FONT");
     if (custom && *custom) {
@@ -408,23 +430,11 @@ Font *load_editor_font(int fontSize) {
         Font *font = load_font(bundled, fontSize);
         if (font) return font;
     }
-    if (!FcInit()) return NULL;
-    FcPattern *pattern = FcPatternCreate();
-    if (!pattern) return NULL;
-    FcPatternAddString(pattern, FC_FAMILY, (const FcChar8 *)"monospace");
-    FcPatternAddBool(pattern, FC_SCALABLE, FcTrue);
-    FcConfigSubstitute(NULL, pattern, FcMatchPattern);
-    FcDefaultSubstitute(pattern);
-    FcResult result = FcResultNoMatch;
-    FcPattern *match = FcFontMatch(NULL, pattern, &result);
-    FcPatternDestroy(pattern);
-    if (!match) return NULL;
-    FcChar8 *path = NULL;
-    Font *font = NULL;
-    if (FcPatternGetString(match, FC_FILE, 0, &path) == FcResultMatch && path)
-        font = load_font((const char *)path, fontSize);
-    FcPatternDestroy(match);
-    return font;
+    return load_family("monospace", fontSize);
+}
+
+Font *load_interface_font(int fontSize) {
+    return load_family("sans-serif", fontSize);
 }
 
 Font* load_font_from_memory(const unsigned char* font_data, size_t data_size, int fontSize) {
@@ -557,7 +567,8 @@ static bool font_prepare_text(Font *font, const char *text) {
     return !font->needs_update;
 }
 
-void text(Font* font, const char* text_str, float x, float y, Color color) {
+static void draw_text_scaled(Font* font, const char* text_str, float x, float y,
+                             Color color, float scale) {
     if (!font || !text_str) return;
     uint64_t start = font->profile_enabled ? font_clock_ns() : 0;
     if (!font_prepare_text(font, text_str)) return;
@@ -566,9 +577,6 @@ void text(Font* font, const char* text_str, float x, float y, Color color) {
     const unsigned char* p = (const unsigned char*)text_str;
     float initialX = x;
 
-    const float scale = (font->display_size > 0 && font->ascent > 0)
-                        ? font->display_size / (float)font->ascent
-                        : 1.0f;
     const float lineHeight = (font->ascent + font->descent) * scale;
     const float inv_tw    = 1.0f / (float)font->width;
     const float inv_th    = 1.0f / (float)font->height;
@@ -616,6 +624,14 @@ void text(Font* font, const char* text_str, float x, float y, Color color) {
         x += ch->ax * scale;
     }
     if (start) font->metrics.text_cpu_ns += font_clock_ns() - start;
+}
+
+void text(Font* font, const char* text_str, float x, float y, Color color) {
+    if (!font) return;
+    draw_text_scaled(font, text_str, x, y, color,
+                     (font->display_size > 0 && font->ascent > 0)
+                         ? font->display_size / (float)font->ascent
+                         : 1.0f);
 }
 
 void text3D(Font* font, const char* text_str, vec3 position, float size, Color color) {
@@ -681,11 +697,11 @@ void text3D(Font* font, const char* text_str, vec3 position, float size, Color c
                          - font->descent      * scale;
             float zpos = position[2];
 
-            /* UV: atlas stores glyphs top-down; flip V so text reads correctly */
+            /* Glyph rows grow upwards in the atlas, as in the 2D path. */
             float u1 = ch->tx;
-            float v1 = ch->ty;
+            float v1 = ch->ty + ch->bh * inv_h;
             float u2 = ch->tx + ch->bw * inv_w;
-            float v2 = ch->ty + ch->bh * inv_h;
+            float v2 = ch->ty;
 
             Vertex verts[6] = {
                 /* tri 0 */
@@ -802,12 +818,7 @@ float character_width(Font* font, uint32_t codepoint) {
 }
 
 void text_with_size(Font* font, const char* text_str, float x, float y, Color color, float size) {
-    if (!font || !text_str) return;
-
-    const unsigned char* p = (const unsigned char*)text_str;
-    float initialX = x;
-
-    // Calculate scale factor to achieve desired size
+    if (!font) return;
     float scale = 1.0f;
     if (font->ascent > 0) {
         scale = size / (float)font->ascent;
@@ -815,20 +826,7 @@ void text_with_size(Font* font, const char* text_str, float x, float y, Color co
         // Fallback if ascent is not available, though it should be.
         scale = size / (float)font->display_size;
     }
-
-    float lineHeight = (font->ascent + font->descent) * scale;
-
-    while (*p) {
-        if (*p == '\n') {
-            x = initialX;
-            y -= lineHeight;
-            p++;
-            continue;
-        }
-
-                uint32_t codepoint = obs_font_utf8_next(&p);
-        x += character(font, codepoint, x, y, color);
-    }
+    draw_text_scaled(font, text_str, x, y, color, scale);
 }
 
 // Function to measure text width at a specific scale

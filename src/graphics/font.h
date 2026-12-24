@@ -90,6 +90,8 @@ Font *load_font(const char *fontPath, int fontSize);
 /* Optional project font -> configured font -> system monospace. No generated
  * header or particular licensed font is required for a clean source checkout. */
 Font *load_editor_font(int fontSize);
+/* Proportional face for in-game captions and titles. */
+Font *load_interface_font(int fontSize);
 Font *load_font_from_memory(const unsigned char *font_data, size_t data_size, int fontSize);
 void destroy_font(Font* font);
 

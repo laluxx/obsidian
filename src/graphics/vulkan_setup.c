@@ -3,16 +3,19 @@
 #include "antialiasing_policy.h"
 #include "camera.h"
 #include "context.h"
+#include "post.h"
 #include "editor_frames.h"
 #include "geometry_async.h"
 #include "geometry_upload_batch.h"
 #include "geometry_upload_flight.h"
+#include "grass.h"
 #include "renderer.h"
 #include "resize_policy.h"
 #include "scene.h"
 #include "scene_buffers.h"
 #include "sdf.h"
 #include "shadow_cache.h"
+#include "sky_volume_gpu.h"
 #include "stb_image.h"
 #include "window.h"
 #include <cglm/types.h>
@@ -38,6 +41,7 @@
 #include "prefilter.comp.spv.h"
 #include "prefilter.fp16.comp.spv.h"
 #include "shadow.vert.spv.h"
+#include "shadow.frag.spv.h"
 #include "skybox.frag.spv.h"
 #include "skybox.vert.spv.h"
 
@@ -167,9 +171,12 @@ VkDeviceMemory sdfSSBOMemory[MAX_FRAMES_IN_FLIGHT] = {0};
 SdfPrimitive *sdfSSBOMapped[MAX_FRAMES_IN_FLIGHT] = {0};
 
 VkPipeline shadowPipeline = VK_NULL_HANDLE;
+/* Masked, blended and transmissive casters. */
+VkPipeline shadowCoveragePipeline = VK_NULL_HANDLE;
 bool skyboxEnabled = true;
 bool iblLightingEnabled = true;
 bool shadowsEnabled = true;
+ObsShadowSettings shadowSettings = OBS_SHADOW_SETTINGS_DEFAULT;
 
 VkSampler transmissionSampler = VK_NULL_HANDLE;
 
@@ -659,11 +666,13 @@ void createLogicalDevice(VulkanContext *ctx) {
   vkGetPhysicalDeviceFeatures(ctx->physicalDevice, &supported_features);
   ctx->shaderStorageImageExtendedFormatsEnabled =
       supported_features.shaderStorageImageExtendedFormats == VK_TRUE;
+  ctx->depthClampEnabled = supported_features.depthClamp == VK_TRUE;
   VkPhysicalDeviceFeatures features = {
       .wideLines = VK_TRUE,
       .multiDrawIndirect = VK_TRUE,
       .samplerAnisotropy = VK_TRUE,
       .fillModeNonSolid = VK_TRUE,
+      .depthClamp = supported_features.depthClamp,
       .shaderStorageImageExtendedFormats =
           supported_features.shaderStorageImageExtendedFormats};
 
@@ -1216,12 +1225,19 @@ void createGraphicsPipelines(VulkanContext *ctx) {
   VkPipelineShaderStageCreateInfo ssShadowMesh[2] = {
       STAGE(VK_SHADER_STAGE_TASK_BIT_EXT, tsPBR),
       STAGE(VK_SHADER_STAGE_MESH_BIT_EXT, msPBR)};
+  VkShaderModule fsShadow =
+      createShaderModule(ctx->device, shadow_frag_spv, sizeof(shadow_frag_spv));
+  VkPipelineShaderStageCreateInfo ssShadowCoverage[3] = {
+      STAGE(VK_SHADER_STAGE_TASK_BIT_EXT, tsPBR),
+      STAGE(VK_SHADER_STAGE_MESH_BIT_EXT, msPBR),
+      STAGE(VK_SHADER_STAGE_FRAGMENT_BIT, fsShadow)};
 
   VkPipelineRasterizationStateCreateInfo rastShadow = makeRasterizer(1.0f);
   rastShadow.depthBiasEnable = VK_TRUE;
-  // Cull front faces for shadows. Halves geometry load,
-  // natively eliminates Peter Panning, and skyrockets FPS.
-  rastShadow.cullMode = VK_CULL_MODE_FRONT_BIT;
+  // Rasterize both faces: open meshes (planes, leaves, cloth) facing the light
+  // must cast too. Texel-proportional receiver offsets handle acne instead.
+  rastShadow.cullMode = VK_CULL_MODE_NONE;
+  rastShadow.depthClampEnable = ctx->depthClampEnabled ? VK_TRUE : VK_FALSE;
 
   VkPipelineRenderingCreateInfo shadowRenderingCI = {
       .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
@@ -1231,13 +1247,17 @@ void createGraphicsPipelines(VulkanContext *ctx) {
   VkPipelineDepthStencilStateCreateInfo depthSkybox = makeDepth(true, false);
   depthSkybox.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
 
-  VkFormat colorFormat = ctx->primary->swapChainImageFormat;
+  const VkFormat sceneFormat = OBS_SCENE_COLOR_FORMAT;
   VkPipelineRenderingCreateInfo pipelineRenderingCI = {
       .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
       .colorAttachmentCount = 1,
-      .pColorAttachmentFormats = &colorFormat,
+      .pColorAttachmentFormats = &sceneFormat,
       .depthAttachmentFormat = ctx->primary->depthFormat,
   };
+  /* The interface draws straight onto the tone-mapped frame. */
+  VkPipelineRenderingCreateInfo displayRenderingCI = pipelineRenderingCI;
+  displayRenderingCI.pColorAttachmentFormats =
+      &ctx->primary->swapChainImageFormat;
 
   // : Dedicated un-culled rasterizer for the Skybox (since we are inside it!)
   VkPipelineRasterizationStateCreateInfo rastSkybox = makeRasterizer(1.0f);
@@ -1253,7 +1273,7 @@ void createGraphicsPipelines(VulkanContext *ctx) {
      2      2D color
      3      2D textured
   */
-  VkGraphicsPipelineCreateInfo pci[7] = {
+  VkGraphicsPipelineCreateInfo pci[] = {
       /* 0: 3D PBR triangles */
       {
           .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
@@ -1290,7 +1310,7 @@ void createGraphicsPipelines(VulkanContext *ctx) {
       /* 2: 2D unified (color + texture, driven by textureIndex) */
       {
           .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
-          .pNext = &pipelineRenderingCI,
+          .pNext = &displayRenderingCI,
           .stageCount = 2,
           .pStages = ss2DColor,
           .pVertexInputState = &vi2D,
@@ -1378,10 +1398,25 @@ void createGraphicsPipelines(VulkanContext *ctx) {
           .pDepthStencilState = &depth3D,
           .pDynamicState = &kDynamicState,
           .layout = ctx->pipelineLayout,
+      },
+      /* 7: Shadow casters with alpha or transmission coverage */
+      {
+          .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+          .pNext = &shadowRenderingCI,
+          .stageCount = 3,
+          .pStages = ssShadowCoverage,
+          .pViewportState = &kViewportState,
+          .pRasterizationState = &rastShadow,
+          .pMultisampleState = &singleSampling,
+          .pDepthStencilState = &depth3D,
+          .pDynamicState = &kDynamicState,
+          .layout = ctx->pipelineLayout,
       }};
 
-  VkPipeline pipelines[7];
-  if (vkCreateGraphicsPipelines(ctx->device, pipelineCache, 7, pci, NULL,
+  enum { PIPELINE_COUNT = sizeof(pci) / sizeof(pci[0]) };
+  _Static_assert(PIPELINE_COUNT == 8, "update the pipeline assignments below");
+  VkPipeline pipelines[PIPELINE_COUNT];
+  if (vkCreateGraphicsPipelines(ctx->device, pipelineCache, PIPELINE_COUNT, pci, NULL,
                                 pipelines) != VK_SUCCESS) {
     fprintf(stderr, "Failed to create graphics pipelines\n");
     exit(EXIT_FAILURE);
@@ -1401,6 +1436,7 @@ void createGraphicsPipelines(VulkanContext *ctx) {
   ctx->graphicsPipelineTextured2D = pipelines[2];
   skyboxPipeline = pipelines[3];
   shadowPipeline = pipelines[4];
+  shadowCoveragePipeline = pipelines[7];
   graphicsPipelineWireframe = pipelines[5];
   obs_vk_name_object(ctx, VK_OBJECT_TYPE_PIPELINE,
                      (uint64_t)(uintptr_t)ctx->graphicsPipeline,
@@ -1432,8 +1468,11 @@ void createGraphicsPipelines(VulkanContext *ctx) {
   vkDestroyShaderModule(ctx->device, fs2D, NULL);
   vkDestroyShaderModule(ctx->device, vsSkybox, NULL);
   vkDestroyShaderModule(ctx->device, fsSkybox, NULL);
+  vkDestroyShaderModule(ctx->device, fsShadow, NULL);
 
   createSdfPipeline(ctx);
+  obs_grass_pipeline_create(ctx);
+  obs_post_pipeline_create(ctx);
 }
 
 static void destroy_sample_dependent_pipelines(VulkanContext *ctx) {
@@ -1441,6 +1480,10 @@ static void destroy_sample_dependent_pipelines(VulkanContext *ctx) {
     vkDestroyPipeline(ctx->device, pipelineIndirectSolid, NULL);
   pipelineIndirectSolid = VK_NULL_HANDLE;
   pipelineIndirectTextured = VK_NULL_HANDLE;
+  /* These three are not aliases of the shared mesh pipeline. */
+  vkDestroyPipeline(ctx->device, ctx->graphicsPipelineTextured3D, NULL);
+  vkDestroyPipeline(ctx->device, ctx->graphicsPipelineLine, NULL);
+  vkDestroyPipeline(ctx->device, ctx->graphicsPipeline2D, NULL);
   ctx->graphicsPipeline = VK_NULL_HANDLE;
   ctx->graphicsPipelineTextured3D = VK_NULL_HANDLE;
   ctx->graphicsPipelineLine = VK_NULL_HANDLE;
@@ -1455,10 +1498,15 @@ static void destroy_sample_dependent_pipelines(VulkanContext *ctx) {
   skyboxPipeline = VK_NULL_HANDLE;
   if (shadowPipeline)
     vkDestroyPipeline(ctx->device, shadowPipeline, NULL);
+  if (shadowCoveragePipeline)
+    vkDestroyPipeline(ctx->device, shadowCoveragePipeline, NULL);
+  shadowCoveragePipeline = VK_NULL_HANDLE;
   shadowPipeline = VK_NULL_HANDLE;
   if (sdfPipeline)
     vkDestroyPipeline(ctx->device, sdfPipeline, NULL);
   sdfPipeline = VK_NULL_HANDLE;
+  obs_grass_pipeline_destroy(ctx);
+  obs_post_pipeline_destroy(ctx);
   if (skyboxPipelineLayout)
     vkDestroyPipelineLayout(ctx->device, skyboxPipelineLayout, NULL);
   skyboxPipelineLayout = VK_NULL_HANDLE;
@@ -1477,7 +1525,12 @@ bool obs_vk_set_antialiasing_request(VulkanContext *ctx, int64_t requested) {
       return false;
     VkImageFormatProperties color_properties = {0};
     VkImageFormatProperties depth_properties = {0};
+    VkImageFormatProperties scene_properties = {0};
     if (vkGetPhysicalDeviceImageFormatProperties(
+            ctx->physicalDevice, OBS_SCENE_COLOR_FORMAT, VK_IMAGE_TYPE_2D,
+            VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 0,
+            &scene_properties) != VK_SUCCESS ||
+        vkGetPhysicalDeviceImageFormatProperties(
             ctx->physicalDevice, w->swapChainImageFormat, VK_IMAGE_TYPE_2D,
             VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 0,
             &color_properties) != VK_SUCCESS ||
@@ -1487,7 +1540,8 @@ bool obs_vk_set_antialiasing_request(VulkanContext *ctx, int64_t requested) {
             VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 0,
             &depth_properties) != VK_SUCCESS)
       return false;
-    supported &= color_properties.sampleCounts & depth_properties.sampleCounts;
+    supported &= color_properties.sampleCounts & depth_properties.sampleCounts &
+                 scene_properties.sampleCounts;
   }
 
   uint32_t resolved_samples = 0;
@@ -1600,7 +1654,7 @@ void createSdfPipeline(VulkanContext *ctx) {
       .dynamicStateCount = 2,
       .pDynamicStates = dynStates};
 
-  VkFormat colorFormat = ctx->primary->swapChainImageFormat;
+  const VkFormat colorFormat = OBS_SCENE_COLOR_FORMAT;
   VkPipelineRenderingCreateInfo prci = {
       .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
       .colorAttachmentCount = 1,
@@ -1716,89 +1770,54 @@ static void fill_gpu_addresses(VulkanContext *ctx) {
   pushConstants.sdfCount = active_sdf_count;
 }
 
+static ObsShadowMotion shadowMotion;
+
+/* Casters needing alpha/transmission coverage run the shadow fragment stage. */
+static bool mesh_shadow_needs_coverage(const Mesh *m) {
+  return m->alpha_mode != 0 || m->transmissionFactor > 0.0f;
+}
+
 static void update_cascade_matrices(VulkanContext *ctx) {
-  vec3 lightDir = {0.3f, -1.0f, 0.2f};
-  glm_vec3_normalize(lightDir);
-  CTX_LIGHTING(ctx)->sun.direction[0] = lightDir[0];
-  CTX_LIGHTING(ctx)->sun.direction[1] = lightDir[1];
-  CTX_LIGHTING(ctx)->sun.direction[2] = lightDir[2];
-
-  // Tight Cascades: Cascade 0 is now extremely dense for objects close to the
-  // camera!
-  /* float cascadeSplits[5] = { 0.1f, 5.0f, 15.0f, 50.0f, 200.0f }; */
-  float cascadeSplits[5] = {0.1f, 40.0f, 100.0f, 220.0f, 500.0f};
-
-  for (int i = 0; i < 4; i++)
-    CTX_LIGHTING(ctx)->cascadeSplits[i] = cascadeSplits[i + 1];
-
-  float fov = glm_rad(camera.fov);
-  float aspect = camera.aspect_ratio;
-  float tanHalfFov = tanf(fov / 2.0f);
-
-  vec3 camPos = {camera.position[0], camera.position[1], camera.position[2]};
-  vec3 camForward = {-camera.view_matrix[0][2], -camera.view_matrix[1][2],
-                     -camera.view_matrix[2][2]};
-  glm_vec3_normalize(camForward);
-
-  for (int i = 0; i < 4; i++) {
-    float n = cascadeSplits[i];
-    float f = cascadeSplits[i + 1];
-
-    // 1. Analytic Bounding Sphere Center (Fixed along Camera Z)
-    // This stops the shadow matrix from morphing when you look around!
-    float centerZ = (f + n) / 2.0f;
-    vec3 center;
-    glm_vec3_scale(camForward, centerZ, center);
-    glm_vec3_add(camPos, center, center);
-
-    // 2. Analytic Radius (Derived strictly from FOV and depths)
-    float xf = f * tanHalfFov * aspect;
-    float yf = f * tanHalfFov;
-    float dz = f - centerZ;
-    float radius = sqrtf(xf * xf + yf * yf + dz * dz);
-    radius = ceilf(radius * 16.0f) /
-             16.0f; // Round up to prevent float precision micro-stutters
-
-    // 3. Create Light View Matrix
-    vec3 eye;
-    glm_vec3_scale(lightDir, -radius * 5.0f, eye);
-    glm_vec3_add(center, eye, eye);
-
-    mat4 lightView;
-    glm_lookat(eye, center, (vec3){0.0f, 1.0f, 0.0f}, lightView);
-
-    // 4. Create Projection Matrix
-    mat4 lightProj;
-    float zNear = 0.0f;
-    float zFar = radius * 10.0f;
-    glm_ortho(-radius, radius, -radius, radius, zNear, zFar, lightProj);
-
-    // Converts OpenGL [-1, 1] Z to Vulkan [0, 1] Z.
-    // This stops shadows from randomly disappearing when objects are behind
-    // you!
-    lightProj[1][1] *= -1.0f;
-    lightProj[2][2] *= 0.5f;
-    lightProj[3][2] = lightProj[3][2] * 0.5f + 0.5f;
-
-    // 5. Sub-Texel Snapping (Eliminates Shimmering)
-    mat4 shadowMatrix;
-    glm_mat4_mul(lightProj, lightView, shadowMatrix);
-
-    float shadowMapRes = 1024.0f;
-    vec4 shadowOrigin = {0.0f, 0.0f, 0.0f, 1.0f};
-    glm_mat4_mulv(shadowMatrix, shadowOrigin, shadowOrigin);
-    shadowOrigin[0] *= (shadowMapRes / 2.0f);
-    shadowOrigin[1] *= (shadowMapRes / 2.0f);
-
-    vec2 roundedOrigin = {roundf(shadowOrigin[0]), roundf(shadowOrigin[1])};
-    vec2 roundOffset = {roundedOrigin[0] - shadowOrigin[0],
-                        roundedOrigin[1] - shadowOrigin[1]};
-
-    lightProj[3][0] += roundOffset[0] * (2.0f / shadowMapRes);
-    lightProj[3][1] += roundOffset[1] * (2.0f / shadowMapRes);
-
-    glm_mat4_mul(lightProj, lightView, CTX_LIGHTING(ctx)->cascadeSpace[i]);
+  LightingData *lighting = CTX_LIGHTING(ctx);
+  ObsShadowFit fit = {.near_plane = camera.near_plane,
+                      .max_distance = shadowSettings.max_distance,
+                      .split_lambda = shadowSettings.split_lambda,
+                      /* SDFs and immediate draws receive shadows but have no
+                       * tracked bounds; split views have other frusta. */
+                      .receivers_bounded =
+                          active_sdf_count == 0 && ctx->renderViewCount <= 1 &&
+                          ctx->indirectDrawCount <= scene->meshes.count};
+  glm_mat4_copy(camera.view_matrix, fit.view);
+  glm_mat4_copy(camera.projection_matrix, fit.projection);
+  glm_vec3_copy(lighting->sun.direction, fit.light_direction);
+  /* Fitting to bounds that change every frame would defeat the cache. */
+  if (!obs_shadow_motion_update(&shadowMotion, scene) || shadowMotion.moving)
+    fit.receivers_bounded = false;
+  for (size_t i = 0; i < scene->meshes.count; ++i) {
+    Mesh *m = &scene->meshes.items[i];
+    if (!m->visible || m->wireframe)
+      continue;
+    obs_shadow_bounds_add(&fit.casters, m->model, m->aabbMin, m->aabbMax);
   }
+
+  ObsShadowCascadeSet cascades;
+  if (!obs_shadow_cascades_fit(&fit, &cascades)) {
+    ctx->shadowCascadesUsed = 0;
+    return;
+  }
+  ctx->shadowCascadesUsed = (uint32_t)cascades.used;
+  for (int i = 0; i < SHADOW_CASCADE_COUNT; ++i) {
+    glm_mat4_copy(cascades.matrix[i], lighting->cascadeSpace[i]);
+    lighting->cascadeSplits[i] = cascades.split_far[i];
+    lighting->cascadeTexelWorld[i] = cascades.texel_world[i];
+    lighting->cascadeDepthRange[i] = cascades.depth_range[i];
+  }
+  lighting->shadowParams[0] =
+      tanf(glm_rad(glm_clamp(shadowSettings.sun_angle_deg, 0.0f, 45.0f)) * 0.5f);
+  lighting->shadowParams[1] = 1.0f / (float)OBS_SHADOW_ATLAS_SIZE;
+  lighting->shadowParams[2] =
+      shadowSettings.quality == OBS_SHADOW_QUALITY_PCSS ? 1.0f : 0.0f;
+  lighting->shadowParams[3] = glm_clamp(shadowSettings.strength, 0.0f, 1.0f);
 }
 
 static void profile_stage(VulkanContext *ctx, VkCommandBuffer cmd,
@@ -1845,73 +1864,128 @@ static void profile_stage(VulkanContext *ctx, VkCommandBuffer cmd,
   }
 }
 
-static void execute_shadow_pass(VkCommandBuffer cmd, void *user_data) {
-  VulkanContext *ctx = (VulkanContext *)user_data;
-  if (ctx->shadowCacheReuse || ctx->indirectDrawCount == 0 ||
-      !obs_lighting_needs_shadow_map(CTX_LIGHTING(ctx), shadowsEnabled))
-    return;
-  profile_stage(ctx, cmd, OBS_GPU_PROFILE_SHADOWS, 0);
-
+static void bind_shadow_state(VkCommandBuffer cmd, VulkanContext *ctx) {
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPipeline);
   vkCmdSetDepthBias(cmd, 1.25f, 0.0f, 1.75f); // Constant, clamp, slope
-
-  VkDescriptorSet gltfSets[4] = {
+  VkDescriptorSet sets[4] = {
       ctx->descriptorSets[ctx->currentFrame][0], ctx->bindlessSet,
       ctx->bindlessSet, /* set=2 placeholder — no shader reads this slot */
       ctx->lightingSets[ctx->currentFrame]};
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                          ctx->pipelineLayout, 0, 4, gltfSets, 0, NULL);
-
+                          ctx->pipelineLayout, 0, 4, sets, 0, NULL);
   vkCmdBindIndexBuffer(cmd, ctx->megaIndexBuffer, 0, VK_INDEX_TYPE_UINT32);
+}
 
-  for (int i = 0; i < 4; i++) {
-    ObsGpuProfileStage cascade_stage =
-        (ObsGpuProfileStage)(OBS_GPU_PROFILE_SHADOW_CASCADE_0 + i);
-    profile_stage(ctx, cmd, cascade_stage, 0);
-    VkViewport vp = {.width = 1024.0f,
-                     .height = 1024.0f,
-                     .minDepth = 0.0f,
-                     .maxDepth = 1.0f};
-    vp.x = (i % 2) * 1024.0f;
-    vp.y = (i / 2) * 1024.0f;
-    vkCmdSetViewport(cmd, 0, 1, &vp);
-    VkRect2D sc = {{(int32_t)vp.x, (int32_t)vp.y}, {1024, 1024}};
-    vkCmdSetScissor(cmd, 0, 1, &sc);
+/* Draws the resting or the moving casters of one cascade into its tile. */
+static void draw_shadow_tile(VkCommandBuffer cmd, VulkanContext *ctx,
+                             int cascade, bool moving) {
+  const uint32_t tile = OBS_SHADOW_TILE_SIZE;
+  const VkRect2D area = {{(int32_t)((cascade % 2) * tile),
+                          (int32_t)((cascade / 2) * tile)},
+                         {tile, tile}};
+  const VkViewport viewport = {.x = (float)area.offset.x,
+                               .y = (float)area.offset.y,
+                               .width = (float)tile,
+                               .height = (float)tile,
+                               .minDepth = 0.0f,
+                               .maxDepth = 1.0f};
+  vkCmdSetViewport(cmd, 0, 1, &viewport);
+  vkCmdSetScissor(cmd, 0, 1, &area);
+  /* Clear this tile only: its neighbours may hold valid cached cascades. */
+  if (!moving)
+    vkCmdClearAttachments(
+        cmd, 1,
+        &(VkClearAttachment){.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT,
+                             .clearValue.depthStencil = {1.0f, 0}},
+        1, &(VkClearRect){.rect = area, .layerCount = 1});
 
-    pushConstants.cascadeIndex = i;
-    pushConstants.meshIndex = -1;
-    fill_gpu_addresses(ctx);
-    vkCmdPushConstants(
-        cmd, ctx->pipelineLayout,
-        VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT |
-            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-        0, sizeof(PushConstants), &pushConstants);
-
-    if (pfnCmdDrawMeshTasksEXT) {
-      for (uint32_t mIdx = 0; mIdx < scene->meshes.count; mIdx++) {
-        Mesh *m = &scene->meshes.items[mIdx];
-        if (!m->visible || m->meshletCount == 0 || m->wireframe)
-          continue;
-        if (m->megaBaseMeshlet == UINT32_MAX)
-          continue;
-        if (m->megaBaseVertex == UINT32_MAX)
-          continue;
-
-        pushConstants.meshIndex = mIdx;
-        vkCmdPushConstants(
-            cmd, ctx->pipelineLayout,
-            VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT |
-                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-            0, sizeof(PushConstants), &pushConstants);
-
-        uint32_t taskGroups = (m->meshletCount + 31) / 32;
-        obs_profile_count_mesh_tasks(ctx, taskGroups, 1, 1);
-        pfnCmdDrawMeshTasksEXT(cmd, taskGroups, 1, 1);
+  pushConstants.cascadeIndex = cascade;
+  fill_gpu_addresses(ctx);
+  /* Depth-only opaque casters first, then the ones that need coverage. */
+  for (int coverage = 0; pfnCmdDrawMeshTasksEXT && coverage < 2; ++coverage) {
+    bool bound = false;
+    for (uint32_t mIdx = 0; mIdx < scene->meshes.count; mIdx++) {
+      Mesh *m = &scene->meshes.items[mIdx];
+      if (!obs_shadow_casts(m) ||
+          mesh_shadow_needs_coverage(m) != (coverage == 1) ||
+          obs_shadow_motion_is_moving(&shadowMotion, scene, mIdx) != moving)
+        continue;
+      if (!obs_shadow_deforms(m) &&
+          !obs_shadow_cascade_overlaps(CTX_LIGHTING(ctx)->cascadeSpace[cascade],
+                                       m->model, m->aabbMin, m->aabbMax))
+        continue;
+      if (!bound) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                          coverage ? shadowCoveragePipeline : shadowPipeline);
+        bound = true;
       }
+      pushConstants.meshIndex = mIdx;
+      vkCmdPushConstants(
+          cmd, ctx->pipelineLayout,
+          VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT |
+              VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+          0, sizeof(PushConstants), &pushConstants);
+      const uint32_t taskGroups = (m->meshletCount + 31) / 32;
+      obs_profile_count_mesh_tasks(ctx, taskGroups, 1, 1);
+      pfnCmdDrawMeshTasksEXT(cmd, taskGroups, 1, 1);
     }
-    profile_stage(ctx, cmd, cascade_stage, 1);
   }
-  profile_stage(ctx, cmd, OBS_GPU_PROFILE_SHADOWS, 1);
+}
+
+static void execute_shadow_rest_pass(VkCommandBuffer cmd, void *user_data) {
+  VulkanContext *ctx = user_data;
+  bind_shadow_state(cmd, ctx);
+  for (int i = 0; i < SHADOW_CASCADE_COUNT; i++) {
+    if (!(ctx->shadowRestDirty & (1u << i)))
+      continue;
+    const ObsGpuProfileStage stage =
+        (ObsGpuProfileStage)(OBS_GPU_PROFILE_SHADOW_CASCADE_0 + i);
+    profile_stage(ctx, cmd, stage, 0);
+    draw_shadow_tile(cmd, ctx, i, false);
+    profile_stage(ctx, cmd, stage, 1);
+  }
+}
+
+static void execute_shadow_copy_pass(VkCommandBuffer cmd, void *user_data) {
+  VulkanContext *ctx = user_data;
+  VkImageCopy copies[SHADOW_CASCADE_COUNT];
+  uint32_t count = 0;
+  for (int i = 0; i < SHADOW_CASCADE_COUNT; i++) {
+    if (!(ctx->shadowCascadesDirty & (1u << i)))
+      continue;
+    const VkImageSubresourceLayers depth = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
+    const VkOffset3D at = {(i % 2) * (int32_t)OBS_SHADOW_TILE_SIZE,
+                           (i / 2) * (int32_t)OBS_SHADOW_TILE_SIZE, 0};
+    copies[count++] = (VkImageCopy){
+        .srcSubresource = depth,
+        .srcOffset = at,
+        .dstSubresource = depth,
+        .dstOffset = at,
+        .extent = {OBS_SHADOW_TILE_SIZE, OBS_SHADOW_TILE_SIZE, 1}};
+  }
+  vkCmdCopyImage(cmd, ctx->shadowRestImage,
+                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                 ctx->shadowImage[ctx->currentFrame],
+                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, count, copies);
+}
+
+static void execute_shadow_pass(VkCommandBuffer cmd, void *user_data) {
+  VulkanContext *ctx = user_data;
+  if (!ctx->shadowMoving)
+    return;
+  bind_shadow_state(cmd, ctx);
+  for (int i = 0; i < SHADOW_CASCADE_COUNT; i++)
+    if (ctx->shadowMoving & (1u << i))
+      draw_shadow_tile(cmd, ctx, i, true);
+}
+
+/* The whole shadow update is one profiled stage spanning three passes. */
+static void execute_shadow_begin(VkCommandBuffer cmd, void *user_data) {
+  profile_stage(user_data, cmd, OBS_GPU_PROFILE_SHADOWS, 0);
+}
+
+static void execute_shadow_end(VkCommandBuffer cmd, void *user_data) {
+  profile_stage(user_data, cmd, OBS_GPU_PROFILE_SHADOWS, 1);
 }
 
 static VkRect2D render_view_scissor(const ObsRenderView *view,
@@ -2040,6 +2114,8 @@ static void execute_main_pass(VkCommandBuffer cmd, void *user_data) {
                                ctx->indirectDrawCount,
                                sizeof(VkDrawIndexedIndirectCommand));
     }
+
+    obs_grass_draw(ctx, cmd, view);
 
     if (skyboxEnabled && iblSkyboxView != VK_NULL_HANDLE) {
       vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyboxPipeline);
@@ -2213,51 +2289,81 @@ void createWindowSyncObjects(VulkanContext *ctx, ObsWindow *w) {
 
 /// Depth resources
 
+/* Binding 5 compares (PCF); binding 8 reads raw depth (PCSS blocker search). */
+static void bind_shadow_descriptors(VulkanContext *ctx) {
+  for (uint32_t f = 0; f < MAX_FRAMES_IN_FLIGHT; f++) {
+    const VkDescriptorImageInfo images[2] = {
+        {ctx->shadowSampler, ctx->shadowView[f],
+         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        {ctx->shadowDepthSampler, ctx->shadowView[f],
+         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+    VkWriteDescriptorSet writes[2];
+    for (uint32_t i = 0; i < 2; ++i)
+      writes[i] = (VkWriteDescriptorSet){
+          .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+          .dstSet = ctx->lightingSets[f],
+          .dstBinding = i ? 8 : 5,
+          .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+          .descriptorCount = 1,
+          .pImageInfo = &images[i]};
+    vkUpdateDescriptorSets(ctx->device, 2, writes, 0, NULL);
+  }
+}
+
 void createShadowResources(VulkanContext *ctx) {
-  // Create 2K Shadow Map Atlas (1024x1024 per cascade)
+  // One 2x2 atlas per frame slot: a square tile per cascade
   VkImageCreateInfo imgCI = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
                              .imageType = VK_IMAGE_TYPE_2D,
                              .format = VK_FORMAT_D32_SFLOAT,
-                             .extent = {2048, 2048, 1},
+                             .extent = {OBS_SHADOW_ATLAS_SIZE,
+                                        OBS_SHADOW_ATLAS_SIZE, 1},
                              .mipLevels = 1,
                              .arrayLayers = 1,
                              .samples = VK_SAMPLE_COUNT_1_BIT,
                              .tiling = VK_IMAGE_TILING_OPTIMAL,
                              .usage =
                                  VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
-                                 VK_IMAGE_USAGE_SAMPLED_BIT,
+                                 VK_IMAGE_USAGE_SAMPLED_BIT |
+                                 VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                 VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                              .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
                              .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
-  for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
-    if (vkCreateImage(ctx->device, &imgCI, NULL, &ctx->shadowImage[i]) !=
+  /* One atlas per frame slot, plus the shared layer of resting casters. */
+  for (uint32_t i = 0; i <= MAX_FRAMES_IN_FLIGHT; ++i) {
+    const bool rest = i == MAX_FRAMES_IN_FLIGHT;
+    VkImage *image = rest ? &ctx->shadowRestImage : &ctx->shadowImage[i];
+    VkDeviceMemory *memory =
+        rest ? &ctx->shadowRestMemory : &ctx->shadowMemory[i];
+    VkImageView *view = rest ? &ctx->shadowRestView : &ctx->shadowView[i];
+    if (vkCreateImage(ctx->device, &imgCI, NULL, image) !=
         VK_SUCCESS) {
       fprintf(stderr, "Failed to create shadow atlas %u\n", i);
       exit(EXIT_FAILURE);
     }
     VkMemoryRequirements req;
-    vkGetImageMemoryRequirements(ctx->device, ctx->shadowImage[i], &req);
+    vkGetImageMemoryRequirements(ctx->device, *image, &req);
     VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
                                .allocationSize = req.size,
                                .memoryTypeIndex = findMemoryType(
                                    ctx->physicalDevice, req.memoryTypeBits,
                                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
-    if (vkAllocateMemory(ctx->device, &ai, NULL, &ctx->shadowMemory[i]) !=
+    if (vkAllocateMemory(ctx->device, &ai, NULL, memory) !=
         VK_SUCCESS) {
       fprintf(stderr, "Failed to allocate shadow atlas memory %u\n", i);
       exit(EXIT_FAILURE);
     }
-    if (vkBindImageMemory(ctx->device, ctx->shadowImage[i],
-                          ctx->shadowMemory[i], 0) != VK_SUCCESS) {
+    if (vkBindImageMemory(ctx->device, *image,
+                          *memory, 0) != VK_SUCCESS) {
       fprintf(stderr, "Failed to bind shadow atlas memory %u\n", i);
       exit(EXIT_FAILURE);
     }
     VkImageViewCreateInfo viewCI = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-        .image = ctx->shadowImage[i],
+        .image = *image,
         .viewType = VK_IMAGE_VIEW_TYPE_2D,
         .format = VK_FORMAT_D32_SFLOAT,
         .subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1}};
-    if (vkCreateImageView(ctx->device, &viewCI, NULL, &ctx->shadowView[i]) !=
+    if (vkCreateImageView(ctx->device, &viewCI, NULL, view) !=
         VK_SUCCESS) {
       fprintf(stderr, "Failed to create shadow atlas view %u\n", i);
       exit(EXIT_FAILURE);
@@ -2276,24 +2382,14 @@ void createShadowResources(VulkanContext *ctx) {
       .compareOp = VK_COMPARE_OP_LESS_OR_EQUAL,
       .borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE};
   vkCreateSampler(ctx->device, &sci, NULL, &ctx->shadowSampler);
+  sci.compareEnable = VK_FALSE;
+  sci.magFilter = sci.minFilter = VK_FILTER_NEAREST;
+  sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+  vkCreateSampler(ctx->device, &sci, NULL, &ctx->shadowDepthSampler);
 
-  // Map it to Binding 5 right away (if lighting sets are already created)!
-  if (ctx->lightingSets[0] != VK_NULL_HANDLE) {
-    for (uint32_t f = 0; f < MAX_FRAMES_IN_FLIGHT; f++) {
-      VkDescriptorImageInfo dInfo = {
-          .sampler = ctx->shadowSampler,
-          .imageView = ctx->shadowView[f],
-          .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-      VkWriteDescriptorSet w = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                                .dstSet = ctx->lightingSets[f],
-                                .dstBinding = 5,
-                                .descriptorType =
-                                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                .descriptorCount = 1,
-                                .pImageInfo = &dInfo};
-      vkUpdateDescriptorSets(ctx->device, 1, &w, 0, NULL);
-    }
-  }
+  // Lighting sets may already exist; otherwise their creation binds these.
+  if (ctx->lightingSets[0] != VK_NULL_HANDLE)
+    bind_shadow_descriptors(ctx);
 }
 
 static void destroy_multisample_attachments(VulkanContext *ctx, ObsWindow *w) {
@@ -2310,6 +2406,15 @@ static void destroy_multisample_attachments(VulkanContext *ctx, ObsWindow *w) {
       vkDestroyImage(ctx->device, w->multisampleDepthImage[i], NULL);
     if (w->multisampleDepthMemory[i])
       vkFreeMemory(ctx->device, w->multisampleDepthMemory[i], NULL);
+    if (w->multisampleSceneView[i])
+      vkDestroyImageView(ctx->device, w->multisampleSceneView[i], NULL);
+    if (w->multisampleSceneImage[i])
+      vkDestroyImage(ctx->device, w->multisampleSceneImage[i], NULL);
+    if (w->multisampleSceneMemory[i])
+      vkFreeMemory(ctx->device, w->multisampleSceneMemory[i], NULL);
+    w->multisampleSceneView[i] = VK_NULL_HANDLE;
+    w->multisampleSceneImage[i] = VK_NULL_HANDLE;
+    w->multisampleSceneMemory[i] = VK_NULL_HANDLE;
     w->multisampleColorView[i] = VK_NULL_HANDLE;
     w->multisampleColorImage[i] = VK_NULL_HANDLE;
     w->multisampleColorMemory[i] = VK_NULL_HANDLE;
@@ -2323,7 +2428,7 @@ static bool create_multisample_attachments(VulkanContext *ctx, ObsWindow *w) {
   if (ctx->rasterizationSamples == VK_SAMPLE_COUNT_1_BIT || w->suspended ||
       !w->swapChainExtent.width || !w->swapChainExtent.height)
     return true;
-  VkImageCreateInfo image_infos[2] = {
+  VkImageCreateInfo image_infos[3] = {
       {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
        .imageType = VK_IMAGE_TYPE_2D,
        .format = w->swapChainImageFormat,
@@ -2346,11 +2451,14 @@ static bool create_multisample_attachments(VulkanContext *ctx, ObsWindow *w) {
        .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED}};
-  VkImage *images[2][MAX_FRAMES_IN_FLIGHT];
-  VkDeviceMemory *memories[2][MAX_FRAMES_IN_FLIGHT];
-  VkImageView *views[2][MAX_FRAMES_IN_FLIGHT];
-  VkImageAspectFlags aspects[2] = {VK_IMAGE_ASPECT_COLOR_BIT,
-                                   VK_IMAGE_ASPECT_DEPTH_BIT};
+  image_infos[2] = image_infos[0];
+  image_infos[2].format = OBS_SCENE_COLOR_FORMAT;
+  VkImage *images[3][MAX_FRAMES_IN_FLIGHT];
+  VkDeviceMemory *memories[3][MAX_FRAMES_IN_FLIGHT];
+  VkImageView *views[3][MAX_FRAMES_IN_FLIGHT];
+  VkImageAspectFlags aspects[3] = {VK_IMAGE_ASPECT_COLOR_BIT,
+                                   VK_IMAGE_ASPECT_DEPTH_BIT,
+                                   VK_IMAGE_ASPECT_COLOR_BIT};
   for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
     images[0][i] = &w->multisampleColorImage[i];
     memories[0][i] = &w->multisampleColorMemory[i];
@@ -2358,8 +2466,11 @@ static bool create_multisample_attachments(VulkanContext *ctx, ObsWindow *w) {
     images[1][i] = &w->multisampleDepthImage[i];
     memories[1][i] = &w->multisampleDepthMemory[i];
     views[1][i] = &w->multisampleDepthView[i];
+    images[2][i] = &w->multisampleSceneImage[i];
+    memories[2][i] = &w->multisampleSceneMemory[i];
+    views[2][i] = &w->multisampleSceneView[i];
   }
-  for (uint32_t target = 0; target < 2; ++target) {
+  for (uint32_t target = 0; target < 3; ++target) {
     for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
       VkMemoryRequirements requirements;
       if (vkCreateImage(ctx->device, &image_infos[target], NULL,
@@ -2468,13 +2579,14 @@ void createDepthResources(VulkanContext *ctx, ObsWindow *w) {
     VkImageCreateInfo tImgCI = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .imageType = VK_IMAGE_TYPE_2D,
-        .format = w->swapChainImageFormat,
+        .format = OBS_SCENE_COLOR_FORMAT,
         .extent = {w->swapChainExtent.width, w->swapChainExtent.height, 1},
         .mipLevels = 1,
         .arrayLayers = 1,
         .samples = VK_SAMPLE_COUNT_1_BIT,
         .tiling = VK_IMAGE_TILING_OPTIMAL,
-        .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
     if (vkCreateImage(ctx->device, &tImgCI, NULL, &w->transmissionImage[i]) !=
@@ -2506,7 +2618,7 @@ void createDepthResources(VulkanContext *ctx, ObsWindow *w) {
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
         .image = w->transmissionImage[i],
         .viewType = VK_IMAGE_VIEW_TYPE_2D,
-        .format = w->swapChainImageFormat,
+        .format = OBS_SCENE_COLOR_FORMAT,
         .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
     vkCreateImageView(ctx->device, &tViewCI, NULL, &w->transmissionView[i]);
   }
@@ -2653,6 +2765,10 @@ void createDepthResources(VulkanContext *ctx, ObsWindow *w) {
       vkUpdateDescriptorSets(ctx->device, 2, writes, 0, NULL);
     }
   }
+  if (!obs_post_window_create(ctx, w)) {
+    fprintf(stderr, "Failed to create the scene colour targets\n");
+    exit(EXIT_FAILURE);
+  }
 }
 
 /// Uniform buffer
@@ -2743,6 +2859,23 @@ void updateUniformBuffer(VulkanContext *ctx) {
 }
 
 /// Record command buffer
+
+/* Clear colours are chosen as they should appear, so undo the tone curve the
+ * way encodeDisplay() in scene_color.glsl does. */
+static Color scene_clear_color(Color color) {
+  float *channel[3] = {&color.r, &color.g, &color.b};
+  float brightest = 0.0f;
+  for (int i = 0; i < 3; ++i) {
+    const float x = fminf(fmaxf(*channel[i], 0.0f), 0.9995f);
+    const float a = 2.51f * (x - 1.0f), b = 0.59f * x - 0.03f, c = 0.06f * x;
+    *channel[i] = fmaxf((-b - sqrtf(fmaxf(b * b - 4.0f * a * c, 0.0f))) /
+                            (2.0f * a) / 0.6f, 0.0f);
+    brightest = fmaxf(brightest, *channel[i]);
+  }
+  for (int i = 0; i < 3; ++i)
+    *channel[i] /= 1.0f + brightest;
+  return color;
+}
 
 static void finish_color_output(VulkanContext *ctx, ObsWindow *w,
                                 VkCommandBuffer cmd, uint32_t imageIndex) {
@@ -3010,22 +3143,23 @@ void recordCommandBuffer(VulkanContext *ctx, ObsWindow *w,
   uint32_t f_shadow = ctx->currentFrame + MAX_FRAMES_IN_FLIGHT;
 
   // 1. Import Resources
-  RgResId swapchainImg = rg_import_acquired_image(
-      ctx->renderGraph, "Swapchain", w->swapChainImages[imageIndex],
-      w->swapChainImageViews[imageIndex], w->swapChainImageFormat,
-      w->swapChainExtent.width, w->swapChainExtent.height,
-      VK_IMAGE_LAYOUT_UNDEFINED);
+  const VkImage scene_image = obs_post_scene_image(w, frame_slot);
+  const VkImageView scene_view = obs_post_scene_view(w, frame_slot);
+  RgResId sceneImg = rg_import_image(
+      ctx->renderGraph, "SceneColor", scene_image, scene_view,
+      OBS_SCENE_COLOR_FORMAT, w->swapChainExtent.width,
+      w->swapChainExtent.height, VK_IMAGE_LAYOUT_UNDEFINED);
   RgResId depthImg =
       rg_import_image(ctx->renderGraph, "Depth", depth_image, depth_image_view,
                       w->depthFormat, w->swapChainExtent.width,
                       w->swapChainExtent.height, VK_IMAGE_LAYOUT_UNDEFINED);
-  RgResId colorAttachment = swapchainImg;
+  RgResId colorAttachment = sceneImg;
   RgResId depthAttachment = depthImg;
   if (ctx->rasterizationSamples != VK_SAMPLE_COUNT_1_BIT) {
     colorAttachment = rg_import_image_samples(
         ctx->renderGraph, "MultisampleColor",
-        w->multisampleColorImage[frame_slot],
-        w->multisampleColorView[frame_slot], w->swapChainImageFormat,
+        w->multisampleSceneImage[frame_slot],
+        w->multisampleSceneView[frame_slot], OBS_SCENE_COLOR_FORMAT,
         w->swapChainExtent.width, w->swapChainExtent.height,
         VK_IMAGE_LAYOUT_UNDEFINED, ctx->rasterizationSamples);
     depthAttachment = rg_import_image_samples(
@@ -3043,30 +3177,93 @@ void recordCommandBuffer(VulkanContext *ctx, ObsWindow *w,
 
   // 3. Define Shadow Pass (Creates the Atlas)
   uint32_t frameSlot = ctx->currentFrame;
-  uint64_t shadowKey = 0;
   const bool shadow_map_enabled =
+      ctx->shadowCascadesUsed > 0 &&
       obs_lighting_needs_shadow_map(CTX_LIGHTING(ctx), shadowsEnabled);
-  const bool shadowKeyValid =
-      obs_shadow_cache_build_key(scene, CTX_LIGHTING(ctx), shadow_map_enabled,
-                                 ctx->indirectDrawCount, &shadowKey);
-  ctx->shadowCacheReuse = shadowKeyValid && ctx->shadowCacheValid[frameSlot] &&
-                          ctx->shadowCacheKey[frameSlot] == shadowKey;
+  ObsShadowPlan shadowPlan = {0};
+  const bool shadowPlanned = obs_shadow_cache_plan(
+      scene, CTX_LIGHTING(ctx), &shadowMotion, shadow_map_enabled,
+      ctx->indirectDrawCount, &shadowPlan);
+  const uint32_t shadowUsed =
+      shadowPlanned ? (1u << ctx->shadowCascadesUsed) - 1u : 0u;
+  ctx->shadowMoving = shadowPlan.moving & shadowUsed;
+  ctx->shadowRestDirty = 0;
+  ctx->shadowCascadesDirty = ctx->shadowMoving;
+  for (uint32_t i = 0; i < SHADOW_CASCADE_COUNT; ++i) {
+    const uint32_t bit = 1u << i;
+    if (!(shadowUsed & bit))
+      continue;
+    if (!(ctx->shadowRestValid & bit) ||
+        ctx->shadowRestKey[i] != shadowPlan.key[i])
+      ctx->shadowRestDirty |= bit;
+    if (!(ctx->shadowCacheValid[frameSlot] & bit) ||
+        ctx->shadowCacheKey[frameSlot][i] != shadowPlan.key[i])
+      ctx->shadowCascadesDirty |= bit;
+  }
+  /* The cached layer is only refreshed on the way to a visible tile. */
+  ctx->shadowRestDirty &= ctx->shadowCascadesDirty;
   ctx->shadowCachePending = true;
-  ctx->shadowCachePendingInvalidate = !shadowKeyValid;
   ctx->shadowCachePendingFrameSlot = frameSlot;
-  ctx->shadowCachePendingKey = shadowKey;
+  memcpy(ctx->shadowCachePendingKey, shadowPlan.key, sizeof(shadowPlan.key));
+
+  /* A fresh atlas has no readable contents; afterwards tiles are kept and
+   * replaced one by one. */
+  const bool shadowAtlasReady = ctx->shadowAtlasReady[frameSlot];
   RgResId shadowAtlasId = rg_import_image(
       ctx->renderGraph, "ShadowAtlas", ctx->shadowImage[frameSlot],
-      ctx->shadowView[frameSlot], VK_FORMAT_D32_SFLOAT, 2048, 2048,
-      ctx->shadowCacheReuse ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-                            : VK_IMAGE_LAYOUT_UNDEFINED);
-
+      ctx->shadowView[frameSlot], VK_FORMAT_D32_SFLOAT, OBS_SHADOW_ATLAS_SIZE,
+      OBS_SHADOW_ATLAS_SIZE,
+      shadowAtlasReady ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                       : VK_IMAGE_LAYOUT_UNDEFINED);
+  if (ctx->shadowCascadesDirty) {
+    rg_pass_execute(rg_add_pass(ctx->renderGraph, "ShadowBegin"),
+                    execute_shadow_begin, ctx);
+    /* Shared by every frame slot, so order it after the previous frame. */
+    vkCmdPipelineBarrier(
+        cmd,
+        VK_PIPELINE_STAGE_TRANSFER_BIT |
+            VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+        VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT |
+            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0, 1,
+        &(VkMemoryBarrier){
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                             VK_ACCESS_TRANSFER_READ_BIT},
+        0, NULL, 0, NULL);
+    RgResId shadowRestId = rg_import_image(
+        ctx->renderGraph, "ShadowRest", ctx->shadowRestImage,
+        ctx->shadowRestView, VK_FORMAT_D32_SFLOAT, OBS_SHADOW_ATLAS_SIZE,
+        OBS_SHADOW_ATLAS_SIZE,
+        ctx->shadowRestReady ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+                             : VK_IMAGE_LAYOUT_UNDEFINED);
+    if (ctx->shadowRestDirty) {
+      RgPass *rest = rg_add_pass(ctx->renderGraph, "ShadowRest");
+      rg_pass_depth_attachment(rest, shadowRestId, !ctx->shadowRestReady);
+      rg_pass_execute(rest, execute_shadow_rest_pass, ctx);
+    }
+    RgPass *copy = rg_add_pass(ctx->renderGraph, "ShadowCopy");
+    rg_pass_read_image(copy, shadowRestId, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                       VK_ACCESS_TRANSFER_READ_BIT,
+                       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    rg_pass_write_image(copy, shadowAtlasId, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        VK_ACCESS_TRANSFER_WRITE_BIT,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    rg_pass_execute(copy, execute_shadow_copy_pass, ctx);
+  }
   RgPass *shadowPass = rg_add_pass(ctx->renderGraph, "CascadedShadows");
   rg_pass_read_buffer(shadowPass, indirectBuf,
                       VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
                       VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
-  rg_pass_depth_attachment(shadowPass, shadowAtlasId, !ctx->shadowCacheReuse);
+  rg_pass_depth_attachment(shadowPass, shadowAtlasId,
+                           !shadowAtlasReady && !ctx->shadowCascadesDirty);
   rg_pass_execute(shadowPass, execute_shadow_pass, ctx);
+  if (ctx->shadowCascadesDirty)
+    rg_pass_execute(rg_add_pass(ctx->renderGraph, "ShadowEnd"),
+                    execute_shadow_end, ctx);
   // 4. Define Main Geometry Pass
 
   RgPass *mainPass = rg_add_pass(ctx->renderGraph, "MainForward");
@@ -3077,12 +3274,13 @@ void recordCommandBuffer(VulkanContext *ctx, ObsWindow *w,
                       VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
                       VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
   if (ctx->rasterizationSamples != VK_SAMPLE_COUNT_1_BIT) {
-    rg_pass_color_attachment_resolve(mainPass, colorAttachment, swapchainImg,
-                                     true, ctx->clearColor);
+    rg_pass_color_attachment_resolve(mainPass, colorAttachment, sceneImg, true,
+                                     scene_clear_color(ctx->clearColor));
     rg_pass_depth_attachment_resolve(mainPass, depthAttachment, depthImg,
                                      ctx->depthResolveMode, true);
   } else {
-    rg_pass_color_attachment(mainPass, colorAttachment, true, ctx->clearColor);
+    rg_pass_color_attachment(mainPass, colorAttachment, true,
+                             scene_clear_color(ctx->clearColor));
     rg_pass_depth_attachment(mainPass, depthAttachment, true);
   }
   rg_pass_execute(mainPass, execute_main_pass, ctx);
@@ -3109,7 +3307,7 @@ void recordCommandBuffer(VulkanContext *ctx, ObsWindow *w,
     const uint32_t sStride =
         20480u / 4u; // 5120 — must match compact.comp streamStride
 
-    // --- Screen copy: swapchain opaque result -> transmissionImage ---
+    // --- Screen copy: opaque scene result -> transmissionImage ---
     VkImageMemoryBarrier copyBarriers[2] = {0};
     copyBarriers[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     copyBarriers[0].oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -3118,7 +3316,7 @@ void recordCommandBuffer(VulkanContext *ctx, ObsWindow *w,
     copyBarriers[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
     copyBarriers[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     copyBarriers[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    copyBarriers[0].image = w->swapChainImages[imageIndex];
+    copyBarriers[0].image = scene_image;
     copyBarriers[0].subresourceRange =
         (VkImageSubresourceRange){VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
 
@@ -3141,12 +3339,12 @@ void recordCommandBuffer(VulkanContext *ctx, ObsWindow *w,
         .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
         .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
         .extent = {w->swapChainExtent.width, w->swapChainExtent.height, 1}};
-    vkCmdCopyImage(cmd, w->swapChainImages[imageIndex],
+    vkCmdCopyImage(cmd, scene_image,
                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                    w->transmissionImage[ctx->currentFrame],
                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 
-    // Transition: swapchain back to color attachment, transmissionImage to
+    // Transition: scene back to color attachment, transmissionImage to
     // shader read
     copyBarriers[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
     copyBarriers[0].newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -3168,14 +3366,14 @@ void recordCommandBuffer(VulkanContext *ctx, ObsWindow *w,
     VkRenderingAttachmentInfo colorAtt = {
         .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
         .imageView = (ctx->rasterizationSamples != VK_SAMPLE_COUNT_1_BIT)
-                         ? w->multisampleColorView[frame_slot]
-                         : w->swapChainImageViews[imageIndex],
+                         ? w->multisampleSceneView[frame_slot]
+                         : scene_view,
         .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
         .resolveMode = (ctx->rasterizationSamples != VK_SAMPLE_COUNT_1_BIT)
                            ? VK_RESOLVE_MODE_AVERAGE_BIT
                            : VK_RESOLVE_MODE_NONE,
         .resolveImageView = (ctx->rasterizationSamples != VK_SAMPLE_COUNT_1_BIT)
-                                ? w->swapChainImageViews[imageIndex]
+                                ? scene_view
                                 : VK_NULL_HANDLE,
         .resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
         .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
@@ -3336,6 +3534,10 @@ void recordCommandBuffer(VulkanContext *ctx, ObsWindow *w,
   }
   obs_frame_profile_command_scope_end(OBS_FRAME_COMMAND_TRANSPARENCY,
                                       cpu_transparency_start);
+
+  profile_stage(ctx, cmd, OBS_GPU_PROFILE_POST, 0);
+  obs_post_record(ctx, w, cmd, imageIndex);
+  profile_stage(ctx, cmd, OBS_GPU_PROFILE_POST, 1);
 
   // 7.  2D UI PASS (Always draws last, OVER the glass!)
   VkRenderingAttachmentInfo uiColorAtt = {
@@ -3511,13 +3713,25 @@ void shadowCacheFrameSubmitted(VulkanContext *ctx) {
   if (!ctx || !ctx->shadowCachePending)
     return;
   const uint32_t slot = ctx->shadowCachePendingFrameSlot;
-  if (ctx->shadowCachePendingInvalidate) {
-    for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i)
-      ctx->shadowCacheValid[i] = false;
-  } else if (slot < MAX_FRAMES_IN_FLIGHT) {
-    ctx->shadowCacheKey[slot] = ctx->shadowCachePendingKey;
-    ctx->shadowCacheValid[slot] = true;
+  for (uint32_t i = 0; i < SHADOW_CASCADE_COUNT; ++i) {
+    const uint32_t bit = 1u << i;
+    if (ctx->shadowRestDirty & bit) {
+      ctx->shadowRestKey[i] = ctx->shadowCachePendingKey[i];
+      ctx->shadowRestValid |= bit;
+    }
+    if (slot >= MAX_FRAMES_IN_FLIGHT || !(ctx->shadowCascadesDirty & bit))
+      continue;
+    /* A tile holding movers is stale as soon as the next frame begins. */
+    ctx->shadowCacheKey[slot][i] = ctx->shadowCachePendingKey[i];
+    if (ctx->shadowMoving & bit)
+      ctx->shadowCacheValid[slot] &= ~bit;
+    else
+      ctx->shadowCacheValid[slot] |= bit;
   }
+  if (ctx->shadowRestDirty)
+    ctx->shadowRestReady = true;
+  if (slot < MAX_FRAMES_IN_FLIGHT)
+    ctx->shadowAtlasReady[slot] = true;
   ctx->shadowCachePending = false;
 }
 
@@ -3690,36 +3904,14 @@ void cleanupSwapChainResources(VulkanContext *ctx, ObsWindow *w,
       }
     }
   }
+  obs_post_window_destroy(ctx, w);
   if (w->hzbDescriptorPool) {
     vkDestroyDescriptorPool(ctx->device, w->hzbDescriptorPool, NULL);
     w->hzbDescriptorPool = VK_NULL_HANDLE;
   }
 
+  destroy_multisample_attachments(ctx, w);
   for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
-    if (w->multisampleColorView[i]) {
-      vkDestroyImageView(ctx->device, w->multisampleColorView[i], NULL);
-      w->multisampleColorView[i] = VK_NULL_HANDLE;
-    }
-    if (w->multisampleColorImage[i]) {
-      vkDestroyImage(ctx->device, w->multisampleColorImage[i], NULL);
-      w->multisampleColorImage[i] = VK_NULL_HANDLE;
-    }
-    if (w->multisampleColorMemory[i]) {
-      vkFreeMemory(ctx->device, w->multisampleColorMemory[i], NULL);
-      w->multisampleColorMemory[i] = VK_NULL_HANDLE;
-    }
-    if (w->multisampleDepthView[i]) {
-      vkDestroyImageView(ctx->device, w->multisampleDepthView[i], NULL);
-      w->multisampleDepthView[i] = VK_NULL_HANDLE;
-    }
-    if (w->multisampleDepthImage[i]) {
-      vkDestroyImage(ctx->device, w->multisampleDepthImage[i], NULL);
-      w->multisampleDepthImage[i] = VK_NULL_HANDLE;
-    }
-    if (w->multisampleDepthMemory[i]) {
-      vkFreeMemory(ctx->device, w->multisampleDepthMemory[i], NULL);
-      w->multisampleDepthMemory[i] = VK_NULL_HANDLE;
-    }
     if (w->depthImageView[i]) {
       vkDestroyImageView(ctx->device, w->depthImageView[i], NULL);
       w->depthImageView[i] = VK_NULL_HANDLE;
@@ -3951,6 +4143,18 @@ void cleanup(VulkanContext *ctx) {
    * to be destroyed as part of the first window's cleanup, which made
    * another live window sample a dead image and also leaked it on shutdown
    * after the per-window refactor. */
+  if (ctx->shadowRestView)
+    vkDestroyImageView(ctx->device, ctx->shadowRestView, NULL);
+  if (ctx->shadowRestImage)
+    vkDestroyImage(ctx->device, ctx->shadowRestImage, NULL);
+  if (ctx->shadowRestMemory)
+    vkFreeMemory(ctx->device, ctx->shadowRestMemory, NULL);
+  ctx->shadowRestView = VK_NULL_HANDLE;
+  ctx->shadowRestImage = VK_NULL_HANDLE;
+  ctx->shadowRestMemory = VK_NULL_HANDLE;
+  ctx->shadowRestValid = 0;
+  ctx->shadowRestReady = false;
+  obs_shadow_motion_free(&shadowMotion);
   for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
     if (ctx->shadowView[i]) {
       vkDestroyImageView(ctx->device, ctx->shadowView[i], NULL);
@@ -3959,6 +4163,8 @@ void cleanup(VulkanContext *ctx) {
     if (ctx->shadowImage[i]) {
       vkDestroyImage(ctx->device, ctx->shadowImage[i], NULL);
       ctx->shadowImage[i] = VK_NULL_HANDLE;
+      ctx->shadowCacheValid[i] = 0;
+      ctx->shadowAtlasReady[i] = false;
     }
     if (ctx->shadowMemory[i]) {
       vkFreeMemory(ctx->device, ctx->shadowMemory[i], NULL);
@@ -3968,6 +4174,8 @@ void cleanup(VulkanContext *ctx) {
   if (ctx->shadowSampler) {
     vkDestroySampler(ctx->device, ctx->shadowSampler, NULL);
     ctx->shadowSampler = VK_NULL_HANDLE;
+    vkDestroySampler(ctx->device, ctx->shadowDepthSampler, NULL);
+    ctx->shadowDepthSampler = VK_NULL_HANDLE;
   }
 
   /* global frame-slot sync */
@@ -4037,6 +4245,13 @@ void cleanup(VulkanContext *ctx) {
   if (sdfPipeline) {
     vkDestroyPipeline(ctx->device, sdfPipeline, NULL);
     sdfPipeline = VK_NULL_HANDLE;
+  }
+  obs_grass_shutdown(ctx);
+  obs_post_shutdown(ctx);
+  obs_sky_volume_shutdown(ctx);
+  if (shadowCoveragePipeline) {
+    vkDestroyPipeline(ctx->device, shadowCoveragePipeline, NULL);
+    shadowCoveragePipeline = VK_NULL_HANDLE;
   }
   if (shadowPipeline) {
     vkDestroyPipeline(ctx->device, shadowPipeline, NULL);
@@ -6459,7 +6674,7 @@ void bindlessRegisterTexture(VulkanContext *ctx, uint32_t slot,
 /// Lighting descriptors
 
 void createLightingDescriptors(VulkanContext *ctx) {
-  VkDescriptorSetLayoutBinding b[8] = {
+  VkDescriptorSetLayoutBinding b[11] = {
       {.binding = 0,
        .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
        .descriptorCount = 1,
@@ -6493,10 +6708,25 @@ void createLightingDescriptors(VulkanContext *ctx) {
       {.binding = 7,
        .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
        .descriptorCount = 1,
-       .stageFlags = VK_SHADER_STAGE_TASK_BIT_EXT} //  HZB Map
+       .stageFlags = VK_SHADER_STAGE_TASK_BIT_EXT}, //  HZB Map
+      {.binding = 8,
+       .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+       .descriptorCount = 1,
+       .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT}, // Raw shadow depth
+      {.binding = 9,
+       .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+       .descriptorCount = 1,
+       .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT}, // Sky visibility volume
+      {.binding = 10,
+       .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+       .descriptorCount = 1,
+       .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT} // Sky volume bounce
   };
-  VkDescriptorBindingFlagsEXT flags[8] = {
+  VkDescriptorBindingFlagsEXT flags[11] = {
       0,
+      VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT_EXT,
+      VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT_EXT,
+      VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT_EXT,
       VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT_EXT,
       VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT_EXT,
       VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT_EXT,
@@ -6507,18 +6737,18 @@ void createLightingDescriptors(VulkanContext *ctx) {
   VkDescriptorSetLayoutBindingFlagsCreateInfoEXT flagsInfo = {
       .sType =
           VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO_EXT,
-      .bindingCount = 8,
+      .bindingCount = 11,
       .pBindingFlags = flags};
   VkDescriptorSetLayoutCreateInfo lci = {
       .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
       .pNext = &flagsInfo,
-      .bindingCount = 8,
+      .bindingCount = 11,
       .pBindings = b};
   vkCreateDescriptorSetLayout(ctx->device, &lci, NULL, &ctx->lightingSetLayout);
 
   VkDescriptorPoolSize ps[2] = {
       {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, MAX_FRAMES_IN_FLIGHT},
-      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, MAX_FRAMES_IN_FLIGHT * 6}};
+      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, MAX_FRAMES_IN_FLIGHT * 10}};
   VkDescriptorPoolCreateInfo pci = {
       .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
       .maxSets = MAX_FRAMES_IN_FLIGHT,
@@ -6566,23 +6796,9 @@ void createLightingDescriptors(VulkanContext *ctx) {
     vkUpdateDescriptorSets(ctx->device, 1, &w, 0, NULL);
   }
 
-  // If shadows were created before lighting, map Binding 5 now!
-  if (ctx->shadowView[0] != VK_NULL_HANDLE) {
-    for (uint32_t f = 0; f < MAX_FRAMES_IN_FLIGHT; f++) {
-      VkDescriptorImageInfo dInfo = {
-          .sampler = ctx->shadowSampler,
-          .imageView = ctx->shadowView[f],
-          .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-      VkWriteDescriptorSet w = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                                .dstSet = ctx->lightingSets[f],
-                                .dstBinding = 5,
-                                .descriptorType =
-                                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                .descriptorCount = 1,
-                                .pImageInfo = &dInfo};
-      vkUpdateDescriptorSets(ctx->device, 1, &w, 0, NULL);
-    }
-  }
+  // Shadow resources may have been created before the lighting sets.
+  if (ctx->shadowView[0] != VK_NULL_HANDLE)
+    bind_shadow_descriptors(ctx);
 
   //  FIX: If depth resources (transmission) were created before lighting, map
   //  Binding 6 now!
@@ -7245,7 +7461,7 @@ bool loadIBL(VulkanContext *ctx, const char *hdr_path) {
       use_half_storage ? VK_FORMAT_R16G16B16A16_SFLOAT : hdr_format;
   const size_t ibl_bytes_per_pixel = use_half_storage ? 8 : 16;
   const uint32_t cache_magic =
-      use_half_storage ? UINT32_C(0x3242494F) : UINT32_C(0x4C42494F);
+      use_half_storage ? UINT32_C(0x3342494F) : UINT32_C(0x4642494F);
   VkFormat brdfFmt = VK_FORMAT_R16G16_SFLOAT;
   fprintf(stdout, "[IBL] Storage output format: %s\n",
           use_half_storage ? "RGBA16F" : "RGBA32F");
@@ -7421,12 +7637,15 @@ bool loadIBL(VulkanContext *ctx, const char *hdr_path) {
   // 2. Temp Environment Cubemap
   VkImage envImg;
   VkDeviceMemory envMem;
-  create_ibl_image(ctx, 1024, 1024, 1, 6, ibl_format,
+  const uint32_t env_mips = 11; /* 1024 down to 1, for filtered sampling */
+  create_ibl_image(ctx, 1024, 1024, env_mips, 6, ibl_format,
                    VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-                       VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                       VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                       VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                    &envImg, &envMem);
-  VkImageView envCubeView = create_ibl_view(ctx, envImg, ibl_format,
-                                            VK_IMAGE_VIEW_TYPE_CUBE, 0, 1, 6);
+  VkImageView envCubeView =
+      create_ibl_view(ctx, envImg, ibl_format, VK_IMAGE_VIEW_TYPE_CUBE, 0,
+                      env_mips, 6);
   VkImageView envArrayView = create_ibl_view(
       ctx, envImg, ibl_format, VK_IMAGE_VIEW_TYPE_2D_ARRAY, 0, 1, 6);
 
@@ -7472,7 +7691,8 @@ bool loadIBL(VulkanContext *ctx, const char *hdr_path) {
       .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
       .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
       .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-      .maxAnisotropy = 1.0f};
+      .maxAnisotropy = 1.0f,
+      .maxLod = VK_LOD_CLAMP_NONE};
   VkSampler tempSampler;
   vkCreateSampler(ctx->device, &sci, NULL, &tempSampler);
 
@@ -7623,8 +7843,29 @@ bool loadIBL(VulkanContext *ctx, const char *hdr_path) {
                           1, &sets[0], 0, NULL);
   vkCmdDispatch(cmd, 1024 / 8, 1024 / 8, 6);
 
-  transition_image_compute(cmd, envImg, VK_IMAGE_LAYOUT_GENERAL,
-                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, 1, 6);
+  VkImageLayout mip_layout = VK_IMAGE_LAYOUT_GENERAL;
+  for (uint32_t i = 1; i < env_mips; ++i) {
+    transition_image_compute(cmd, envImg, mip_layout,
+                             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, i - 1, 1, 6);
+    mip_layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    transition_image_compute(cmd, envImg, VK_IMAGE_LAYOUT_UNDEFINED, mip_layout,
+                             i, 1, 6);
+    const int32_t from = 1024 >> (i - 1), to = 1024 >> i;
+    vkCmdBlitImage(cmd, envImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, envImg,
+                   mip_layout, 1,
+                   &(VkImageBlit){
+                       .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i - 1, 0, 6},
+                       .srcOffsets = {{0, 0, 0}, {from, from, 1}},
+                       .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, 6},
+                       .dstOffsets = {{0, 0, 0}, {to, to, 1}}},
+                   VK_FILTER_LINEAR);
+  }
+  transition_image_compute(cmd, envImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0,
+                           env_mips - 1, 6);
+  transition_image_compute(cmd, envImg, mip_layout,
+                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                           env_mips - 1, 1, 6);
   transition_image_compute(cmd, ctx->iblIrradianceImage,
                            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
                            0, 1, 6);

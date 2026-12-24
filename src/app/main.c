@@ -12,6 +12,7 @@
 #include "editor_frames.h"
 #include "font.h"
 #include "game_shelf.h"
+#include "museum.h"
 #include "gizmo.h"
 #include "keychords.h"
 #include "physics.h"
@@ -4343,7 +4344,8 @@ static void poll_async_scene(ObsAsyncGltf *async, bool enabled,
 }
 
 int main(int argc, char **argv) {
-  if (argc > 1) {
+  const bool museum_mode = obs_museum_requested(argc, argv);
+  if (argc > 1 && !museum_mode) {
     const char *output = NULL;
     const char *benchmark_report = NULL;
     const char *benchmark_scene = NULL;
@@ -4507,9 +4509,13 @@ int main(int argc, char **argv) {
     obs_set_editor_enabled(false);
     ease_init();
   }
+  if (museum_mode)
+    obs_set_editor_enabled(false);
   uint64_t init_start = benchmark_enabled ? obs_engine_bench_now_ns() : 0;
-  initWindow(WIDTH, HEIGHT,
-             game_shelf_mode ? "Obsidian Game Shelf" : "Obsidian Engine");
+  initWindow(museum_mode ? 1600 : WIDTH, museum_mode ? 900 : HEIGHT,
+             museum_mode       ? "Obsidian Museum"
+             : game_shelf_mode ? "Obsidian Game Shelf"
+                               : "Obsidian Engine");
   if (benchmark_enabled) {
     benchmark_capture_gpu_memory(&benchmark, true);
     benchmark_capture_engine_gpu_allocations(&benchmark, true);
@@ -4615,8 +4621,8 @@ int main(int argc, char **argv) {
   }
 
   // Bake and load the HDR Environment Map
-  loadIBL(&context, "./assets/hdr/monochrome_studio_02_4k.hdr");
-  /* loadIBL(&context, "./assets/hdr/meadow_2_4k.hdr"); */
+  loadIBL(&context, museum_mode ? "./assets/hdr/meadow_2_4k.hdr"
+                                : "./assets/hdr/monochrome_studio_02_4k.hdr");
   /* loadIBL(&context, "./assets/hdr/ferndale_studio_05_4k.hdr"); */
   reset_material();
 
@@ -4634,11 +4640,22 @@ int main(int argc, char **argv) {
       fprintf(stderr, "[SceneLoad] could not queue '%s'\n", async_source);
   }
 
+  if (museum_mode) {
+    if (!obs_vk_set_antialiasing_request(&context, 4))
+      fprintf(stderr, "[Museum] 4x antialiasing unavailable\n");
+    if (!obs_museum_init()) {
+      fprintf(stderr, "Could not open the museum\n");
+      cleanup(&context);
+      return EXIT_FAILURE;
+    }
+  }
+
   // Variables for delta time
   double lastFrameTime = glfwGetTime();
 
   /* Blender's startup scene: one unit-radius cube centered at the origin. */
-  cube((vec3){0.0f, 0.0f, 0.0f}, 2.0f, WHITE);
+  if (!museum_mode)
+    cube((vec3){0.0f, 0.0f, 0.0f}, 2.0f, WHITE);
   const char *bench_scene =
       benchmark_enabled ? getenv("OBSIDIAN_BENCH_SCENE") : NULL;
   if (bench_scene && *bench_scene) {
@@ -4730,6 +4747,11 @@ int main(int argc, char **argv) {
         obs_game_shelf_update(delta_time);
         obs_game_shelf_draw();
       }
+      if (museum_mode) {
+        const ObsMuseumInput input = obs_museum_poll(context.window);
+        obs_museum_update(&input, delta_time);
+        obs_museum_draw();
+      }
 
       // 3D GEOMETRY
       /* vec3 v0 = { -0.03f, -0.03f, 0.0f }; */
@@ -4782,7 +4804,7 @@ int main(int argc, char **argv) {
       /* quad2D((vec2){10, 70}, (vec2){50, 50}, RED); */
       /* quad2D((vec2){70, 70}, (vec2){50, 50}, GREEN); */
 
-      if (!game_shelf_mode &&
+      if (!game_shelf_mode && !museum_mode &&
           (!frame || (!obs_editor_frame_is_2d_only(frame) &&
                       !obs_editor_frame_is_model_view(frame))))
         draw_demo_overlays(jetbrains);
@@ -4865,6 +4887,8 @@ int main(int argc, char **argv) {
     obs_gpu_frame_profile_destroy();
   }
   uint64_t cleanup_start = benchmark_enabled ? obs_engine_bench_now_ns() : 0;
+  if (museum_mode)
+    obs_museum_shutdown();
   obs_editor_frames_shutdown();
   vertico_cleanup();
   editor_cleanup();

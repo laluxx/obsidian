@@ -2337,13 +2337,20 @@ int main(int argc, char **argv) {
       editor.panels[i].target_t = 0.0f;
     }
     mat4 group_modal_transform;
-    vec3 modal_group_translation = {8.0f, -1.0f, 2.0f};
+    vec3 modal_group_translation = {-0.5f, -2.5f, -1.0f};
     glm_mat4_identity(group_modal_transform);
     glm_translate(group_modal_transform, modal_group_translation);
     glm_rotate_z(group_modal_transform, glm_rad(28.0f), group_modal_transform);
     glm_scale(group_modal_transform, root_scale);
     glm_mat4_copy(group_modal_transform, group_instance->instance_transform);
     refresh_test_instance_transforms(group_instance);
+    /* Every primitive owns a node, so none stays behind when a group moves. */
+    for (size_t i = 0; i < group_instance->mesh_count; ++i) {
+      uint32_t owners = 0;
+      for (uint32_t n = 0; n < group_instance->gltf_data->node_count; ++n)
+        owners += group_instance->gltf_data->nodes[n].mesh_idx == (int32_t)i;
+      assert(owners == 1);
+    }
     double group_grab_x = 0.0, group_grab_y = 0.0;
     assert(
         find_instance_mesh_hit(group_instance, &group_grab_x, &group_grab_y));

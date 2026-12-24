@@ -1,0 +1,93 @@
+#version 460
+/// Shader declarations
+#extension GL_EXT_mesh_shader : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_GOOGLE_include_directive : require
+#include "grass_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 1) in;
+
+struct DirLight { vec4 direction; vec4 color; };
+struct PointLight { vec4 position; vec4 color; };
+layout(set = 3, binding = 0) uniform LightingUBO {
+    DirLight   sun;
+    PointLight pointLights[8];
+    int        pointLightCount;
+    float      ambientIntensity;
+    int        iblEnabled;
+    int        shadowsEnabled;
+    vec4       cameraPos;
+    mat4       cascadeSpace[4];
+    vec4       cascadeSplits;
+    mat4       cullSpace;
+    vec4       cullCameraPos;
+    mat4       prev_vp;
+    int        freezeCulling;
+    int        hzbValid;
+    int        multiViewCullingDisabled;
+} lighting;
+layout(set = 3, binding = 7) uniform sampler2D hzbMap;
+
+taskPayloadSharedEXT GrassPayload payload;
+shared uint groupCount;
+
+bool insideFrustum(vec3 center, float radius) {
+    mat4 m = transpose(lighting.cullSpace);
+    vec4 planes[5] = vec4[5](m[3] + m[0], m[3] - m[0], m[3] + m[1], m[3] - m[1], m[3] - m[2]);
+    for (int i = 0; i < 5; i++)
+        if (dot(planes[i].xyz, center) + planes[i].w < -radius * length(planes[i].xyz)) return false;
+    return true;
+}
+
+// Previous-frame depth pyramid: skips the field while walls hide it.
+bool occluded(vec3 center, float radius) {
+    if (lighting.freezeCulling != 0 || lighting.hzbValid == 0) return false;
+    vec3  toCamera = lighting.cullCameraPos.xyz - center;
+    float dist     = length(toCamera);
+    if (dist < radius + 1.0) return false;
+    vec4 clip = lighting.prev_vp * vec4(center, 1.0);
+    vec4 near = lighting.prev_vp * vec4(center + toCamera / dist * radius, 1.0);
+    if (clip.w <= radius || near.w <= 0.0) return false;
+    vec2 r   = radius * vec2(ubo.proj[0][0], abs(ubo.proj[1][1])) / (clip.w - radius);
+    vec2 uv  = clip.xy / clip.w * 0.5 + 0.5;
+    vec2 lo  = clamp(uv - 0.5 * r, 0.0, 1.0), hi = clamp(uv + 0.5 * r, 0.0, 1.0);
+    vec2 px  = (hi - lo) * vec2(textureSize(hzbMap, 0));
+    float lod = clamp(ceil(log2(max(max(px.x, px.y), 1.0))), 0.0, 12.0);
+    float farthest = max(max(textureLod(hzbMap, lo, lod).r, textureLod(hzbMap, hi, lod).r),
+                         max(textureLod(hzbMap, vec2(lo.x, hi.y), lod).r,
+                             textureLod(hzbMap, vec2(hi.x, lo.y), lod).r));
+    return near.z / near.w > farthest + 1e-5;
+}
+
+/// Shader entry
+void main() {
+    if (gl_LocalInvocationIndex == 0u) groupCount = 0u;
+    barrier();
+
+    uvec2 id = gl_GlobalInvocationID.xy;
+    if (all(lessThan(id, pc.patches))) {
+        vec2  corner = pc.origin + vec2(id) * pc.patchSize;
+        vec2  mid    = grassSample(corner + 0.5 * pc.patchSize);
+        vec2  a      = grassSample(corner);
+        vec2  b      = grassSample(corner + pc.patchSize);
+        float cover  = max(mid.y, max(a.y, b.y));
+        vec3  center = vec3(corner.x + 0.5 * pc.patchSize, mid.x + 0.5 * pc.bladeHeight,
+                            corner.y + 0.5 * pc.patchSize);
+        float radius = 0.71 * pc.patchSize + abs(a.x - b.x) + pc.bladeHeight;
+        bool  visible = cover > 0.01 &&
+            (lighting.multiViewCullingDisabled != 0 ||
+             (insideFrustum(center, radius) && !occluded(center, radius)));
+        if (visible) {
+            float dist   = distance(ubo.cameraPos.xyz, center);
+            uint  groups = uint(ceil(grassCount(dist) / float(BLADES_PER_GROUP)));
+            uint  lod    = dist < 7.0 ? 0u : dist < 20.0 ? 1u : 2u;
+            uint  first  = atomicAdd(groupCount, groups);
+            uint  patchId = id.y * pc.patches.x + id.x;
+            for (uint g = 0u; g < groups; g++)
+                payload.groups[first + g] = patchId | (g << 26) | (lod << 28);
+        }
+    }
+    barrier();
+    EmitMeshTasksEXT(groupCount, 1, 1);
+}

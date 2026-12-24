@@ -28,7 +28,7 @@ static int32_t gltf_texture_indices[MAX_TEXTURES];
 static size_t gltf_texture_count = 0;
 
 // Bumped magic to force rebuild of OMDL files for Meshlet Skinning
-#define OMDL_MAGIC 0x4C444D54 // 'OMDT'
+#define OMDL_MAGIC 0x4C444D57 // 'OMDW'
 
 /* Native OMDL metadata is shared with the isolated cache worker. */
 
@@ -638,6 +638,162 @@ static MorphDelta *extract_morph_targets(cgltf_primitive *prim,
   return staging;
 }
 
+/* Everything a glTF material contributes to a mesh except its albedo map,
+ * whose slot the callers publish together with the texture itself. */
+static void apply_material(Mesh *mesh, const cgltf_material *material,
+                           const cgltf_data *data) {
+  bool is_unlit = false;
+
+  if (material) {
+    // Check for unlit extension using cgltf's built-in flag
+    is_unlit = material->unlit;
+
+    // Load alpha mode from glTF material
+    switch (material->alpha_mode) {
+    case cgltf_alpha_mode_opaque:
+      mesh->alpha_mode = 0;
+      break;
+    case cgltf_alpha_mode_mask:
+      mesh->alpha_mode = 1;
+      mesh->alpha_cutoff = material->alpha_cutoff;
+      break;
+    case cgltf_alpha_mode_blend:
+      mesh->alpha_mode = 2;
+      break;
+    default:
+      mesh->alpha_mode = 0;
+      break;
+    }
+
+  }
+
+  mesh->is_unlit = is_unlit;
+
+  /* PBR material defaults */
+  glm_vec4_copy((vec4){1.0f, 1.0f, 1.0f, 1.0f}, mesh->baseColorFactor);
+  mesh->metallicFactor =
+      0.0f; // Fix: Default to dielectric (plastic), not metal!
+  mesh->roughnessFactor = 0.5f; // Fix: Default to matte, not a perfect mirror!
+  mesh->emissiveStrength = 1.0f;
+  mesh->aoStrength = 1.0f;
+  glm_vec3_copy((vec3){0.0f, 0.0f, 0.0f}, mesh->emissiveFactor);
+  mesh->normalMapIndex = -1;
+  mesh->metallicRoughIndex = -1;
+  mesh->aoIndex = -1;
+  mesh->emissiveIndex = -1;
+
+  mesh->transmissionFactor = 0.0f;
+  mesh->ior = 1.5f;
+  mesh->thicknessFactor = 0.0f;
+  mesh->transmissionIndex = -1;
+  mesh->thicknessIndex = -1;
+  glm_vec3_copy((vec3){1.0f, 1.0f, 1.0f}, mesh->attenuationColor);
+  mesh->attenuationDistance = 100000.0f;
+  mesh->dispersion = 0.0f;
+
+  if (material) {
+    if (material->has_dispersion) {
+      mesh->dispersion = material->dispersion.dispersion;
+    }
+    if (material->has_ior) {
+      mesh->ior = material->ior.ior;
+    }
+    if (material->has_transmission) {
+      mesh->transmissionFactor =
+          material->transmission.transmission_factor;
+      if (material->transmission.transmission_texture.texture) {
+        for (size_t t = 0; t < data->textures_count; t++) {
+          if (&data->textures[t] ==
+              material->transmission.transmission_texture.texture) {
+            if (t < gltf_texture_count && gltf_texture_indices[t] >= 0)
+              mesh->transmissionIndex = gltf_texture_indices[t];
+            break;
+          }
+        }
+      }
+      // Transmission meshes are physically opaque — they compute their own
+      // background via screen-space refraction. Do NOT set alpha_mode = 2.
+      // They are drawn in a dedicated transmission pass after the screen copy.
+    }
+    if (material->has_volume) {
+      mesh->thicknessFactor = material->volume.thickness_factor;
+      memcpy(mesh->attenuationColor, material->volume.attenuation_color,
+             sizeof(vec3));
+      if (material->volume.attenuation_distance > 0.0f) {
+        mesh->attenuationDistance = material->volume.attenuation_distance;
+      }
+      if (material->volume.thickness_texture.texture) {
+        for (size_t t = 0; t < data->textures_count; t++) {
+          if (&data->textures[t] ==
+              material->volume.thickness_texture.texture) {
+            if (t < gltf_texture_count && gltf_texture_indices[t] >= 0)
+              mesh->thicknessIndex = gltf_texture_indices[t];
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  if (material && material->has_pbr_metallic_roughness) {
+    const cgltf_pbr_metallic_roughness *pbr = &material->pbr_metallic_roughness;
+    memcpy(mesh->baseColorFactor, pbr->base_color_factor, sizeof(vec4));
+    mesh->metallicFactor = pbr->metallic_factor;
+    mesh->roughnessFactor = pbr->roughness_factor;
+
+    /* Normal map */
+    if (material->normal_texture.texture) {
+      for (size_t t = 0; t < data->textures_count; t++) {
+        if (&data->textures[t] == material->normal_texture.texture) {
+          if (t < gltf_texture_count && gltf_texture_indices[t] >= 0)
+            mesh->normalMapIndex = gltf_texture_indices[t];
+          break;
+        }
+      }
+    }
+
+    /* Metallic-roughness combined map */
+    if (pbr->metallic_roughness_texture.texture) {
+      for (size_t t = 0; t < data->textures_count; t++) {
+        if (&data->textures[t] == pbr->metallic_roughness_texture.texture) {
+          if (t < gltf_texture_count && gltf_texture_indices[t] >= 0)
+            mesh->metallicRoughIndex = gltf_texture_indices[t];
+          break;
+        }
+      }
+    }
+
+    /* Emissive map */
+    if (material->emissive_texture.texture) {
+      for (size_t t = 0; t < data->textures_count; t++) {
+        if (&data->textures[t] == material->emissive_texture.texture) {
+          if (t < gltf_texture_count && gltf_texture_indices[t] >= 0)
+            mesh->emissiveIndex = gltf_texture_indices[t];
+          break;
+        }
+      }
+    }
+
+    /* Emissive factor and KHR_materials_emissive_strength */
+    memcpy(mesh->emissiveFactor, material->emissive_factor, sizeof(vec3));
+    if (material->has_emissive_strength)
+      mesh->emissiveStrength =
+          material->emissive_strength.emissive_strength;
+  }
+  if (material) {
+    mesh->aoStrength = obs_gltf_occlusion_strength(material);
+    if (material->occlusion_texture.texture) {
+      for (size_t t = 0; t < data->textures_count; t++) {
+        if (&data->textures[t] == material->occlusion_texture.texture) {
+          if (t < gltf_texture_count && gltf_texture_indices[t] >= 0)
+            mesh->aoIndex = gltf_texture_indices[t];
+          break;
+        }
+      }
+    }
+  }
+}
+
 /// create_mesh_from_primitive — implementation group
 static Mesh create_mesh_from_primitive(cgltf_primitive *prim, cgltf_data *data,
                                        const char *name) {
@@ -780,178 +936,8 @@ static Mesh create_mesh_from_primitive(cgltf_primitive *prim, cgltf_data *data,
     printf("  -> No indices (drawing sequential)\n");
   }
 
-  // Get material base color and check for unlit extension
-  float base_color[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-  bool is_unlit = false;
-
-  if (prim->material) {
-    // Get base color from material
-    if (prim->material->has_pbr_metallic_roughness) {
-      cgltf_pbr_metallic_roughness *pbr =
-          &prim->material->pbr_metallic_roughness;
-      memcpy(base_color, pbr->base_color_factor, sizeof(base_color));
-      printf("  -> Material base color: (%.2f, %.2f, %.2f, %.2f)\n",
-             base_color[0], base_color[1], base_color[2], base_color[3]);
-    }
-
-    // Check for unlit extension using cgltf's built-in flag
-    is_unlit = prim->material->unlit;
-
-    // Load alpha mode from glTF material
-    switch (prim->material->alpha_mode) {
-    case cgltf_alpha_mode_opaque:
-      mesh.alpha_mode = 0;
-      printf("  -> Alpha mode: OPAQUE\n");
-      break;
-    case cgltf_alpha_mode_mask:
-      mesh.alpha_mode = 1;
-      mesh.alpha_cutoff = prim->material->alpha_cutoff;
-      printf("  -> Alpha mode: MASK (cutoff: %.2f)\n", mesh.alpha_cutoff);
-      break;
-    case cgltf_alpha_mode_blend:
-      mesh.alpha_mode = 2;
-      printf("  -> Alpha mode: BLEND\n");
-      break;
-    default:
-      mesh.alpha_mode = 0;
-      break;
-    }
-
-    if (is_unlit) {
-      printf("  -> Material is UNLIT (KHR_materials_unlit)\n");
-    } else {
-      printf("  -> Material is LIT (standard PBR)\n");
-    }
-  } else {
-    printf("  -> No material, using default white color\n");
-  }
-
-  mesh.is_unlit = is_unlit;
   mesh.visible = true;
-
-  /* PBR material defaults */
-  glm_vec4_copy((vec4){1.0f, 1.0f, 1.0f, 1.0f}, mesh.baseColorFactor);
-  mesh.metallicFactor =
-      0.0f; // Fix: Default to dielectric (plastic), not metal!
-  mesh.roughnessFactor = 0.5f; // Fix: Default to matte, not a perfect mirror!
-  mesh.emissiveStrength = 1.0f;
-  mesh.aoStrength = 1.0f;
-  glm_vec3_copy((vec3){0.0f, 0.0f, 0.0f}, mesh.emissiveFactor);
-  mesh.normalMapIndex = -1;
-  mesh.metallicRoughIndex = -1;
-  mesh.aoIndex = -1;
-  mesh.emissiveIndex = -1;
-
-  mesh.transmissionFactor = 0.0f;
-  mesh.ior = 1.5f;
-  mesh.thicknessFactor = 0.0f;
-  mesh.transmissionIndex = -1;
-  mesh.thicknessIndex = -1;
-  glm_vec3_copy((vec3){1.0f, 1.0f, 1.0f}, mesh.attenuationColor);
-  mesh.attenuationDistance = 100000.0f;
-  mesh.dispersion = 0.0f;
-
-  if (prim->material) {
-    if (prim->material->has_dispersion) {
-      mesh.dispersion = prim->material->dispersion.dispersion;
-    }
-    if (prim->material->has_ior) {
-      mesh.ior = prim->material->ior.ior;
-    }
-    if (prim->material->has_transmission) {
-      mesh.transmissionFactor =
-          prim->material->transmission.transmission_factor;
-      if (prim->material->transmission.transmission_texture.texture) {
-        for (size_t t = 0; t < data->textures_count; t++) {
-          if (&data->textures[t] ==
-              prim->material->transmission.transmission_texture.texture) {
-            if (t < gltf_texture_count && gltf_texture_indices[t] >= 0)
-              mesh.transmissionIndex = gltf_texture_indices[t];
-            break;
-          }
-        }
-      }
-      // Transmission meshes are physically opaque — they compute their own
-      // background via screen-space refraction. Do NOT set alpha_mode = 2.
-      // They are drawn in a dedicated transmission pass after the screen copy.
-    }
-    if (prim->material->has_volume) {
-      mesh.thicknessFactor = prim->material->volume.thickness_factor;
-      memcpy(mesh.attenuationColor, prim->material->volume.attenuation_color,
-             sizeof(vec3));
-      if (prim->material->volume.attenuation_distance > 0.0f) {
-        mesh.attenuationDistance = prim->material->volume.attenuation_distance;
-      }
-      if (prim->material->volume.thickness_texture.texture) {
-        for (size_t t = 0; t < data->textures_count; t++) {
-          if (&data->textures[t] ==
-              prim->material->volume.thickness_texture.texture) {
-            if (t < gltf_texture_count && gltf_texture_indices[t] >= 0)
-              mesh.thicknessIndex = gltf_texture_indices[t];
-            break;
-          }
-        }
-      }
-    }
-  }
-
-  if (prim->material && prim->material->has_pbr_metallic_roughness) {
-    cgltf_pbr_metallic_roughness *pbr = &prim->material->pbr_metallic_roughness;
-    memcpy(mesh.baseColorFactor, pbr->base_color_factor, sizeof(vec4));
-    mesh.metallicFactor = pbr->metallic_factor;
-    mesh.roughnessFactor = pbr->roughness_factor;
-
-    /* Normal map */
-    if (prim->material->normal_texture.texture) {
-      for (size_t t = 0; t < data->textures_count; t++) {
-        if (&data->textures[t] == prim->material->normal_texture.texture) {
-          if (t < gltf_texture_count && gltf_texture_indices[t] >= 0)
-            mesh.normalMapIndex = gltf_texture_indices[t];
-          break;
-        }
-      }
-    }
-
-    /* Metallic-roughness combined map */
-    if (pbr->metallic_roughness_texture.texture) {
-      for (size_t t = 0; t < data->textures_count; t++) {
-        if (&data->textures[t] == pbr->metallic_roughness_texture.texture) {
-          if (t < gltf_texture_count && gltf_texture_indices[t] >= 0)
-            mesh.metallicRoughIndex = gltf_texture_indices[t];
-          break;
-        }
-      }
-    }
-
-    /* Emissive map */
-    if (prim->material->emissive_texture.texture) {
-      for (size_t t = 0; t < data->textures_count; t++) {
-        if (&data->textures[t] == prim->material->emissive_texture.texture) {
-          if (t < gltf_texture_count && gltf_texture_indices[t] >= 0)
-            mesh.emissiveIndex = gltf_texture_indices[t];
-          break;
-        }
-      }
-    }
-
-    /* Emissive factor and KHR_materials_emissive_strength */
-    glm_vec3_copy(prim->material->emissive_factor, mesh.emissiveFactor);
-    if (prim->material->has_emissive_strength)
-      mesh.emissiveStrength =
-          prim->material->emissive_strength.emissive_strength;
-  }
-  if (prim->material) {
-    mesh.aoStrength = obs_gltf_occlusion_strength(prim->material);
-    if (prim->material->occlusion_texture.texture) {
-      for (size_t t = 0; t < data->textures_count; t++) {
-        if (&data->textures[t] == prim->material->occlusion_texture.texture) {
-          if (t < gltf_texture_count && gltf_texture_indices[t] >= 0)
-            mesh.aoIndex = gltf_texture_indices[t];
-          break;
-        }
-      }
-    }
-  }
+  apply_material(&mesh, prim->material, data);
 
   uint32_t final_vertex_count = (uint32_t)vertex_count;
   uint32_t final_index_count = (uint32_t)index_count;
@@ -991,10 +977,8 @@ static Mesh create_mesh_from_primitive(cgltf_primitive *prim, cgltf_data *data,
     if (color_accessor) {
       cgltf_accessor_read_float(color_accessor, v, final_vertices[v].color, 4);
     } else {
-      final_vertices[v].color[0] = base_color[0];
-      final_vertices[v].color[1] = base_color[1];
-      final_vertices[v].color[2] = base_color[2];
-      final_vertices[v].color[3] = base_color[3];
+      /* The material factor tints the mesh; tinting twice would square it. */
+      glm_vec4_one(final_vertices[v].color);
     }
     final_vertices[v].textureIndex = 0;
     if (joints_accessor) {
@@ -1021,6 +1005,7 @@ static Mesh create_mesh_from_primitive(cgltf_primitive *prim, cgltf_data *data,
     }
   }
 
+  final_morphs = extract_morph_targets(prim, final_vertex_count);
   if (index_count > 0 && indices != NULL) {
     // AAA Optimization: Spatially sort triangles before any other optimization.
     // This guarantees that triangles physically near each other in 3D space
@@ -1035,15 +1020,34 @@ static Mesh create_mesh_from_primitive(cgltf_primitive *prim, cgltf_data *data,
     meshopt_optimizeOverdraw(indices, indices, index_count,
                              &final_vertices[0].pos[0], final_vertex_count,
                              sizeof(Vertex), 1.05f);
-    meshopt_optimizeVertexFetch(final_vertices, indices, index_count,
-                                final_vertices, final_vertex_count,
-                                sizeof(Vertex));
+    /* Morph deltas are addressed by vertex, so they move with the vertices. */
+    uint32_t *remap = malloc(final_vertex_count * sizeof(*remap));
+    MorphDelta *moved =
+        final_morphs ? calloc((size_t)final_vertex_count * final_morph_count,
+                              sizeof(*moved)) : NULL;
+    if (remap && (!final_morphs || moved)) {
+      meshopt_optimizeVertexFetchRemap(remap, indices, index_count,
+                                       final_vertex_count);
+      for (uint32_t v = 0; moved && v < final_vertex_count; ++v)
+        if (remap[v] != UINT32_MAX)
+          memcpy(&moved[(size_t)remap[v] * final_morph_count],
+                 &final_morphs[(size_t)v * final_morph_count],
+                 final_morph_count * sizeof(*moved));
+      meshopt_remapVertexBuffer(final_vertices, final_vertices,
+                                final_vertex_count, sizeof(Vertex), remap);
+      meshopt_remapIndexBuffer(indices, indices, index_count, remap);
+      if (moved) {
+        free(final_morphs);
+        final_morphs = moved;
+        moved = NULL;
+      }
+    }
+    free(moved);
+    free(remap);
   }
 
   final_indices = indices;
   indices = NULL;
-
-  final_morphs = extract_morph_targets(prim, final_vertex_count);
 
   Meshlet *final_meshlets = NULL;
   MeshletBounds *final_bounds = NULL;
@@ -1773,7 +1777,7 @@ bool load_gltf(const char *filepath, Scene *scene) {
     const OmdlHeader *h = &cache_layout.header;
     if (!omdl_source_mesh_count(data, &source_mesh_count) ||
         source_mesh_count != h->mesh_count ||
-        data->nodes_count != h->node_count ||
+        data->nodes_count > h->node_count || /* plus extra primitives */
         data->skins_count != h->skin_count ||
         data->animations_count != h->anim_count) {
       fprintf(stderr, "[OMDL] cache/source structure changed; rebuilding\n");
@@ -1893,6 +1897,7 @@ bool load_gltf(const char *filepath, Scene *scene) {
   instance->mesh_count = 0;
   instance->texture_count = data->textures_count;
   instance->texture_lease = (ObsCacheTextureLease){0};
+  instance->playback = (ObsClipPlayback){0};
 
   if (!is_omdl_cache_hit)
     load_gltf_meshes(data, &scene->meshes);
@@ -2053,8 +2058,15 @@ bool load_gltf(const char *filepath, Scene *scene) {
 
     // 3. Extract Scene Graph (Nodes, Skins, Animations)
     OmdlSceneGraph *osg = calloc(1, sizeof(OmdlSceneGraph));
-    osg->node_count = data->nodes_count;
-    osg->nodes = calloc(data->nodes_count, sizeof(OmdlNode));
+    /* A graph node carries one mesh, so every further primitive of a glTF
+     * mesh hangs from a child of its own, as the static cooker does. */
+    uint32_t extra_nodes = 0;
+    for (size_t i = 1; i < omdl_mesh_count; i++) {
+      const Mesh *m = &scene->meshes.items[instance->mesh_start_index + i];
+      extra_nodes += m->node && m->node == m[-1].node;
+    }
+    osg->node_count = data->nodes_count + extra_nodes;
+    osg->nodes = calloc(osg->node_count, sizeof(OmdlNode));
     for (size_t i = 0; i < data->nodes_count; i++) {
       cgltf_node *n = &data->nodes[i];
       strncpy(osg->nodes[i].name, n->name ? n->name : "Bone", 63);
@@ -2095,6 +2107,17 @@ bool load_gltf(const char *filepath, Scene *scene) {
       Mesh *m = &scene->meshes.items[instance->mesh_start_index + i];
       if (m->node) {
         size_t node_idx = (cgltf_node *)m->node - data->nodes;
+        if (osg->nodes[node_idx].mesh_idx >= 0) {
+          const size_t extra = osg->node_count - extra_nodes--;
+          OmdlNode *child = &osg->nodes[extra];
+          snprintf(child->name, sizeof(child->name), "primitive-%zu", i);
+          child->parent = (int32_t)node_idx;
+          child->skin_idx = osg->nodes[node_idx].skin_idx;
+          child->rotation[3] = 1.0f;
+          glm_vec3_one(child->scale);
+          glm_mat4_identity(child->base_matrix);
+          node_idx = extra;
+        }
         osg->nodes[node_idx].mesh_idx = (int32_t)i;
         m->node = (void *)(uintptr_t)node_idx;
       }
@@ -2554,10 +2577,16 @@ static void apply_animation_weights(Scene *scene, GLTFInstance *instance,
   size_t mesh_end = instance->mesh_start_index + instance->mesh_count;
   for (size_t m = instance->mesh_start_index; m < mesh_end; ++m) {
     Mesh *mesh = &scene->meshes.items[m];
-    if (!mesh->node ||
-        (uint32_t)(uintptr_t)mesh->node != channel->target_node ||
-        !mesh->morph_data)
+    if (!mesh->morph_data)
       continue;
+    const uint32_t node = (uint32_t)(uintptr_t)mesh->node;
+    if (node != channel->target_node) {
+      /* Further primitives of the same glTF mesh follow their first one. */
+      if (node >= osg->node_count ||
+          osg->nodes[node].parent != (int32_t)channel->target_node ||
+          strncmp(osg->nodes[node].name, "primitive-", 10) != 0)
+        continue;
+    }
     size_t num_targets = mesh->morph_data->target_count;
     for (size_t t = 0; t < num_targets; ++t) {
       float w0 =
@@ -2597,6 +2626,8 @@ static void apply_animation_transform(OmdlSceneGraph *osg,
   }
 }
 
+bool sceneAnimationLooping = false;
+
 void animate_scene(Scene *scene, float time) {
   (void)time; // Ignore global time to allow Editor control
 
@@ -2608,7 +2639,15 @@ void animate_scene(Scene *scene, float time) {
         instance->mesh_start_index > scene->meshes.count ||
         instance->mesh_count > scene->meshes.count - instance->mesh_start_index)
       continue;
-    OmdlAnimation *anim = osg->anim_count > 0 ? &osg->anims[0] : NULL;
+    const ObsClipPlayback *play = &instance->playback;
+    OmdlAnimation *anim =
+        !osg->anim_count ? NULL
+                         : &osg->anims[play->own_time && play->clip < osg->anim_count
+                                           ? play->clip : 0];
+    /* The clip being left behind, while a crossfade lasts. */
+    OmdlAnimation *leaving =
+        play->own_time && play->fade > 0.0f && play->from < osg->anim_count
+            ? &osg->anims[play->from] : NULL;
     ObsAnimationChannelIndex *channel_index = &osg->animation_channel_index;
     bool use_channel_index = false;
     if (anim && anim->channel_count &&
@@ -2618,9 +2657,12 @@ void animate_scene(Scene *scene, float time) {
     }
 
     // SYNC WITH EDITOR: Drive animation strictly via the timeline's playhead!
-    float anim_time = g_anim_editor.time;
+    float anim_time = play->own_time ? play->time : g_anim_editor.time;
     if (anim && anim_time > anim->duration)
-      anim_time = anim->duration;
+      anim_time = (sceneAnimationLooping || play->own_time) &&
+                          anim->duration > 0.0f
+                      ? fmodf(anim_time, anim->duration)
+                      : anim->duration;
 
     // Phase 1: Evaluate Channels and Build Local Matrices
     for (uint32_t n = 0; n < osg->node_count; n++) {
@@ -2667,6 +2709,29 @@ void animate_scene(Scene *scene, float time) {
             apply_animation_transform(osg, channel, anim_time, T, R, S);
           }
         }
+      }
+
+      if (leaving) {
+        vec3 from_t = {node->translation[0], node->translation[1],
+                       node->translation[2]};
+        versor from_r = {node->rotation[0], node->rotation[1],
+                         node->rotation[2], node->rotation[3]};
+        vec3 from_s = {node->scale[0], node->scale[1], node->scale[2]};
+        const float from_time = leaving->duration > 0.0f
+                                    ? fmodf(play->from_time, leaving->duration)
+                                    : 0.0f;
+        for (uint32_t c = 0; c < leaving->channel_count; c++) {
+          OmdlChannel *channel = &osg->channels[leaving->channel_offset + c];
+          if (channel->target_node != n ||
+              channel->path_type == cgltf_animation_path_type_weights)
+            continue;
+          animated = true;
+          apply_animation_transform(osg, channel, from_time, from_t, from_r,
+                                    from_s);
+        }
+        glm_vec3_lerp(T, from_t, play->fade, T);
+        glm_quat_nlerp(R, from_r, play->fade, R);
+        glm_vec3_lerp(S, from_s, play->fade, S);
       }
 
       mat4 local;
@@ -2877,7 +2942,7 @@ bool obs_gltf_cache_prepare_cpu(const char *source,
   uint32_t source_meshes = 0;
   if (ok && (!omdl_source_mesh_count(parsed, &source_meshes) ||
              source_meshes != layout.header.mesh_count ||
-             parsed->nodes_count != layout.header.node_count ||
+             parsed->nodes_count > layout.header.node_count ||
              parsed->skins_count != layout.header.skin_count ||
              parsed->animations_count != layout.header.anim_count))
     ok = false;
@@ -3011,5 +3076,137 @@ bool obs_gltf_cache_prepare_cpu(const char *source,
     return false;
   }
   *out = c;
+  return true;
+}
+
+/// Material variants
+
+struct ObsGltfVariants {
+  uint32_t count;
+  size_t mesh_count;
+  char (*names)[64];
+  Mesh *materials; /* only material fields; count * mesh_count */
+  bool *assigned;
+};
+
+static void collect_variants(const cgltf_node *node, const cgltf_data *data,
+                             const Scene *scene, const GLTFInstance *instance,
+                             ObsGltfVariants *out) {
+  for (size_t p = 0; node->mesh && p < node->mesh->primitives_count; ++p) {
+    const cgltf_primitive *prim = &node->mesh->primitives[p];
+    char name[256];
+    snprintf(name, sizeof(name), "%s_prim_%zu", node->name ? node->name : "node", p);
+    for (size_t m = 0; m < instance->mesh_count; ++m) {
+      const Mesh *mesh = &scene->meshes.items[instance->mesh_start_index + m];
+      if (!mesh->name || strcmp(mesh->name, name))
+        continue;
+      for (size_t k = 0; k < prim->mappings_count; ++k) {
+        const cgltf_material *material = prim->mappings[k].material;
+        if (prim->mappings[k].variant >= out->count || !material)
+          continue;
+        const size_t at = prim->mappings[k].variant * out->mesh_count + m;
+        Mesh *slot = &out->materials[at];
+        apply_material(slot, material, data);
+        slot->textureIndex = -1;
+        const cgltf_texture *albedo =
+            material->has_pbr_metallic_roughness
+                ? material->pbr_metallic_roughness.base_color_texture.texture
+                : NULL;
+        const size_t t = albedo ? (size_t)(albedo - data->textures) : 0;
+        if (albedo && t < gltf_texture_count)
+          slot->textureIndex = gltf_texture_indices[t];
+        out->assigned[at] = true;
+      }
+    }
+  }
+  for (size_t c = 0; c < node->children_count; ++c)
+    collect_variants(node->children[c], data, scene, instance, out);
+}
+
+ObsGltfVariants *obs_gltf_variants_open(const char *path, const Scene *scene,
+                                        const GLTFInstance *instance) {
+  cgltf_options options = {0};
+  cgltf_data *data = NULL;
+  if (!path || !scene || !instance || !instance->mesh_count ||
+      cgltf_parse_file(&options, path, &data) != cgltf_result_success)
+    return NULL;
+  ObsGltfVariants *v = NULL;
+  if (data->variants_count && data->variants_count < 64 &&
+      cgltf_load_buffers(&options, data, path) == cgltf_result_success &&
+      load_gltf_textures(data, path) && (v = calloc(1, sizeof(*v)))) {
+    v->count = (uint32_t)data->variants_count;
+    v->mesh_count = instance->mesh_count;
+    v->names = calloc(v->count, sizeof(*v->names));
+    v->materials = calloc(v->count * v->mesh_count, sizeof(*v->materials));
+    v->assigned = calloc(v->count * v->mesh_count, sizeof(*v->assigned));
+    if (v->names && v->materials && v->assigned) {
+      for (uint32_t i = 0; i < v->count; ++i)
+        snprintf(v->names[i], sizeof(v->names[i]), "%s", data->variants[i].name);
+      const cgltf_scene *root = data->scene ? data->scene : data->scenes;
+      for (size_t i = 0; root && i < root->nodes_count; ++i)
+        collect_variants(root->nodes[i], data, scene, instance, v);
+    } else {
+      obs_gltf_variants_close(v);
+      v = NULL;
+    }
+  }
+  cgltf_free(data);
+  return v;
+}
+
+void obs_gltf_variants_close(ObsGltfVariants *v) {
+  if (!v)
+    return;
+  free(v->names);
+  free(v->materials);
+  free(v->assigned);
+  free(v);
+}
+
+uint32_t obs_gltf_variants_count(const ObsGltfVariants *v) {
+  return v ? v->count : 0;
+}
+
+const char *obs_gltf_variant_name(const ObsGltfVariants *v, uint32_t index) {
+  return v && index < v->count ? v->names[index] : "";
+}
+
+bool obs_gltf_variants_apply(const ObsGltfVariants *v, Scene *scene,
+                             const GLTFInstance *instance, uint32_t index) {
+  if (!v || !scene || !instance || index >= v->count ||
+      instance->mesh_count != v->mesh_count)
+    return false;
+  for (size_t m = 0; m < v->mesh_count; ++m) {
+    const size_t at = index * v->mesh_count + m;
+    if (!v->assigned[at])
+      continue;
+    Mesh *from = &v->materials[at];
+    Mesh *to = &scene->meshes.items[instance->mesh_start_index + m];
+    glm_vec4_copy(from->baseColorFactor, to->baseColorFactor);
+    glm_vec3_copy(from->emissiveFactor, to->emissiveFactor);
+    glm_vec3_copy(from->attenuationColor, to->attenuationColor);
+    to->metallicFactor = from->metallicFactor;
+    to->roughnessFactor = from->roughnessFactor;
+    to->emissiveStrength = from->emissiveStrength;
+    to->aoStrength = from->aoStrength;
+    to->alpha_mode = from->alpha_mode;
+    to->alpha_cutoff = from->alpha_cutoff;
+    to->is_unlit = from->is_unlit;
+    to->transmissionFactor = from->transmissionFactor;
+    to->ior = from->ior;
+    to->thicknessFactor = from->thicknessFactor;
+    to->attenuationDistance = from->attenuationDistance;
+    to->dispersion = from->dispersion;
+    to->normalMapIndex = from->normalMapIndex;
+    to->metallicRoughIndex = from->metallicRoughIndex;
+    to->aoIndex = from->aoIndex;
+    to->emissiveIndex = from->emissiveIndex;
+    to->transmissionIndex = from->transmissionIndex;
+    to->thicknessIndex = from->thicknessIndex;
+    to->textureIndex = from->textureIndex;
+    to->texture = from->textureIndex >= 0 ? texture_pool_get(from->textureIndex)
+                                          : NULL;
+  }
+  markMeshesSSBODirty(&context);
   return true;
 }

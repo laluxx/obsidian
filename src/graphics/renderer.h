@@ -2,6 +2,7 @@
 
 #include "common.h"
 #include "context.h"
+#include "shadow_cascades.h"
 #include <cglm/cglm.h>
 #include <stdatomic.h>
 #include <vulkan/vulkan.h>
@@ -31,7 +32,7 @@ typedef struct {
   vec4 color;    // xyz=color, w=intensity
 } PointLight;
 
-#define SHADOW_CASCADE_COUNT 4
+#define SHADOW_CASCADE_COUNT OBS_SHADOW_CASCADES
 
 typedef struct {
   DirectionalLight sun;
@@ -50,7 +51,16 @@ typedef struct {
   int hzbValid;       // Previous-frame HZB is initialized and readable
   int multiViewCullingDisabled;
   int _pad2;
+  vec4 cascadeTexelWorld; // world size of one shadow texel, per cascade
+  vec4 cascadeDepthRange; // world length of shadow depth [0,1], per cascade
+  vec4 shadowParams;      // x=tan(half light angle) y=1/atlas z=PCSS w=strength
+  vec4 skyVolumeMin;      // xyz=corner w=1 when a sky volume is bound
+  vec4 skyVolumeSize;     // xyz=extent w=probe spacing
+  vec4 skyShade;          // rgb=share of sky light removed; 0 is daylight
 } LightingData;
+_Static_assert(sizeof(LightingData) <=
+                   sizeof(((VulkanContext *)0)->lightingDataRaw),
+               "LightingData must fit its context storage");
 
 static inline bool
 obs_lighting_has_directional_sun(const LightingData *lighting) {
@@ -263,6 +273,10 @@ void texture_pool_lease_release(void *user, int32_t index);
 int32_t texture_pool_add_svg(VulkanContext *context, const char *filename,
                              int width, int height);
 Texture2D *texture_pool_get(int32_t index);
+/* Tiling texture from memory with a full mip chain. `normal` renormalises the
+ * smaller levels. Returns a pool index, or -1. */
+int32_t texture_pool_add_tile(VulkanContext *context, const uint8_t *rgba,
+                              uint32_t size, bool normal);
 
 typedef struct {
   uint32_t vertex_offset;

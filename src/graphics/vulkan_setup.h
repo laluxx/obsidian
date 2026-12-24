@@ -36,6 +36,7 @@ void createLogicalDevice(VulkanContext *context);
 bool obs_vk_memory_budget_snapshot(VulkanContext *context, uint32_t *heap_count,
                                    VkDeviceSize usage[VK_MAX_MEMORY_HEAPS],
                                    VkDeviceSize budget[VK_MAX_MEMORY_HEAPS]);
+extern PFN_vkCmdDrawMeshTasksEXT pfnCmdDrawMeshTasksEXT;
 void obs_vk_name_object(VulkanContext *context, VkObjectType type,
                         uint64_t handle, const char *name);
 
@@ -128,6 +129,7 @@ void toggle_ambient_occlusion(void);
 extern bool skyboxEnabled;
 extern bool iblLightingEnabled;
 extern bool shadowsEnabled;
+extern ObsShadowSettings shadowSettings;
 extern bool cullingFrozen;
 extern VkBuffer megaMeshletBuffer;
 extern VkBuffer megaMeshletBoundsBuffer;

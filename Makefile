@@ -55,6 +55,10 @@ LDFLAGS = -fuse-ld=mold -rdynamic -lvulkan -lglfw -lX11 -lcglm -lm -lminiz -lmes
 MSDFGEN_SOURCE_DIR ?=
 MSDF_BUILD_DIR ?= build/msdf
 
+.PHONY: steam-audio
+steam-audio: # optional: HRTF, traced occlusion and reverb
+	tools/fetch-steam-audio.sh
+
 .PHONY: all internal_build msdf-tool test-headless-middle-orbit test-cursor-control
 .PHONY: clean distclean rebuild
 msdf-tool:
@@ -121,6 +125,8 @@ $(JOLTC_STATIC) $(JOLT_STATIC) &: Makefile vendor/joltc/CMakeLists.txt $(JOLT_CO
 	cmake --build vendor/joltc/build --config $(JOLT_BUILD_TYPE) --parallel $(JOLT_JOBS)
 	@test -s $(JOLTC_STATIC) && test -s $(JOLT_STATIC) || { \
 	  echo 'ERROR: missing Jolt/JoltC static libraries after CMake build' >&2; exit 1; }
+	@# CMake leaves up-to-date archives untouched; record that this rule ran.
+	@touch $(JOLTC_STATIC) $(JOLT_STATIC)
 
 # Compile shaders to SPIR-V
 $(SHADER_DIR)/%.vert.spv: $(SHADER_DIR)/%.vert
@@ -135,6 +141,16 @@ $(SHADER_DIR)/%.task.spv: $(SHADER_DIR)/%.task
 	$(GLSLANG) -V --target-env vulkan1.3 $< -o $@
 $(SHADER_DIR)/%.mesh.spv: $(SHADER_DIR)/%.mesh
 	$(GLSLANG) -V --target-env vulkan1.3 $< -o $@
+# Shared GLSL included by more than one stage.
+$(SHADER_DIR)/pbr.frag.spv $(SHADER_DIR)/sdf.frag.spv: $(SHADER_DIR)/shadow_sampling.glsl
+$(SHADER_DIR)/pbr.frag.spv $(SHADER_DIR)/grass.frag.spv: $(SHADER_DIR)/sky_volume.glsl
+$(SHADER_DIR)/pbr.frag.spv $(SHADER_DIR)/sdf.frag.spv $(SHADER_DIR)/skybox.frag.spv \
+$(SHADER_DIR)/grass.frag.spv $(SHADER_DIR)/post_composite.frag.spv \
+$(SHADER_DIR)/post_bloom.frag.spv $(SHADER_DIR)/post_tonemap.frag.spv: $(SHADER_DIR)/scene_color.glsl
+$(SHADER_DIR)/post_air.frag.spv $(SHADER_DIR)/post_composite.frag.spv \
+$(SHADER_DIR)/post_dof.frag.spv $(SHADER_DIR)/post_bloom.frag.spv \
+$(SHADER_DIR)/post_tonemap.frag.spv: $(SHADER_DIR)/post_common.glsl
+$(SHADER_DIR)/grass.task.spv $(SHADER_DIR)/grass.mesh.spv: $(SHADER_DIR)/grass_common.glsl
 # Convert SPIR-V to C header
 $(FONT_DIR)/%.h: $(FONT_DIR)/%.ttf
 	$(XXD) -i -n $(subst /,_,$(subst .,_,$(subst -,_,$(notdir $<)))) $< > $@
@@ -329,7 +345,7 @@ $(TEST_BUILD)/gltf-cook-static: tests/native/gltf_cook_static.c tests/fixtures/s
 $(TEST_BUILD)/audio-lifetime: tests/native/audio_lifetime.c tests/fixtures/audio_contract.h src/audio/audio.c src/audio/audio.h
 	@mkdir -p $(TEST_BUILD)
 	$(CC) $(TEST_NATIVE_CFLAGS) -DOBS_AUDIO_CONTRACT_TEST -Itests/fixtures -Isrc/audio \
-		tests/native/audio_lifetime.c src/audio/audio.c -pthread -o $@
+		tests/native/audio_lifetime.c src/audio/audio.c -pthread -lm -o $@
 
 # Pure host publication journal: fake callbacks, no SDK/Vulkan dependency.
 $(TEST_BUILD)/live-binding-txn: tests/native/live_binding_txn.c src/monad/live_binding_txn.c src/monad/live_binding_txn.h
@@ -722,14 +738,23 @@ $(TEST_BUILD)/antialiasing-policy: tests/native/antialiasing_policy.c src/graphi
 test-antialiasing-policy: $(TEST_BUILD)/antialiasing-policy
 	@$(TEST_BUILD)/antialiasing-policy
 
-$(TEST_BUILD)/shadow-cache-key: tests/native/shadow_cache_key.c src/graphics/shadow_cache.c src/graphics/shadow_cache.h
+$(TEST_BUILD)/shadow-cache-key: tests/native/shadow_cache_key.c src/graphics/shadow_cache.c src/graphics/shadow_cache.h src/graphics/shadow_cascades.c src/graphics/shadow_cascades.h
 	@mkdir -p $(TEST_BUILD)
 	$(CC) $(TEST_NATIVE_CFLAGS) $(INCLUDES) -Isrc/graphics -Isrc/scene \
-		tests/native/shadow_cache_key.c src/graphics/shadow_cache.c -lm -o $@
+		tests/native/shadow_cache_key.c src/graphics/shadow_cache.c src/graphics/shadow_cascades.c -lcglm -lm -o $@
 
 test-native: test-native-profile test-agent-api-compile test-antialiasing-policy
 
 test-native: $(TEST_BUILD)/shadow-cache-key
+
+$(TEST_BUILD)/shadow-cascades: tests/native/shadow_cascades.c src/graphics/shadow_cascades.c src/graphics/shadow_cascades.h
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(TEST_NATIVE_CFLAGS) $(INCLUDES) tests/native/shadow_cascades.c src/graphics/shadow_cascades.c -lcglm -lm -o $@
+
+.PHONY: test-shadow-cascades
+test-shadow-cascades: $(TEST_BUILD)/shadow-cascades
+	@$(TEST_BUILD)/shadow-cascades
+test-native: test-shadow-cascades
 
 $(TEST_BUILD)/async-scene-buffer: tests/native/async_scene_buffer.c tests/native/scene_buffer_monad_stubs.c src/editor/scene_buffers.c src/editor/scene_buffers.h
 	@mkdir -p $(TEST_BUILD)
@@ -923,6 +948,37 @@ test-headless-startup-render: $(EXECUTABLE) $(TEST_BUILD)/headless-startup-rende
 $(TEST_BUILD)/matcap-render: tests/native/matcap_render.c
 	@mkdir -p $(TEST_BUILD)
 	$(CC) $(TEST_NATIVE_CFLAGS) $< -o $@
+
+# Camera-directed production-renderer capture used by graphics regressions.
+.PHONY: test-character-controller
+test-character-controller: $(TEST_BUILD)/character-controller
+	@$<
+$(TEST_BUILD)/character-controller: tests/native/character_controller.c $(LIB_OBJECTS) $(JOLTC_STATIC)
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) $< $(LIB_OBJECTS) -o $@ $(LDFLAGS)
+test-native: test-character-controller
+
+.PHONY: test-spatial-audio
+test-spatial-audio: $(TEST_BUILD)/spatial-audio
+	@$<
+$(TEST_BUILD)/spatial-audio: tests/native/spatial_audio.c $(wildcard src/audio/*.[ch]) src/core/surface.h
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) $< $(wildcard src/audio/*.c) -o $@ -pthread -ldl -lm
+test-native: test-spatial-audio
+
+.PHONY: test-sky-volume
+test-sky-volume: $(TEST_BUILD)/sky-volume
+	@$<
+$(TEST_BUILD)/sky-volume: tests/native/sky_volume.c src/graphics/sky_volume.c src/graphics/sky_volume.h
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(TEST_NATIVE_CFLAGS) -D_GNU_SOURCE $(INCLUDES) tests/native/sky_volume.c src/graphics/sky_volume.c -lm -lpthread -o $@
+test-native: test-sky-volume
+
+.PHONY: render-capture
+render-capture: $(TEST_BUILD)/render-capture
+$(TEST_BUILD)/render-capture: tests/native/render_capture.c $(LIB_OBJECTS) $(JOLTC_STATIC)
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) $< $(LIB_OBJECTS) -o $@ $(LDFLAGS)
 
 .PHONY: test-headless-matcap
 test-headless-matcap: $(EXECUTABLE) $(TEST_BUILD)/matcap-render
