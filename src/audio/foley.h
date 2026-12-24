@@ -36,6 +36,8 @@ uint32_t obs_foley_hit(const ObsGround *struck, const ObsBody *striker,
                        const ObsAir *air, float speed, ObsFoleySeed *seed,
                        float *mono);
 /* A bar tuned to a pitch: metal sings, wood knocks, glass shimmers. */
+#define OBS_BAR_MODES 5
+void obs_foley_bar_modes(const ObsMatter *matter, float hz, ObsMode modes[OBS_BAR_MODES]);
 uint32_t obs_foley_bar(const ObsMatter *matter, float hz, float force,
                        ObsFoleySeed *seed, float *mono);
 uint32_t obs_foley_button(bool down, ObsFoleySeed *seed, float *mono);

@@ -303,28 +303,35 @@ uint32_t obs_foley_hit(const ObsGround *struck, const ObsBody *striker,
     return finish(mono, fmaxf(tail(&a, 1.0f, 0.4f), tail(&b, 1.0f, 0.4f)), 0.9f);
 }
 
+void obs_foley_bar_modes(const ObsMatter *matter, float hz, ObsMode modes[OBS_BAR_MODES]) {
+    /* Transverse modes of a bar free at both ends, undercut so the second
+     * sits two octaves up, as on a vibraphone. */
+    static const float ratio[OBS_BAR_MODES] = {1.0f, 3.98f, 9.2f, 16.4f, 24.8f};
+    static const float level[OBS_BAR_MODES] = {0.60f, 0.26f, 0.12f, 0.06f, 0.03f};
+    for (int i = 0; i < OBS_BAR_MODES; ++i)
+        /* The cord it hangs from takes a little; its own matter the rest. */
+        modes[i] = (ObsMode){.hz = hz * ratio[i],
+                             .decay = 1.0f / (1.15f * powf(hz / 440.0f, 0.35f) *
+                                                  powf(ratio[i], 0.55f) +
+                                              0.95f * hz * ratio[i] * matter->loss),
+                             .level = level[i]};
+}
+
 uint32_t obs_foley_bar(const ObsMatter *matter, float hz, float force,
                        ObsFoleySeed *seed, float *mono) {
     memset(mono, 0, FRAMES * sizeof(*mono));
-    /* Transverse modes of a bar free at both ends, undercut so the second
-     * sits two octaves up, as on a vibraphone. */
-    static const float ratio[5] = {1.0f, 3.98f, 9.2f, 16.4f, 24.8f};
-    static const float level[5] = {0.60f, 0.26f, 0.12f, 0.06f, 0.03f};
+    ObsMode modes[OBS_BAR_MODES];
+    obs_foley_bar_modes(matter, hz, modes);
     const float firm = fminf(fmaxf(powf(matter->young / 60.0e9f, 0.2f), 0.2f), 1.4f);
     force = clamp01(force);
     const float contact = mix(0.0007f, 0.00012f, force) / firm;
     float longest = 0.0f;
-    for (int i = 0; i < 5; ++i) {
-        /* The cord it hangs from takes a little; its own matter the rest. */
-        const float d = 1.0f / (1.15f * powf(hz / 440.0f, 0.35f) *
-                                    powf(ratio[i], 0.55f) +
-                                0.95f * hz * ratio[i] * matter->loss);
-        const float g = level[i] * mix(0.35f, 0.95f, force);
+    for (int i = 0; i < OBS_BAR_MODES; ++i) {
+        const float d = modes[i].decay, g = modes[i].level * mix(0.35f, 0.95f, force);
         longest = fmaxf(longest, d);
         /* Two near-equal modes beat slowly, like any real bar. */
-        ring(mono, 0, hz * ratio[i], d, g, contact);
-        ring(mono, 0, hz * ratio[i] * vary(seed, 1.0016f, 0.0008f), d * 0.9f,
-             g * 0.4f, contact);
+        ring(mono, 0, modes[i].hz, d, g, contact);
+        ring(mono, 0, modes[i].hz * vary(seed, 1.0016f, 0.0008f), d * 0.9f, g * 0.4f, contact);
     }
     hiss(mono, 0, 3200, 1.0f, 0.0006f, 0.004f, 0.10f * force, seed);
     return finish(mono, fminf(6.0f * longest + 0.2f, 2.5f), 0.8f);
