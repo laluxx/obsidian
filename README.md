@@ -31,7 +31,7 @@ You need Linux with X11, a GPU and driver with Vulkan 1.3 and
 before cloning.
 
 ```sh
-git clone https://github.com/laluxx/obsidian
+git clone --recurse-submodules https://github.com/laluxx/obsidian
 cd obsidian
 make                    # MONADC_ROOT=/path/to/monadc if it is elsewhere
 ./obsidian --museum     # walk through the museum

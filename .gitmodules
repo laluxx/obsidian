@@ -1,0 +1,4 @@
+[submodule "vendor/joltc"]
+	path = vendor/joltc
+	url = https://github.com/amerkoleci/joltc
+	ignore = untracked
