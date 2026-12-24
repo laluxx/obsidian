@@ -36,6 +36,10 @@ float last_frame = 0.0f;
 
 static int current_cursor_mode = GLFW_CURSOR_NORMAL;
 static bool s_editor_enabled = true;
+static bool s_play_available, s_playing;
+static bool s_boot_deferred, s_escape;
+static unsigned s_opening; /* frames since the editor was asked for; 0: not */
+static void (*s_play_changed)(bool playing);
 static bool s_frame_profile_enabled;
 static uint32_t s_last_headless_frame_slot;
 static ObsFrameProfile s_last_frame_profile;
@@ -233,7 +237,59 @@ void obs_set_editor_enabled(bool enabled) {
   s_editor_enabled = enabled;
 }
 
-bool obs_editor_enabled(void) { return s_editor_enabled; }
+bool obs_editor_enabled(void) { return s_editor_enabled && !s_playing; }
+
+void obs_play_mode_enable(void (*changed)(bool playing)) {
+  s_play_available = true;
+  s_play_changed = changed;
+  obs_set_playing(true);
+}
+
+bool obs_play_mode_available(void) { return s_play_available; }
+bool obs_playing(void) { return s_playing; }
+
+void obs_play_escape_note(void) { s_escape = s_playing; }
+bool obs_play_escape_take(void) {
+  const bool pressed = s_escape;
+  s_escape = false;
+  return pressed;
+}
+
+void obs_defer_editor_boot(void) { s_boot_deferred = true; }
+bool obs_editor_opening(void) { return s_opening > 0; }
+
+static void boot_editor(void) {
+  s_boot_deferred = false;
+  obs_monad_engine_boot_from_environment();
+  if (s_editor_enabled)
+    keymap_print_bindings(&keymap);
+}
+
+void obs_set_playing(bool playing) {
+  if (!s_play_available || playing == s_playing)
+    return;
+  if (!playing && s_boot_deferred) { /* let the notice reach the screen first */
+    if (!s_opening)
+      s_opening = 1;
+    return;
+  }
+  if (playing && s_editor_enabled) { /* nothing half done stays behind */
+    (void)editor_transform_finish(false);
+    (void)editor_cancel_sdf_property_gesture();
+    vertico_quit();
+    add_menu_close();
+    for (size_t i = 0; i < scene->meshes.count; ++i)
+      scene->meshes.items[i].outlined = false;
+  }
+  camera.active = false;
+  if (camera.use_look_at)
+    camera_disable_orbit_mode(&camera);
+  s_playing = playing;
+  if (!playing && context.window)
+    showCursor();
+  if (s_play_changed)
+    s_play_changed(playing);
+}
 
 extern vec3 orbitPivot;
 extern float orbitDistance;
@@ -908,9 +964,8 @@ GLFWwindow *initWindow(int width, int height, const char *title) {
   }
   keychord_bind(&keymap, "<f5>", obs_monad_engine_request_reload,
                 "Reload Monad editor module", GLFW_PRESS);
-  obs_monad_engine_boot_from_environment();
-  if (s_editor_enabled)
-    keymap_print_bindings(&keymap);
+  if (!s_boot_deferred)
+    boot_editor();
   return context.window;
 }
 
@@ -1253,6 +1308,11 @@ int windowShouldClose() {
 }
 
 void beginFrame() {
+  if (s_opening && ++s_opening > MAX_FRAMES_IN_FLIGHT + 2) {
+    s_opening = 0;
+    boot_editor();
+    obs_set_playing(false);
+  }
   /* Demo/application loop: event delivery and pending Monad reload happen
    * between frames, before GPU recording. Embedders using obs_begin_frame
    * directly retain explicit control of their own event loop. */
@@ -1289,7 +1349,8 @@ void beginFrame() {
         obs_profile_now_ns() - profile_start;
 
   profile_start = s_frame_profile_enabled ? obs_profile_now_ns() : 0;
-  const bool simulate = !frame || obs_editor_frame_is_primary(frame);
+  const bool simulate = (!frame || obs_editor_frame_is_primary(frame)) &&
+                        (!s_play_available || s_playing);
   if (simulate)
     physics_step(delta_time);
   if (s_frame_profile_enabled && simulate)
@@ -1301,7 +1362,7 @@ void beginFrame() {
       delta_time);
   camera_update(&camera);
 
-  if (s_editor_enabled && !camera.active) {
+  if (obs_editor_enabled() && !camera.active) {
     process_editor_movement(&camera, delta_time);
   }
   if (s_frame_profile_enabled)
@@ -1340,7 +1401,7 @@ void beginFrame() {
     s_last_frame_profile.camera_animation_ns =
         obs_profile_now_ns() - profile_start;
 
-  if (s_editor_enabled) {
+  if (obs_editor_enabled()) {
     profile_start = s_frame_profile_enabled ? obs_profile_now_ns() : 0;
     editor_update();
     /* glTF/OBJ preview frames are still editor frames: their panels, modeline,
@@ -1454,6 +1515,10 @@ void setWindowResizeIncrements(int char_width, int char_height, int min_width,
 }
 
 void toggle_editor_mode() {
+  if (s_play_available) {
+    obs_set_playing(true);
+    return;
+  }
   camera.active = !camera.active;
 
   if (camera.active) {

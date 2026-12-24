@@ -1314,7 +1314,7 @@ static void collect_render_view(const ObsEditorWindowRect *rect,
 
 size_t obs_editor_frames_collect_render_views(ObsRenderView *views,
                                               size_t capacity) {
-  if (!views || !capacity || !frame_can_split(s_current))
+  if (!views || !capacity || !frame_can_split(s_current) || obs_playing())
     return 0;
   frame_window_manager_layout(s_current);
   ObsMonadModelineSettings settings;

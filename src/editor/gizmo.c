@@ -205,8 +205,8 @@ static float gizmo_world_scale(vec3 origin) {
   // distance?
   float sh = (float)context.drawExtent.height;
   (void)obs_editor_frame_selected_viewport(NULL, NULL, NULL, &sh);
-  // fov_y from projection matrix: P[1][1] = 1/tan(fovy/2)
-  float inv_tan_half_fov = camera.projection_matrix[1][1];
+  // fov_y from projection matrix: P[1][1] = -1/tan(fovy/2), flipped for Vulkan
+  float inv_tan_half_fov = fabsf(camera.projection_matrix[1][1]);
   float world_per_pixel = (2.0f * dist) / (sh * inv_tan_half_fov);
   return GIZMO_SCREEN_SIZE * world_per_pixel;
 }
@@ -866,6 +866,13 @@ static void gizmo_store_mesh_transform(int mesh_index, Mesh *mesh,
 }
 
 // Apply drag delta to the selected mesh transform
+static bool snapping(void) {
+  const bool ctrl =
+      glfwGetKey(context.window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ||
+      glfwGetKey(context.window, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS;
+  return ctrl != gizmo.snap;
+}
+
 static void apply_drag(int mesh_index, double mx, double my) {
   extern int g_selected_sdf_index;
   int mi = editor.inspector.selected_mesh_index;
@@ -924,11 +931,9 @@ static void apply_drag(int mesh_index, double mx, double my) {
       gizmo_get_plane_drag_delta(mx, my, n, delta);
     }
 
-    if (glfwGetKey(context.window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ||
-        glfwGetKey(context.window, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS) {
-      delta[0] = roundf(delta[0]);
-      delta[1] = roundf(delta[1]);
-      delta[2] = roundf(delta[2]);
+    if (snapping()) {
+      for (int a = 0; a < 3; ++a)
+        delta[a] = roundf(delta[a] * 4.0f) / 4.0f;
     }
 
     new_world[3][0] += delta[0];
@@ -1130,8 +1135,7 @@ static void apply_drag(int mesh_index, double mx, double my) {
 
     float mesh_angle = (part == GIZMO_PART_RS) ? -s_rot_angle : s_rot_angle;
 
-    if (glfwGetKey(context.window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ||
-        glfwGetKey(context.window, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS) {
+    if (snapping()) {
       float snap_step = GLM_PI / 12.0f; // 15 degrees snap
       mesh_angle = roundf(mesh_angle / snap_step) * snap_step;
     }
@@ -1178,7 +1182,7 @@ static void apply_drag(int mesh_index, double mx, double my) {
 
     float gizmo_scale = gizmo_world_scale(gizmo.drag_start_pivot);
     vec3 scale_v = {1.0f + (delta[0] / gizmo_scale),
-                    1.0f - (delta[1] / gizmo_scale),
+                    1.0f + (delta[1] / gizmo_scale),
                     1.0f + (delta[2] / gizmo_scale)};
     // Uniform scale: project mouse delta onto screen-space diagonal, map to all
     // axes equally
@@ -1223,8 +1227,7 @@ static void apply_drag(int mesh_index, double mx, double my) {
     }
     glm_vec3_copy(scale_v, s_curr_scale_v);
 
-    if (glfwGetKey(context.window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ||
-        glfwGetKey(context.window, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS) {
+    if (snapping()) {
       // Godot scale snap defaults to 0.1 increments
       scale_v[0] = roundf(scale_v[0] * 10.0f) / 10.0f;
       scale_v[1] = roundf(scale_v[1] * 10.0f) / 10.0f;

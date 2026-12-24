@@ -201,7 +201,22 @@ void sdfs_add(Scene *s, const char *name, int type, vec3 pos, vec4 size,
               vec4 color);
 void flushSdfSSBO(void);
 
+/* Take a mesh out of the scene, or put one back, keeping every other mesh in
+ * order and every index in the hierarchy and glTF instances true. The caller
+ * owns what it takes. Its collider goes away with it and returns with it.
+ * Put needs a reserved slot, and the hierarchy node to be restored first. */
+Mesh scene_take_mesh(Scene *s, size_t index);
+void scene_put_mesh(Scene *s, size_t index, Mesh mesh);
+
 /// Scene tree API
+
+/* The node showing a mesh, or -1. */
+int32_t scene_tree_find_mesh(const SceneTree *tree, int32_t mesh_index);
+/* Gathers the top-level nodes from index `first` on under a new one, whose
+ * index it returns; -1 when there are none or the tree is full. */
+int32_t scene_tree_group(SceneTree *tree, const char *name, int32_t first);
+/* Removes a node with everything below it; the others keep their order. */
+void scene_tree_remove(SceneTree *tree, int32_t node);
 
 // Adds a node and returns its index. parent_idx = -1 attaches to the virtual
 // root.

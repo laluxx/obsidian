@@ -53,6 +53,7 @@ typedef struct {
   GizmoPart hovered;  // updated every frame from mouse pos
   GizmoPart dragging; // set on mouse-down, cleared on mouse-up
   bool active;        // true when a mesh is selected
+  bool snap;          // move, turn and scale in steps; Ctrl flips it
 
   // Drag bookkeeping
   double drag_start_x, drag_start_y; // screen coords where drag began

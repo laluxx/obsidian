@@ -607,7 +607,10 @@ void internal_key_callback(GLFWwindow *window, int key, int scancode,
     s_event_window = NULL;
     return;
   }
-  bool handled = keychord_process_key_with_stack(key, action, mods);
+  if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS)
+    obs_play_escape_note();
+  bool handled =
+      !obs_playing() && keychord_process_key_with_stack(key, action, mods);
   if (handled) {
     if (deferred_undo_key) {
       const bool scene_undo_owner =

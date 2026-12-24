@@ -188,8 +188,8 @@ static void action_add_material(void) {
   m->metallicFactor = 0.0f;
   m->roughnessFactor = 0.5f;
   m->emissiveStrength = 1.0f;
-  if (m->node) {
-    int32_t mesh_node_idx = (int32_t)(uintptr_t)m->node;
+  const int32_t mesh_node_idx = scene_tree_find_mesh(&scene->tree, mi);
+  if (mesh_node_idx >= 0) {
     bool has_material_node = false;
     int32_t c = scene->tree.nodes[mesh_node_idx].first_child;
     while (c >= 0) {
