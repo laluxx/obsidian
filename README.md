@@ -128,7 +128,7 @@ in, and a failed reload cannot restore every effect of the module it replaced.
 ```sh
 make test-native                  # headless C tests
 python3 tests/build-contract.py   # what the build links
-make test                         # both kinds, plus SDK checks where available
+make test                         # native and tooling tests, plus SDK checks where available
 ```
 
 Tests that need a GPU or a live Monad host are separate and report `SKIP` when
