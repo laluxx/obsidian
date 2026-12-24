@@ -43,6 +43,9 @@
 #define DECK_TOP -0.16f
 #define MEADOW -0.64f
 
+#define BLADE_HEIGHT 0.42f
+#define BLADE_WIDTH 0.011f
+#define VISITOR_REACH 0.75f
 #define FIELD_CELL 0.5f
 #define FIELD_NX 177u
 #define FIELD_NZ 177u
@@ -57,6 +60,8 @@
 #define LIGHTS 8 /* what the shader takes; the nearest are chosen */
 #define GLOWS 5
 #define LOOK_LIMIT 88.0f
+
+static const float WIND_WAY[2] = {-0.8f, 0.45f};
 
 /// Exhibits
 
@@ -535,8 +540,8 @@ static bool build_meadow(void) {
                                             .nz = FIELD_NZ,
                                             .heights = heights,
                                             .cover = cover,
-                                            .blade_height = 0.42f,
-                                            .blade_width = 0.011f});
+                                            .blade_height = BLADE_HEIGHT,
+                                            .blade_width = BLADE_WIDTH});
   free(heights);
   free(cover);
   free(points);
@@ -1122,9 +1127,10 @@ static bool lit_strip(int pair) { return museum.stages[pair / 16].choice != 0; }
 static void press_palette(int palette) { paint_chart(palette); }
 static bool lit_palette(int palette) { return museum.chart_palette == palette; }
 
+/* How wide the sun appears, in degrees. */
+static const float SOFTNESS[3] = {0.25f, 1.1f, 5.0f};
 static void press_softness(int choice) {
-  static const float degrees[3] = {0.25f, 1.1f, 5.0f};
-  shadowSettings.sun_angle_deg = degrees[choice];
+  shadowSettings.sun_angle_deg = SOFTNESS[choice];
 }
 static bool lit_softness(int choice) {
   const float now = shadowSettings.sun_angle_deg;
@@ -2100,7 +2106,7 @@ static void update_moving_parts(float dt) {
   }
 
   museum.wind += (museum.wind_wanted - museum.wind) * (1.0f - expf(-1.2f * dt));
-  obs_grass_set_wind(-0.8f, 0.45f, museum.wind);
+  obs_grass_set_wind(WIND_WAY[0], WIND_WAY[1], museum.wind);
 }
 
 static void update_focus(const ObsMuseumInput *input, float hit, float dt) {
@@ -2232,7 +2238,7 @@ void obs_museum_update(const ObsMuseumInput *input, float dt) {
   glm_mat4_identity(roll);
   glm_rotate_z(roll, view.roll, roll);
   glm_mat4_mul(roll, camera.view_matrix, camera.view_matrix);
-  obs_grass_set_visitor(view.feet, 0.75f);
+  obs_grass_set_visitor(view.feet, VISITOR_REACH);
 
   update_daylight(dt);
   update_stages(dt);
@@ -2669,14 +2675,24 @@ bool obs_museum_export(const char *dir) {
   for (int i = 0; i < 4; ++i) {
     const struct Daylight *d = &HOURS[i];
     fprintf(json, "%s\n{\"sun\":[%g,%g,%g],\"color\":[%g,%g,%g,%g],\"shade\":[%g,%g,%g],"
-            "\"haze\":[%g,%g,%g],\"exposure\":%g,\"density\":%g,\"night\":%g}",
+            "\"haze\":[%g,%g,%g],\"look\":[%g,%g,%g,%g],\"night\":%g}",
             i ? "," : "", (double)d->sun[0], (double)d->sun[1], (double)d->sun[2],
             (double)d->color[0], (double)d->color[1], (double)d->color[2],
             (double)d->color[3], (double)d->shade[0], (double)d->shade[1],
             (double)d->shade[2], (double)d->haze[0], (double)d->haze[1],
-            (double)d->haze[2], (double)d->look[0], (double)d->look[3], (double)d->night);
+            (double)d->haze[2], (double)d->look[0], (double)d->look[1], (double)d->look[2],
+            (double)d->look[3], (double)d->night);
   }
-  fprintf(json, "],\n\"field\":{\"west\":%g,\"north\":%g,\"cell\":%g,\"nx\":%u,\"nz\":%u}\n}\n",
+  const ObsPostSettings *p = &postSettings;
+  fprintf(json, "],\n\"look\":{\"ambient\":%g,\"saturation\":%g,\"bloom\":%g,\"vignette\":%g,"
+          "\"grain\":%g,\"occlusion\":%g,\"aperture\":%g,\"max_blur\":%g,\"fov\":%g,"
+          "\"softness\":[%g,%g,%g]},\n\"grass\":{\"height\":%g,\"width\":%g,\"wind\":[%g,%g],\"reach\":%g",
+          (double)CTX_LIGHTING(&context)->ambientIntensity, (double)p->saturation,
+          (double)p->bloom, (double)p->vignette, (double)p->grain, (double)p->occlusion,
+          (double)museum.aperture, (double)dofSettings.max_blur, (double)camera.fov,
+          (double)SOFTNESS[0], (double)SOFTNESS[1], (double)SOFTNESS[2], (double)BLADE_HEIGHT,
+          (double)BLADE_WIDTH, (double)WIND_WAY[0], (double)WIND_WAY[1], (double)VISITOR_REACH);
+  fprintf(json, "},\n\"field\":{\"west\":%g,\"north\":%g,\"cell\":%g,\"nx\":%u,\"nz\":%u}\n}\n",
           (double)FIELD_WEST, (double)FIELD_NORTH, (double)FIELD_CELL, FIELD_NX, FIELD_NZ);
   snprintf(path, sizeof(path), "%s/field.f32", dir);
   FILE *field = fopen(path, "wb");
