@@ -1,5 +1,6 @@
 /// museum_panel — push buttons standing next to the exhibits
 #pragma once
+#include "mesh_links.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -36,3 +37,5 @@ int obs_panel_count(void);
 const ObsPanelButton *obs_panel_button(int index);
 void obs_panel_position(int index, float out[3]);
 void obs_panel_clear(void);
+/* Keeps button caps true while the scene is edited. */
+void obs_panel_link(ObsMeshLinks *links);

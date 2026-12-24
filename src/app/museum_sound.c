@@ -11,7 +11,7 @@
 static struct {
   bool ready;
   ObsFoleySeed seed;
-  ObsVoice breeze[3], crickets, room, flame, hum;
+  ObsVoice breeze[3], crickets, room, flame, coals, hum, music, engine;
   float next_bird, eased_wind;
   float right[2]; /* of the listener, on the ground */
 } sound;
@@ -60,6 +60,8 @@ void obs_museum_sound_init(const ObsMuseumPlaces *places) {
   sound.crickets = loop_at(places->crickets, 6.0f);
   obs_foley_flame((ObsFoleySeed){9u}, s_mono, LOOP_FRAMES);
   sound.flame = loop_at(places->flame, 1.2f);
+  obs_foley_flame((ObsFoleySeed){23u}, s_mono, LOOP_FRAMES);
+  sound.coals = loop_at(places->coals, 0.9f);
   obs_foley_room((ObsFoleySeed){3u}, s_mono, LOOP_FRAMES);
   sound.room = loop_at(NULL, 1.0f);
   sound.next_bird = 4.0f;
@@ -69,7 +71,7 @@ void obs_museum_sound_shutdown(void) {
   if (sound.ready)
     obs_spatial_shutdown();
   sound.ready = false;
-  sound.hum = 0;
+  sound.hum = sound.music = sound.engine = 0;
 }
 
 /// Ambience
@@ -88,8 +90,12 @@ void obs_museum_sound_update(const ObsMuseumScene *s, float dt) {
   for (int i = 0; i < 3; ++i)
     obs_voice_set(sound.breeze[i], 0.25f + 1.9f * w * w,
                   pitch[i] * (0.82f + 0.45f * w));
-  obs_voice_set(sound.crickets, 0.9f * s->night, 1.0f);
+  /* Dolbear's law: crickets count the degrees. */
+  const float degrees = obs_spatial_air().temperature;
+  const float haste = fminf(fmaxf((7.2f * degrees - 32.0f) / 112.0f, 0.35f), 1.8f);
+  obs_voice_set(sound.crickets, 0.9f * s->night, 1.0f + 0.5f * (haste - 1.0f));
   obs_voice_set(sound.flame, 1.1f * s->flame, 1.0f);
+  obs_voice_set(sound.coals, 0.8f * s->embers, 0.85f + 0.3f * s->embers);
   obs_voice_set(sound.room, 0.16f * (1.0f - s->outside), 1.0f);
 
   sound.next_bird -= dt * (1.0f - s->night);
@@ -108,9 +114,11 @@ void obs_museum_sound_update(const ObsMuseumScene *s, float dt) {
 /// Events
 
 void obs_museum_sound_character(const ObsCharacterEvent *e,
-                                const ObsCharacterView *view) {
+                                const ObsCharacterView *view,
+                                const ObsGround *ground) {
   if (!sound.ready)
     return;
+  const ObsAir air = obs_spatial_air();
   /* Feet sit slightly to each side, so a walk sways between the ears. */
   const float side = e->type == OBS_CHARACTER_FOOTSTEP
                          ? (e->foot ? 0.11f : -0.11f) : 0.0f;
@@ -120,30 +128,32 @@ void obs_museum_sound_character(const ObsCharacterEvent *e,
   uint32_t n = 0;
   switch (e->type) {
   case OBS_CHARACTER_FOOTSTEP:
-    n = obs_foley_step(e->surface, e->intensity, &sound.seed, s_mono);
+    n = obs_foley_step(ground, &air, e->intensity, &sound.seed, s_mono);
     break;
   case OBS_CHARACTER_JUMP:
-    n = obs_foley_jump(e->surface, &sound.seed, s_mono);
+    n = obs_foley_jump(ground, &air, &sound.seed, s_mono);
     break;
   case OBS_CHARACTER_LAND:
-    n = obs_foley_land(e->surface, e->intensity, &sound.seed, s_mono);
+    n = obs_foley_land(ground, &air, e->intensity, &sound.seed, s_mono);
     break;
   }
   emit(n, at, 0.85f, 1.7f, 0.8f);
 }
 
-void obs_museum_sound_impact(ObsSurface surface, float speed, float size,
-                             const float at[3]) {
-  if (sound.ready)
-    emit(obs_foley_impact(surface, speed, size, &sound.seed, s_mono), at, 0.9f,
-         1.5f, 1.0f);
+void obs_museum_sound_hit(const ObsGround *struck, const ObsBody *striker,
+                          float speed, const float at[3]) {
+  if (!sound.ready)
+    return;
+  const ObsAir air = obs_spatial_air();
+  emit(obs_foley_hit(struck, striker, &air, speed, &sound.seed, s_mono), at, 0.9f,
+       1.5f, 1.0f);
 }
 
-void obs_museum_sound_bar(ObsSurface material, float hz, float force,
+void obs_museum_sound_bar(const ObsMatter *matter, float hz, float force,
                           const float at[3]) {
   if (sound.ready)
-    emit(obs_foley_bar(material, hz, force, &sound.seed, s_mono), at, 0.8f,
-         2.2f, 1.2f);
+    emit(obs_foley_bar(matter, hz, force, &sound.seed, s_mono), at, 0.8f, 2.2f,
+         1.2f);
 }
 
 void obs_museum_sound_button(bool down, const float at[3]) {
@@ -151,9 +161,12 @@ void obs_museum_sound_button(bool down, const float at[3]) {
     emit(obs_foley_button(down, &sound.seed, s_mono), at, 0.8f, 1.2f, 0.6f);
 }
 
-void obs_museum_sound_throw(void) {
-  if (sound.ready)
-    emit(obs_foley_whoosh(0.6f, &sound.seed, s_mono), NULL, 0.35f, 1.0f, 0.2f);
+void obs_museum_sound_throw(float speed, float size) {
+  if (!sound.ready)
+    return;
+  const ObsAir air = obs_spatial_air();
+  emit(obs_foley_flight(speed, size, &air, &sound.seed, s_mono), NULL, 0.45f, 1.0f,
+       0.2f);
 }
 
 void obs_museum_sound_swell(float hz) {
@@ -189,4 +202,35 @@ void obs_museum_sound_hum(bool on, const float at[3]) {
     sound.hum = obs_voice_play(s_mono, LOOP_FRAMES, &d);
   }
   obs_voice_move(sound.hum, at);
+}
+
+static bool silence(bool on, ObsVoice *voice) {
+  if (!on && *voice) {
+    obs_voice_stop(*voice);
+    *voice = 0;
+  }
+  return !on || !sound.ready;
+}
+
+void obs_museum_sound_music(bool on, const float at[3]) {
+  if (silence(on, &sound.music) || sound.music)
+    return;
+  obs_foley_groove((ObsFoleySeed){41u}, s_mono, LOOP_FRAMES);
+  sound.music = loop_at(at, 1.8f);
+  obs_voice_set(sound.music, 0.9f, 1.0f);
+}
+
+void obs_museum_sound_engine(bool on, float rev, const float at[3]) {
+  if (!on && rev > -0.95f && sound.engine) { /* coughing out */
+    obs_voice_set(sound.engine, 1.0f + rev, fmaxf(1.0f + 0.6f * rev, 0.3f));
+    return;
+  }
+  if (silence(on, &sound.engine))
+    return;
+  if (!sound.engine) {
+    obs_foley_engine((ObsFoleySeed){77u}, s_mono, LOOP_FRAMES);
+    sound.engine = loop_at(at, 2.6f);
+  }
+  const float r = fmaxf(rev, -0.3f);
+  obs_voice_set(sound.engine, 0.75f + 0.5f * fmaxf(r, 0.0f), 1.0f + 0.95f * r);
 }

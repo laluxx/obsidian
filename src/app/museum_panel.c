@@ -11,7 +11,7 @@
 #include <math.h>
 #include <string.h>
 
-#define MAX_BUTTONS 128
+#define MAX_BUTTONS 384
 #define ARM_REACH 3.6f
 #define CAP 0.030f     /* button radius */
 #define SPACING 0.095f
@@ -184,3 +184,8 @@ void obs_panel_position(int index, float out[3]) {
 }
 
 void obs_panel_clear(void) { memset(&panel, 0, sizeof(panel)); }
+
+void obs_panel_link(ObsMeshLinks *links) {
+  for (int i = 0; i < panel.count; ++i)
+    (void)obs_mesh_links_add(links, scene, &panel.buttons[i].mesh);
+}
