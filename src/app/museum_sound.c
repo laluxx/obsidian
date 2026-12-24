@@ -38,11 +38,16 @@ static void emit(uint32_t frames, const float at[3], float gain, float reach,
   (void)obs_voice_play(s_mono, frames, &d);
 }
 
-static ObsVoice loop_at(const float at[3], float reach) {
-  ObsVoiceDesc d = {.loop = true, .reach = reach, .local = !at, .reverb = -1.0f};
+static ObsVoice loop_wide(const float at[3], float reach, float spread) {
+  ObsVoiceDesc d = {.loop = true, .reach = reach, .local = !at, .reverb = -1.0f,
+                    .spread = spread};
   for (int a = 0; at && a < 3; ++a)
     d.position[a] = at[a];
   return obs_voice_play(s_mono, LOOP_FRAMES, &d);
+}
+
+static ObsVoice loop_at(const float at[3], float reach) {
+  return loop_wide(at, reach, 0.0f);
 }
 
 /// Lifecycle
@@ -54,7 +59,7 @@ void obs_museum_sound_init(const ObsMuseumPlaces *places) {
     return;
   for (int i = 0; i < 3; ++i) {
     obs_foley_wind((ObsFoleySeed){17u + 31u * (uint32_t)i}, s_mono, LOOP_FRAMES);
-    sound.breeze[i] = loop_at(places->breeze[i], 7.0f);
+    sound.breeze[i] = loop_wide(places->breeze[i], 7.0f, 0.85f);
   }
   obs_foley_crickets((ObsFoleySeed){5u}, s_mono, LOOP_FRAMES);
   sound.crickets = loop_at(places->crickets, 6.0f);
