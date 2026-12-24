@@ -54,6 +54,7 @@ struct Panel {
 
 typedef struct {
   int selected_mesh_index; // -1 = nothing selected
+  bool show_world;         // the scene's light and lens, not the selection
   bool show_aabb;
   bool aabb_full_lines;
   bool aabb_use_mesh_color;

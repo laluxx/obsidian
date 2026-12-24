@@ -48,6 +48,24 @@ void obs_set_editor_enabled(bool enabled);
 bool obs_editor_enabled(void);
 bool obs_register_editor_commands(void);
 
+/* An application that is played and edited in one window. While playing, it owns
+ * the camera and all input, and the editor neither draws nor listens; while
+ * editing, physics stands still. Escape enters play mode from the editor; the
+ * application decides how to leave it. Call obs_play_mode_enable() once, after
+ * the editor frames exist; it starts out playing. */
+void obs_play_mode_enable(void (*changed)(bool playing));
+bool obs_play_mode_available(void);
+void obs_set_playing(bool playing);
+/* Whether Escape went down while playing since the last call; a tap shorter
+ * than a frame counts too. */
+bool obs_play_escape_take(void);
+void obs_play_escape_note(void);
+bool obs_playing(void);
+/* Before initWindow(): leave compiling the editor's Monad modules, which takes
+ * seconds, until play mode is first left. Meanwhile obs_editor_opening(). */
+void obs_defer_editor_boot(void);
+bool obs_editor_opening(void);
+
 void beginFrame();
 void endFrame();
 

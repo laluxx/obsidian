@@ -286,10 +286,12 @@ void physics_set_transform(Mesh* m) {
 
     JPH_RVec3 jph_pos = {m->model[3][0], m->model[3][1], m->model[3][2]};
 
-    vec3 euler;
-    glm_euler_angles(m->model, euler);
+    mat4 rotation;
+    vec3 scale;
     versor q;
-    glm_euler_xyz_quat(euler, q);
+    glm_decompose_rs(m->model, rotation, scale);
+    glm_mat4_quat(rotation, q);
+    glm_quat_normalize(q);
     JPH_Quat jph_rot = {q[0], q[1], q[2], q[3]};
 
     // Teleport the rigid body to the new position
@@ -562,6 +564,11 @@ int64_t physics_body_token(void *candidate) {
     return body ? body->token : 0;
 }
 
+uint32_t physics_body_id(void *candidate) {
+    PhysicsScriptBody *body = script_body_lookup(candidate);
+    return body ? (uint32_t)body->id : 0;
+}
+
 void *physics_body_from_token(int64_t token) {
     if (token <= 0) return NULL;
     for (PhysicsScriptBody *body = script_bodies; body; body = body->next)
@@ -681,7 +688,8 @@ bool physics_body_set_active(void *candidate, bool active) {
 
 static bool cast_ray(const float origin[3], const float direction[3],
                      float max_distance, float *distance,
-                     float position[3], ObsSurface *surface) {
+                     float position[3], ObsSurface *surface,
+                     uint32_t *body_id) {
     if (!physics_system || !origin || !direction || !distance || !position ||
         !isfinite(max_distance) || max_distance <= 0.0f ||
         !isfinite(origin[0]) || !isfinite(origin[1]) ||
@@ -708,6 +716,7 @@ static bool cast_ray(const float origin[3], const float direction[3],
     position[0] = origin[0] + ray.x * hit.fraction;
     position[1] = origin[1] + ray.y * hit.fraction;
     position[2] = origin[2] + ray.z * hit.fraction;
+    if (body_id) *body_id = hit.bodyID;
     if (surface) {
         const uint64_t tag = JPH_BodyInterface_GetUserData(
             JPH_PhysicsSystem_GetBodyInterface(physics_system), hit.bodyID);
@@ -719,14 +728,23 @@ static bool cast_ray(const float origin[3], const float direction[3],
 bool physics_raycast(const float origin[3], const float direction[3],
                      float max_distance, float *distance,
                      float position[3]) {
-    return cast_ray(origin, direction, max_distance, distance, position, NULL);
+    return cast_ray(origin, direction, max_distance, distance, position, NULL,
+                    NULL);
 }
 
 bool physics_raycast_surface(const float origin[3], const float direction[3],
                              float max_distance, ObsSurface *surface) {
     float distance, position[3];
     return surface && cast_ray(origin, direction, max_distance, &distance,
-                               position, surface);
+                               position, surface, NULL);
+}
+
+bool physics_raycast_body(const float origin[3], const float direction[3],
+                          float max_distance, uint32_t *body_id,
+                          ObsSurface *surface) {
+    float distance, position[3];
+    return body_id && surface && cast_ray(origin, direction, max_distance, &distance,
+                                          position, surface, body_id);
 }
 
 bool physics_mesh_set_surface(Mesh *mesh, ObsSurface surface) {
@@ -762,34 +780,34 @@ bool physics_point_overlap_count(const float point[3], uint64_t *count) {
 
 JPH_PhysicsSystem *physics_internal_system(void) { return physics_system; }
 
-static bool add_static_shape(JPH_Shape *shape, const float position[3],
-                             const float rotation[4], ObsSurface surface) {
-    if (!shape) return false;
+/* Returns 0 on failure, as Mesh.physics_body_id does. */
+static JPH_BodyID add_static_shape(JPH_Shape *shape, const float position[3],
+                                   const float rotation[4], ObsSurface surface) {
+    if (!shape) return 0;
     const JPH_RVec3 pos = {position[0], position[1], position[2]};
     const JPH_Quat quat = {rotation[0], rotation[1], rotation[2], rotation[3]};
     JPH_BodyCreationSettings *settings = JPH_BodyCreationSettings_Create3(
         shape, &pos, &quat, JPH_MotionType_Static, OBJ_LAYER_NON_MOVING);
-    bool added = false;
+    JPH_BodyID body = 0;
     if (settings) {
         JPH_BodyCreationSettings_SetFriction(settings, 0.7f);
         JPH_BodyCreationSettings_SetUserData(settings, (uint64_t)surface);
-        added = JPH_BodyInterface_CreateAndAddBody(
-                    JPH_PhysicsSystem_GetBodyInterface(physics_system),
-                    settings, JPH_Activation_DontActivate) !=
-                UINT32_MAX /* cInvalidBodyID */;
+        body = JPH_BodyInterface_CreateAndAddBody(
+            JPH_PhysicsSystem_GetBodyInterface(physics_system), settings,
+            JPH_Activation_DontActivate);
+        if (body == UINT32_MAX /* cInvalidBodyID */) body = 0;
         JPH_BodyCreationSettings_Destroy(settings);
     }
     JPH_Shape_Destroy(shape);
-    return added;
+    return body;
 }
 
-bool physics_static_box_create(const float center[3],
-                               const float half_extent[3],
-                               const float rotation[4], ObsSurface surface) {
+static JPH_BodyID add_static_box(const float center[3], const float half_extent[3],
+                                 const float rotation[4], ObsSurface surface) {
     if (!physics_system || !center || !half_extent ||
         !(half_extent[0] > 0.0f) || !(half_extent[1] > 0.0f) ||
         !(half_extent[2] > 0.0f))
-        return false;
+        return 0;
     const float identity[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     const JPH_Vec3 half = {half_extent[0], half_extent[1], half_extent[2]};
     /* Jolt rejects boxes thinner than their convex radius. */
@@ -797,6 +815,31 @@ bool physics_static_box_create(const float center[3],
     const float radius = fminf(JPH_DEFAULT_CONVEX_RADIUS, thinnest * 0.5f);
     return add_static_shape((JPH_Shape *)JPH_BoxShape_Create(&half, radius),
                             center, rotation ? rotation : identity, surface);
+}
+
+bool physics_static_box_create(const float center[3],
+                               const float half_extent[3],
+                               const float rotation[4], ObsSurface surface) {
+    return add_static_box(center, half_extent, rotation, surface) != 0;
+}
+
+bool physics_mesh_attach_box(Mesh *mesh, const float half_extent[3],
+                             ObsSurface surface) {
+    if (!physics_system || !mesh) return false;
+    mat4 rotation;
+    vec3 scale;
+    versor q;
+    glm_decompose_rs(mesh->model, rotation, scale);
+    glm_mat4_quat(rotation, q);
+    glm_quat_normalize(q);
+    const JPH_BodyID body = add_static_box(mesh->model[3], half_extent, q, surface);
+    if (!body) return false;
+    physics_destroy_body(mesh);
+    mesh->physics_body_id = body;
+    mesh->collider_type = 1;
+    mesh->mass = 0.0f;
+    mesh->friction = 0.7f;
+    return true;
 }
 
 bool physics_static_mesh_create(const float (*vertices)[3],
@@ -823,5 +866,5 @@ bool physics_static_mesh_create(const float (*vertices)[3],
     JPH_Shape *shape = (JPH_Shape *)JPH_MeshShapeSettings_CreateShape(settings);
     JPH_ShapeSettings_Destroy((JPH_ShapeSettings *)settings);
     const float origin[3] = {0}, identity[4] = {0.0f, 0.0f, 0.0f, 1.0f};
-    return add_static_shape(shape, origin, identity, surface);
+    return add_static_shape(shape, origin, identity, surface) != 0;
 }

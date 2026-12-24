@@ -42,6 +42,7 @@ bool physics_body_is_active(void *body, bool *active);
 bool physics_body_set_active(void *body, bool active);
 uint64_t physics_body_epoch(void);
 int64_t physics_body_token(void *body);
+uint32_t physics_body_id(void *body); /* 0 when it no longer exists */
 void *physics_body_from_token(int64_t token);
 bool physics_raycast(const float origin[3], const float direction[3],
                      float max_distance, float *distance,
@@ -49,6 +50,10 @@ bool physics_raycast(const float origin[3], const float direction[3],
 /* Material of whatever a short ray meets; false when it meets nothing. */
 bool physics_raycast_surface(const float origin[3], const float direction[3],
                              float max_distance, ObsSurface *surface);
+/* The same, naming the body it met; see Mesh.physics_body_id. */
+bool physics_raycast_body(const float origin[3], const float direction[3],
+                          float max_distance, uint32_t *body_id,
+                          ObsSurface *surface);
 /* What a dynamic mesh is made of, for feet and falling things. */
 bool physics_mesh_set_surface(Mesh *mesh, ObsSurface surface);
 bool physics_point_overlap_count(const float point[3], uint64_t *count);
@@ -58,6 +63,9 @@ bool physics_point_overlap_count(const float point[3], uint64_t *count);
 bool physics_static_box_create(const float center[3],
                                const float half_extent[3],
                                const float rotation[4], ObsSurface surface);
+/* The same box, but fixed to a mesh: it follows edits and is deleted with it. */
+bool physics_mesh_attach_box(Mesh *mesh, const float half_extent[3],
+                             ObsSurface surface);
 bool physics_static_mesh_create(const float (*vertices)[3],
                                 uint32_t vertex_count, const uint32_t *indices,
                                 uint32_t index_count, ObsSurface surface);

@@ -1,4 +1,7 @@
 #include "editor.h"
+#include "editor_fields.h"
+#include "toolbar.h"
+#include "world_inspector.h"
 #include "add_menu.h"
 #include "animation_editor.h"
 #include "camera.h"
@@ -306,23 +309,12 @@ bool editor_scene_delete_undo(void) {
     return false;
   }
 
-  if (entry->mesh_index < scene->meshes.count)
-    scene->meshes.items[scene->meshes.count] =
-        scene->meshes.items[entry->mesh_index];
-  scene->meshes.items[entry->mesh_index] = entry->deleted_mesh;
+  scene_put_mesh(scene, entry->mesh_index, entry->deleted_mesh);
   entry->deleted_mesh = (Mesh){0};
-  ++scene->meshes.count;
-  if (entry->mesh_index + 1 < entry->original_mesh_count) {
-    for (size_t i = 0; i < scene->gltf_instance_count; ++i)
-      if (scene->gltf_instances[i].mesh_start_index == entry->mesh_index)
-        scene->gltf_instances[i].mesh_start_index =
-            entry->original_mesh_count - 1;
-  }
   if (entry->tree_before) {
     scene->tree = *entry->tree_before;
     scene_tree_bump_revision(&scene->tree);
   }
-  scene_bump_mesh_revision(scene);
   editor.inspector.selected_mesh_index = entry->selected_mesh_index;
   extern bool scene_topology_dirty;
   scene_topology_dirty = true;
@@ -465,6 +457,7 @@ static int32_t s_icon_visible = -1;
 static int32_t s_icon_hidden = -1;
 static int32_t s_icon_bone = -1;
 static int32_t s_icon_skeleton = -1;
+static int32_t s_icon_group = -1;
 static int32_t s_icon_material = -1;
 static int32_t s_icon_sdf = -1;
 static int32_t s_icon_col_cube = -1;
@@ -2443,6 +2436,8 @@ static bool editor_wants_mouse_internal(bool include_message_hover,
 
   if (s_ui_active_id != NULL && s_ui_active_id != &s_file_drag_active)
     return true; // Actively dragging UI
+  if (editor_toolbar_contains(s_ui_mx, s_ui_my))
+    return true;
   for (int i = 0; i < PANEL_COUNT; i++) {
     Panel *p = &editor.panels[i];
     if (p->t < 0.0005f)
@@ -2516,6 +2511,8 @@ void editor_mouse_move(double xpos, double ypos) {
   }
 }
 
+static float s_inspector_scroll, s_inspector_end;
+
 bool editor_scroll(double x, double y, double y_offset) {
   if (!editor.initialized || !editor.font || y_offset == 0.0)
     return false;
@@ -2546,6 +2543,11 @@ bool editor_scroll(double x, double y, double y_offset) {
     split_y = cy + ch * (1.0f - editor.inspector_fs_split);
   }
   const float fs_height = split_y - cy;
+  if (pixel_x >= px && pixel_x <= px + pw && mouse_y > split_y &&
+      mouse_y <= py + ph) {
+    s_inspector_scroll = fmaxf(0.0f, s_inspector_scroll - (float)y_offset * 48.0f);
+    return true; /* the next draw stops it at the end */
+  }
   if (pixel_x < cx || pixel_x > cx + cw || mouse_y < cy || mouse_y > split_y ||
       fs_height <= 0.0f)
     return false;
@@ -3238,6 +3240,21 @@ static void panel_draw_titlebar(Panel *p, float x, float y, float w, float h) {
       text_editor_draw_titlebar(x, y + h - TITLE_H, w, TITLE_H, (float)s_ui_mx,
                                 (float)s_ui_my);
     }
+  } else if (p->side == PANEL_RIGHT) {
+    static const char *const tabs[2] = {"Object", "World"};
+    for (int i = 0; i < 2; ++i) {
+      const bool shown = editor.inspector.show_world == (i == 1);
+      const float tab_w = measure_text_width(editor.font, tabs[i], 1.0f);
+      const bool over = ui_hovered(tx - 6.0f, y + h - TITLE_H, tab_w + 12.0f, TITLE_H);
+      if (over && s_ui_mclicked) {
+        editor.inspector.show_world = i == 1;
+        s_inspector_scroll = 0.0f;
+      }
+      text(editor.font, tabs[i], tx, ty, shown || over ? CT.text : CT.text_dim);
+      if (shown)
+        quad2D((vec2){tx, y + h - TITLE_H}, (vec2){tab_w, 2.0f}, CT.accent);
+      tx += tab_w + 24.0f;
+    }
   } else if (p->title && p->title[0] != '\0') {
     text(editor.font, p->title, tx, ty, CT.text);
   }
@@ -3597,7 +3614,7 @@ static bool field_vec4_color(float cx, float row, float col2_x, float cw,
   }
 
   float box_x = swatch_x + swatch_size + 8.0f;
-  float box_w = (cx + cw) - box_x + 8.0f;
+  float box_w = (cx + cw) - box_x;
 
   exQuad2D((vec2){box_x, box_y}, (vec2){box_w, box_h},
            (vec4){4.0f, 4.0f, 4.0f, 4.0f}, 0.0f, CT.bg_deep, CT.bg_deep);
@@ -3605,7 +3622,6 @@ static bool field_vec4_color(float cx, float row, float col2_x, float cw,
   float sec_w = box_w / 4.0f;
   Color axis_colors[4] = {CT.x_dark, CT.y_dark, CT.z_dark, CT.text_dim};
   Color axis_colors_active[4] = {CT.x, CT.y, CT.z, CT.text};
-  const char *axis_labels[4] = {"R", "G", "B", "A"};
 
   for (int i = 0; i < 4; i++) {
     float hit_x = box_x + i * sec_w;
@@ -3625,12 +3641,12 @@ static bool field_vec4_color(float cx, float row, float col2_x, float cw,
                           ? axis_colors_active[i]
                           : axis_colors[i];
 
-    float px = hit_x + 8.0f;
-    text(editor.font, axis_labels[i], px, row, label_col);
-
+    /* A stripe in the component's colour leaves room for its number. */
+    exQuad2D((vec2){hit_x + 4.0f, box_y + 3.0f}, (vec2){2.0f, box_h - 6.0f},
+             (vec4){1.0f, 1.0f, 1.0f, 1.0f}, 0.0f, label_col, label_col);
     char num[32];
-    snprintf(num, sizeof(num), "%.2f", c[i]);
-    text(editor.font, num, px + 18.0f, row, CT.text);
+    snprintf(num, sizeof(num), c[i] < 10.0f ? "%.2f" : "%.1f", c[i]);
+    text(editor.font, num, hit_x + 10.0f, row, CT.text);
   }
   return changed;
 }
@@ -3664,17 +3680,32 @@ static bool field_float(float cx, float row, float col2_x, float cw,
     draw_field_icon(cx, row, label, icon_id);
 
   char num[32];
-  snprintf(num, sizeof(num), "%.3f", *val);
+  const float size = fabsf(*val);
+  snprintf(num, sizeof(num), "%.*f",
+           size >= 100.0f                    ? 1
+           : size > 0.0f && size < 0.0995f ? 4
+                                             : 3,
+           *val);
   float text_w = measure_text_width(editor.font, num, 1.0f);
 
   float box_x = col2_x;
-  float box_w = text_w + 16.0f;
+  float box_w = (cx + cw) - box_x;
   float box_h = editor.font->ascent - editor.font->descent + 6.0f;
   float box_y = row - editor.font->descent - 3.0f;
 
   exQuad2D((vec2){box_x, box_y}, (vec2){box_w, box_h},
            (vec4){4.0f, 4.0f, 4.0f, 4.0f}, 0.0f, CT.bg_deep, CT.bg_deep);
-  text(editor.font, num, box_x + 8.0f, row, CT.text);
+  /* Within limits it reads as a slider, filled up to its value. */
+  const float share = clamp_val && max_v - min_v <= 1000.0f && max_v > min_v
+                          ? clampf((*val - min_v) / (max_v - min_v), 0.0f, 1.0f)
+                          : 0.0f;
+  if (share * box_w >= 1.0f) {
+    Color fill = CT.accent;
+    fill.a = s_ui_active_id == id ? 0.55f : 0.32f;
+    exQuad2D((vec2){box_x, box_y}, (vec2){share * box_w, box_h},
+             (vec4){4.0f, 4.0f, 4.0f, 4.0f}, 0.0f, fill, fill);
+  }
+  text(editor.font, num, box_x + box_w - text_w - 8.0f, row, CT.text);
   return changed;
 }
 
@@ -4455,6 +4486,67 @@ static void render_camera_inspector(float cx, float cy, float cw, float ch) {
     (void)obs_scene_buffer_capture_camera(obs_scene_buffer_current());
 }
 
+/// Rows for other files
+
+EditorPointer editor_pointer(void) {
+  return (EditorPointer){s_ui_mx, s_ui_my, s_ui_mclicked, s_ui_mdown, s_ui_dt};
+}
+
+bool editor_field_section(EditorFields *f, const char *label, bool *open) {
+  return begin_section(label, open, f->x, &f->row, f->width, f->step - 6.0f);
+}
+
+bool editor_field_number(EditorFields *f, const char *label, float *value,
+                         float speed, float low, float high) {
+  const bool changed =
+      field_float(f->x, f->row, f->x + f->label, f->width, label, value, speed,
+                  true, low, high, -1);
+  f->row -= f->step;
+  return changed;
+}
+
+bool editor_field_switch(EditorFields *f, const char *label, bool *value) {
+  const bool changed =
+      field_toggle(f->x, f->row, f->x + f->label, f->width, label, value, -1);
+  f->row -= f->step;
+  return changed;
+}
+
+static void on_field_picked(float r, float g, float b, float a, void *user) {
+  (void)a;
+  glm_vec3_copy((vec3){r, g, b}, user);
+}
+
+bool editor_field_color(EditorFields *f, const char *label, float *rgb) {
+  text(editor.font, label, f->x, f->row, CT.text_dim);
+  const float h = editor.font->ascent - editor.font->descent + 6.0f;
+  const float x = f->x + f->label, w = f->x + f->width - x;
+  const float y = f->row - editor.font->descent - 3.0f;
+  const float peak = fmaxf(1.0f, fmaxf(rgb[0], fmaxf(rgb[1], rgb[2])));
+  const Color shown = {rgb[0] / peak, rgb[1] / peak, rgb[2] / peak, 1.0f};
+  exQuad2D((vec2){x, y}, (vec2){w, h}, (vec4){4.0f, 4.0f, 4.0f, 4.0f}, 1.0f,
+           CT.border, shown);
+  const bool pressed = ui_hovered(x, y, w, h) && s_ui_mclicked;
+  if (pressed) {
+    static float start[4];
+    glm_vec4_copy((vec4){rgb[0], rgb[1], rgb[2], 1.0f}, start);
+    colorpicker_open(&s_color_picker, x - 10.0f,
+                     (float)context.drawExtent.height - y, start, start,
+                     on_field_picked, rgb);
+  }
+  f->row -= f->step;
+  return pressed;
+}
+
+bool editor_field_choice(EditorFields *f, const char *label, int *value,
+                         const char *const *options, int count) {
+  const bool changed =
+      field_dropdown(f->x, f->row, f->x + f->label, f->width, label, value,
+                     (const char **)options, NULL, NULL, count, -1);
+  f->row -= f->step;
+  return changed;
+}
+
 /// render_inspector_content — implementation group
 static void render_inspector_content(float cx, float cy, float cw, float ch) {
   if (obs_sdf_property_active()) {
@@ -4473,6 +4565,18 @@ static void render_inspector_content(float cx, float cy, float cw, float ch) {
   // steals the focus!
   if (s_image_viewer.visible && !s_image_viewer.window.closing) {
     render_image_inspector_content(cx, cy, cw, ch);
+    return;
+  }
+
+  if (editor.inspector.show_world) {
+    EditorFields f = {
+        .x = cx,
+        .width = cw,
+        .label = 19.0f * font_width(editor.font),
+        .row = cy + ch - PAD,
+        .step = editor.font->ascent - editor.font->descent + LH_EXTRA + 6.0f};
+    editor_world_inspector(&f);
+    s_inspector_end = f.row;
     return;
   }
 
@@ -4656,9 +4760,10 @@ static void render_inspector_content(float cx, float cy, float cw, float ch) {
       row -= lh + 6.0f;
 
       if (field_toggle(cx, row, col2_geo, cw, "Visible", &m->visible, -1)) {
-        if (m->node) {
-          scene->tree.nodes[(uint32_t)(uintptr_t)m->node].visible = m->visible;
-        }
+        const int32_t node =
+            scene_tree_find_mesh(&scene->tree, (int32_t)(m - scene->meshes.items));
+        if (node >= 0)
+          scene->tree.nodes[node].visible = m->visible;
         markMeshesSSBODirty(&context);
       }
       row -= lh + 6.0f;
@@ -5055,6 +5160,7 @@ static void render_inspector_content(float cx, float cy, float cw, float ch) {
       }
     }
   }
+  s_inspector_end = row;
 }
 
 void file_manager_refresh(void);
@@ -5595,7 +5701,18 @@ static void render_right_panel(Panel *panel, float px, float py, float pw,
 
   float insp_ch = (cy + ch) - split_y;
   if (insp_ch > 20.0f) {
-    render_inspector_content(cx, split_y, cw, insp_ch);
+    /* Rows scrolled out of view must not answer the pointer. */
+    const bool inside = ui_hovered(px, split_y, pw, insp_ch);
+    const double pointer_y = s_ui_my;
+    if (!inside)
+      s_ui_my = -100000.0;
+    s_inspector_end = split_y + s_inspector_scroll;
+    renderer2D_set_clip_rect(px, split_y, pw, insp_ch);
+    render_inspector_content(cx, split_y + s_inspector_scroll, cw, insp_ch);
+    renderer2D_clear_clip_rect();
+    s_ui_my = pointer_y;
+    const float hidden = split_y + s_inspector_scroll - s_inspector_end;
+    s_inspector_scroll = clampf(s_inspector_scroll, 0.0f, fmaxf(0.0f, hidden));
   }
 
   float fs_ch = split_y - cy;
@@ -6303,10 +6420,10 @@ static void render_hierarchy(Panel *panel, float px, float py, float pw,
   // Push root's children in reverse sibling order so first child renders first
   {
     // Collect siblings of root's first_child into a temp array
-    int32_t rev[256];
+    static int32_t rev[SCENE_TREE_MAX_NODES];
     int rev_count = 0;
     int32_t c = scene->tree.nodes[0].first_child;
-    while (c >= 0 && rev_count < 256) {
+    while (c >= 0 && rev_count < SCENE_TREE_MAX_NODES) {
       rev[rev_count++] = c;
       c = scene->tree.nodes[c].next_sibling;
     }
@@ -6448,8 +6565,7 @@ static void render_hierarchy(Panel *panel, float px, float py, float pw,
         if (strcmp(node->name, "Material") == 0) {
           tv->icon_leaf = s_icon_material;
         } else {
-          tv->icon_leaf = (node->parent == 0) ? s_icon_world
-                                              : editor.file_manager.icon_folder;
+          tv->icon_leaf = s_icon_group;
         }
       } else if (is_sdf_node) {
         if (scene->sdfs[node->sdf_index].type == SDF_TYPE_TERRAIN) {
@@ -7703,99 +7819,16 @@ bool editor_transform_begin(EditorTransformMode mode) {
   return s_grab_active;
 }
 
-// Remove a single scene tree node and compact the node array.
-// Updates all cross-references (parent, first_child, next_sibling, mesh.node).
-/// scene_tree_remove_node — implementation group
 static void scene_tree_remove_node(int node_idx) {
-  if (node_idx < 0 || node_idx >= scene->tree.count)
-    return;
-
-  // Detach from parent child list
-  int32_t p = scene->tree.nodes[node_idx].parent;
-  if (p >= 0) {
-    int32_t *cp = &scene->tree.nodes[p].first_child;
-    while (*cp >= 0 && *cp != node_idx)
-      cp = &scene->tree.nodes[*cp].next_sibling;
-    if (*cp == node_idx)
-      *cp = scene->tree.nodes[node_idx].next_sibling;
-  }
-
-  // Compact by swapping with last
-  int last = scene->tree.count - 1;
-  if (node_idx != last) {
-    scene->tree.nodes[node_idx] = scene->tree.nodes[last];
-    for (int j = 0; j < scene->tree.count; j++) {
-      if (scene->tree.nodes[j].first_child == last)
-        scene->tree.nodes[j].first_child = node_idx;
-      if (scene->tree.nodes[j].next_sibling == last)
-        scene->tree.nodes[j].next_sibling = node_idx;
-    }
-    if (scene->tree.nodes[node_idx].mesh_index >= 0 &&
-        scene->tree.nodes[node_idx].mesh_index < (int)scene->meshes.count)
-      scene->meshes.items[scene->tree.nodes[node_idx].mesh_index].node =
-          (void *)(uintptr_t)node_idx;
-  }
-  scene->tree.count--;
-  scene_tree_bump_revision(&scene->tree);
+  scene_tree_remove(&scene->tree, node_idx);
 }
 
-// Remove a single mesh by index and compact the mesh array.
-// Updates scene tree nodes and gltf instance ranges that reference meshes
-// above the removed index.
+// Remove a single mesh by index and free what it owns.
 static void scene_remove_mesh(int mi) {
   if (mi < 0 || mi >= (int)scene->meshes.count)
     return;
-
-  mesh_destroy(VK_NULL_HANDLE, &scene->meshes.items[mi]);
-
-  int last_mi = (int)scene->meshes.count - 1;
-  if (mi != last_mi) {
-    scene->meshes.items[mi] = scene->meshes.items[last_mi];
-    // Fix scene tree node pointing to last_mi
-    for (int i = 0; i < scene->tree.count; i++) {
-      if (scene->tree.nodes[i].mesh_index == last_mi) {
-        scene->tree.nodes[i].mesh_index = mi;
-        scene->meshes.items[mi].node = (void *)(uintptr_t)i;
-        break;
-      }
-    }
-    // Fix gltf instance ranges: any instance whose range covered last_mi
-    // must have its start shifted down if last_mi was before mi in its range,
-    // or simply have the range end shrunk — the swap-with-last means last_mi
-    // is now at mi so we fix any instance that started at last_mi.
-    for (size_t g = 0; g < scene->gltf_instance_count; g++) {
-      GLTFInstance *inst = &scene->gltf_instances[g];
-      if ((int)inst->mesh_start_index == last_mi)
-        inst->mesh_start_index = (uint32_t)mi;
-    }
-  }
-  scene->meshes.count--;
-  scene_bump_mesh_revision(scene);
-}
-
-static void scene_remove_mesh_preserving(int mi) {
-  if (mi < 0 || mi >= (int)scene->meshes.count)
-    return;
-
-  int last_mi = (int)scene->meshes.count - 1;
-  if (mi != last_mi) {
-    scene->meshes.items[mi] = scene->meshes.items[last_mi];
-    for (int i = 0; i < scene->tree.count; i++) {
-      if (scene->tree.nodes[i].mesh_index == last_mi) {
-        scene->tree.nodes[i].mesh_index = mi;
-        scene->meshes.items[mi].node = (void *)(uintptr_t)i;
-        break;
-      }
-    }
-    for (size_t g = 0; g < scene->gltf_instance_count; g++) {
-      GLTFInstance *inst = &scene->gltf_instances[g];
-      if ((int)inst->mesh_start_index == last_mi)
-        inst->mesh_start_index = (uint32_t)mi;
-    }
-  }
-  scene->meshes.items[last_mi] = (Mesh){0};
-  scene->meshes.count--;
-  scene_bump_mesh_revision(scene);
+  Mesh taken = scene_take_mesh(scene, (size_t)mi);
+  mesh_destroy(VK_NULL_HANDLE, &taken);
 }
 
 // Remove a GLTFInstance by index and compact the instance array.
@@ -7810,62 +7843,20 @@ static void scene_remove_gltf_instance(int gi) {
   scene_bump_gltf_revision(scene);
 }
 
-// Delete all tree nodes whose mesh_index falls in [start, start+count).
-static void scene_tree_remove_mesh_range(int start, int count) {
-  for (int m = start; m < start + count; m++) {
-    for (int i = 0; i < scene->tree.count; i++) {
-      if (scene->tree.nodes[i].mesh_index == m) {
-        scene_tree_remove_node(i);
-        // scene_tree_remove_node compacts — re-check index i
-        i--;
-        break;
-      }
-    }
-  }
-}
-
-// Delete the root group node for a GLTF instance (parent == 0, no mesh).
-static void scene_tree_remove_gltf_root(int mesh_start) {
-  // Find the group node whose first_child's mesh_index == mesh_start
-  for (int i = 0; i < scene->tree.count; i++) {
-    SceneNode *n = &scene->tree.nodes[i];
-    if (n->mesh_index >= 0)
-      continue; // must be a group
-    // Check if any direct child has mesh_index == mesh_start
-    int32_t c = n->first_child;
-    while (c >= 0) {
-      if (scene->tree.nodes[c].mesh_index == mesh_start) {
-        scene_tree_remove_node(i);
-        return;
-      }
-      c = scene->tree.nodes[c].next_sibling;
-    }
-  }
-}
-
 static void delete_gltf_instance(GLTFInstance *inst) {
-  int start = (int)inst->mesh_start_index;
-  int count = (int)inst->mesh_count;
-  int gi = (int)(inst - scene->gltf_instances);
+  const int start = (int)inst->mesh_start_index;
+  const int count = (int)inst->mesh_count;
 
-  // Remove all tree nodes for meshes in this instance
-  scene_tree_remove_mesh_range(start, count);
-
-  // Remove the root group node
-  scene_tree_remove_gltf_root(start);
+  // The whole branch goes, from the file's own row down.
+  int32_t row = count ? scene_tree_find_mesh(&scene->tree, start) : -1;
+  if (row > 0 && scene->tree.nodes[row].parent > 0)
+    row = scene->tree.nodes[row].parent;
+  scene_tree_remove_node(row);
 
   // Remove the instance record first so mesh indices are still valid
-  scene_remove_gltf_instance(gi);
-
-  // Remove all meshes back-to-front to keep indices stable during removal
-  // After each removal the last mesh swaps into the removed slot, so we
-  // always remove from the top of the range downwards.
-  for (int i = 0; i < count; i++) {
-    // The range [start, start+count-i) still holds our meshes.
-    // Remove the last one in the range each iteration.
-    int target = start + count - 1 - i;
-    scene_remove_mesh(target);
-  }
+  scene_remove_gltf_instance((int)(inst - scene->gltf_instances));
+  for (int i = count - 1; i >= 0; --i)
+    scene_remove_mesh(start + i);
 }
 
 static void editor_duplicate_snapshot_clear(EditorPendingDuplicate *snapshot) {
@@ -8549,7 +8540,6 @@ static void delete_selected_mesh(void) {
     m->mass = 0.0f;
     m->friction = 0.0f;
     m->restitution = 0.0f;
-    m->physics_body_id = 0;
     extern void physics_destroy_body(Mesh * m);
     physics_destroy_body(m);
     (void)editor_set_inspector_mode("default");
@@ -8580,8 +8570,8 @@ static void delete_selected_mesh(void) {
     m->emissiveStrength = 0.0f;
     m->wireframe = true;
     // Remove the Material child node from the scene tree
-    if (m->node) {
-      int32_t mesh_node_idx = (int32_t)(uintptr_t)m->node;
+    const int32_t mesh_node_idx = scene_tree_find_mesh(&scene->tree, mi);
+    if (mesh_node_idx >= 0) {
       int32_t c = scene->tree.nodes[mesh_node_idx].first_child;
       while (c >= 0) {
         if (strcmp(scene->tree.nodes[c].name, "Material") == 0) {
@@ -8654,14 +8644,12 @@ static void delete_selected_mesh(void) {
     deletion.original_mesh_count = scene->meshes.count;
     deletion.previous_mesh_revision = scene->mesh_revision;
     deletion.selected_mesh_index = mi;
-    deletion.deleted_mesh = scene->meshes.items[mi];
   }
 
   if (inst && inst->mesh_count == 1) {
     delete_gltf_instance(inst);
     message(MSG_SUCCESS, "GLTF deleted");
   } else if (inst && inst->mesh_count > 1) {
-    inst->mesh_count--;
     for (int i = 0; i < scene->tree.count; i++) {
       if (scene->tree.nodes[i].mesh_index == mi) {
         scene_tree_remove_node(i);
@@ -8678,7 +8666,7 @@ static void delete_selected_mesh(void) {
       }
     }
     if (deletion.tree_before)
-      scene_remove_mesh_preserving(mi);
+      deletion.deleted_mesh = scene_take_mesh(scene, (size_t)mi);
     else
       scene_remove_mesh(mi);
     message(MSG_SUCCESS, "Mesh deleted");
@@ -9129,7 +9117,7 @@ void editor_init(void) {
 
   // ── Sub-states ────────────────────────────────────────────────────────
   editor.inspector.selected_mesh_index = -1;
-  editor.inspector.show_aabb = true;
+  editor.inspector.show_aabb = false; /* the outline shows what is selected */
   editor.inspector.aabb_full_lines = false;
   editor.inspector.aabb_use_mesh_color = true;
   editor.inspector.aabb_color[0] = CT.bound.r;
@@ -9179,6 +9167,9 @@ void editor_init(void) {
       &context, "./assets/blender-icons/sphere.svg", 16, 16);
   s_icon_col_capsule = texture_pool_add_svg(
       &context, "./assets/blender-icons/mesh_capsule.svg", 16, 16);
+  editor_toolbar_init();
+  s_icon_group = texture_pool_add_svg(
+      &context, "./assets/blender-icons/outliner_collection.svg", 16, 16);
   s_icon_camera =
       texture_pool_add_svg(&context, "./assets/icons/Camera3D.svg", 16, 16);
 
@@ -9869,6 +9860,9 @@ void editor_render(void) {
     selection_stack[top++] = (SelectionDrawNode){root_child, false, true};
     root_child = scene->tree.nodes[root_child].next_sibling;
   }
+  for (size_t i = 0; i < scene->meshes.count; ++i)
+    scene->meshes.items[i].outlined =
+        (int)i == editor.inspector.selected_mesh_index;
   Color selection_border = {1.0f, 0.38f, 0.04f, 1.0f};
   Color selection_fill = {1.0f, 0.38f, 0.04f, 0.16f};
   EditorScreenBounds selection_bounds = {0};
@@ -9882,6 +9876,8 @@ void editor_render(void) {
     bool visible = entry.visible_ancestor && node->visible;
     if (selected && visible &&
         (node->mesh_index >= 0 || node->sdf_index >= 0)) {
+      if (node->mesh_index >= 0 && node->mesh_index < (int)scene->meshes.count)
+        scene->meshes.items[node->mesh_index].outlined = true;
       EditorScreenBounds item_bounds = editor_scene_node_screen_bounds(node);
       if (item_bounds.valid) {
         if (!selection_bounds.valid) {
@@ -9953,6 +9949,8 @@ void editor_render(void) {
                1.0f, (Color){0.20f, 0.62f, 1.0f, 1.0f},
                (Color){0.20f, 0.62f, 1.0f, 0.18f});
   }
+
+  editor_toolbar_render(editor.font);
 
   // Explicit Z-order: render BOTTOM panel last so it sits on top of the side
   // panels
