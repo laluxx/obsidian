@@ -1,0 +1,19 @@
+{
+  "name": "obsidian-web",
+  "private": true,
+  "type": "module",
+  "description": "WebGL 2 edition of the Obsidian museum",
+  "scripts": { "build": "node tools/build.mjs" },
+  "dependencies": {
+    "jolt-physics": "1.1.2",
+    "three": "0.188.0"
+  },
+  "devDependencies": {
+    "@gltf-transform/core": "4.5.1",
+    "@gltf-transform/extensions": "4.5.1",
+    "@gltf-transform/functions": "4.5.1",
+    "esbuild": "0.28.2",
+    "meshoptimizer": "1.3.0",
+    "sharp": "0.35.6"
+  }
+}

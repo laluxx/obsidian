@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Obsidian: a walk through the engine</title>
+<meta name="description" content="A museum you can walk through, built with the Obsidian engine and shown here in WebGL 2.">
+<meta property="og:title" content="Obsidian: a walk through the engine">
+<meta property="og:description" content="A museum you can walk through, built with a C23 and Vulkan engine and shown here in WebGL 2.">
+<meta property="og:image" content="https://laluxx.github.io/obsidian/preview.jpg">
+<meta name="theme-color" content="#1b1c1b">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 2 28 11 24 29 7 28 3 12z' fill='%231b1c1b'/%3E%3Cpath d='M16 2 19 15 28 11zM19 15 7 28 24 29z' fill='%23ff5a1f' fill-opacity='.75'/%3E%3C/svg%3E">
+<!--PRELOAD-->
+<style>
+  :root { --paper: #f3f0ea; --ink: #1b1c1b; --ember: #ff5a1f; font: 16px/1.45 "Noto Sans", system-ui, sans-serif; color: var(--paper); }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; overflow: hidden; background: var(--ink); }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; outline: none; touch-action: none; opacity: 0; transition: opacity .9s; }
+  .ready canvas { opacity: 1; }
+  a { color: inherit; text-underline-offset: .2em; }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--ember); outline-offset: 3px; }
+
+  #door { position: fixed; inset: 0; display: grid; align-content: end; padding: clamp(1.25rem, 5vw, 4rem); gap: 1rem;
+    background: linear-gradient(to top, rgb(20 21 20 / .82), rgb(20 21 20 / .30) 46%, transparent 78%); transition: opacity .35s, visibility .35s; }
+  .inside #door { opacity: 0; visibility: hidden; pointer-events: none; }
+  h1 { font-size: clamp(2.6rem, 9vw, 5.5rem); font-weight: 400; line-height: 1; letter-spacing: -.02em; }
+  #door p { max-width: 34rem; text-wrap: pretty; }
+  #enter { justify-self: start; background: var(--paper); color: var(--ink); padding: .8em 1.7em; font-size: 1.05rem; min-width: 9.5em; }
+  #enter:hover { background: #fff; }
+  #enter:disabled { background: rgb(243 240 234 / .25); color: var(--paper); cursor: default; }
+  #track { height: 2px; background: rgb(255 255 255 / .2); max-width: 34rem; transition: opacity .5s; }
+  .ready #track { opacity: 0; }
+  #bar { height: 100%; background: var(--ember); transform: scaleX(0); transform-origin: left; }
+  #small { font-size: .85rem; opacity: .85; }
+
+  .hud { visibility: hidden; }
+  .inside .hud { visibility: visible; }
+  #reticle { position: fixed; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px; border-radius: 50%; background: rgb(255 255 255 / .75); transition: transform .12s, background .12s; pointer-events: none; }
+  #reticle.on { transform: scale(2.2); background: var(--ember); }
+  #label { position: fixed; left: 50%; top: calc(50% + 1.4rem); transform: translateX(-50%); font-size: .95rem; text-shadow: 0 1px 5px #000a; pointer-events: none; white-space: nowrap; }
+  #caption { position: fixed; left: clamp(1rem, 4vw, 2.5rem); bottom: clamp(1rem, 4vw, 2.2rem); max-width: min(26rem, 78vw); padding: .8rem 1rem; background: rgb(24 25 24 / .62); opacity: 0; transition: opacity .3s; pointer-events: none; }
+  #caption.on { opacity: 1; }
+  #title { font-size: 1.15rem; }
+  #note { font-size: .92rem; opacity: .9; text-wrap: pretty; }
+  #hint { position: fixed; left: 50%; top: 18%; transform: translateX(-50%); width: max-content; max-width: 88vw; text-align: center; padding: .5rem .9rem; background: rgb(24 25 24 / .62); opacity: 0; transition: opacity .3s; pointer-events: none; }
+  #hint.on { opacity: 1; }
+  #tools { position: fixed; right: max(.6rem, env(safe-area-inset-right)); top: max(.5rem, env(safe-area-inset-top)); display: flex; }
+  #tools button { padding: .6rem .7rem; font-size: .85rem; text-shadow: 0 1px 4px #000a; }
+  #pause { display: none; }
+  @media (pointer: coarse) { #reticle, .mouse { display: none; } .inside #pause { display: block; } }
+  @media (pointer: fine) { .finger { display: none; } }
+  @media (max-height: 420px) { h1 { font-size: 2.2rem; } #door { gap: .6rem; } #small { display: none; } }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<canvas id="view" tabindex="0" aria-label="The museum, seen through the visitor's eyes"></canvas>
+<div id="reticle" class="hud"></div>
+<div id="label" class="hud"></div>
+<div id="caption" class="hud" aria-live="polite"><div id="title"></div><div id="note"></div></div>
+<div id="hint" class="hud" role="status"></div>
+<div id="tools">
+  <button id="mute" aria-pressed="false">Sound on</button>
+  <button id="full">Full screen</button>
+  <button id="pause">Pause</button>
+</div>
+<main id="door">
+  <h1>obsidian</h1>
+  <p>A museum built with Obsidian, a game engine in C and Vulkan. Walk through it, press the buttons, throw things.</p>
+  <div id="track"><div id="bar"></div></div>
+  <button id="enter" disabled>Loading</button>
+  <p id="fail" role="alert" hidden></p>
+  <p id="small"><span class="mouse">WASD walk, Shift run, Space jump, click to press or throw, wheel to focus, Esc to stop.</span><span class="finger">Left thumb walks, right thumb looks, tap to press or throw.</span><br>
+  This is the WebGL 2 edition: the engine's own rooms, baked light and synthesised sounds, drawn by a browser renderer. <a href="https://github.com/laluxx/obsidian" target="_blank" rel="noopener">Source</a>, <a href="credits.html" target="_blank">credits</a>.</p>
+</main>
+<script type="module" src="MAIN_JS"></script>
+</body>
+</html>
