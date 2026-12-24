@@ -6,6 +6,7 @@
 #include <cglm/cglm.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdio.h>
 
 /// Public interface
 
@@ -50,3 +51,12 @@ bool obs_build_ambient(const ObsSkyGrid *grid, const ObsSkyLight *lights,
 /* Shows one bake. False while it is still being prepared: ask again. */
 bool obs_build_ambient_show(size_t index);
 void obs_build_shutdown(void);
+
+/// Export
+
+/* Which finish a mesh wears, by its colour map. */
+ObsFinish obs_build_finish_of(const Mesh *mesh);
+/* Writes boxes and lighting grid as JSON members and, into `dir`, the bakes as
+ * light.f16 (visibility once, then every bounce) and the tiles of every finish
+ * as finishes.rgba (colour, normal, roughness). */
+bool obs_build_export(FILE *json, const char *dir);

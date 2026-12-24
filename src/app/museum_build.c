@@ -1,4 +1,5 @@
 /// museum_build — boxes, finishes and lighting volume of the museum building
+#include "baked.h"
 #include "museum_build.h"
 
 #include "context.h"
@@ -180,6 +181,34 @@ static uint8_t unorm(float x) {
   return (uint8_t)(fminf(fmaxf(x, 0.0f), 1.0f) * 255.0f + 0.5f);
 }
 
+/* Colour, normal or roughness of a finish as the material shader reads it. */
+static void finish_pixels(const Texel *t, int map, uint8_t *pixels) {
+  for (uint32_t y = 0; y < TILE; ++y)
+    for (uint32_t x = 0; x < TILE; ++x) {
+      const uint32_t i = y * TILE + x;
+      uint8_t *p = pixels + (size_t)i * 4;
+      p[3] = 255;
+      if (map == 0) { /* the material shader decodes gamma 2.2 */
+        p[0] = p[1] = p[2] = unorm(powf(fmaxf(t[i].shade, 0) * 0.8f, 1 / 2.2f));
+      } else if (map == 1) {
+        const float metre = TILE_METRES / TILE;
+        const float dx = t[y * TILE + (x + 1) % TILE].height -
+                         t[y * TILE + (x + TILE - 1) % TILE].height;
+        const float dy = t[(y + 1) % TILE * TILE + x].height -
+                         t[(y + TILE - 1) % TILE * TILE + x].height;
+        vec3 n = {-dx / (2 * metre), -dy / (2 * metre), 1.0f};
+        glm_vec3_normalize(n);
+        p[0] = unorm(n[0] * 0.5f + 0.5f);
+        p[1] = unorm(-n[1] * 0.5f + 0.5f); /* the shader flips green */
+        p[2] = unorm(n[2] * 0.5f + 0.5f);
+      } else {
+        p[0] = 255;
+        p[1] = unorm(t[i].rough * 0.8f);
+        p[2] = 255;
+      }
+    }
+}
+
 void obs_build_finishes(void) {
   FinishJob jobs[OBS_FINISH_COUNT];
   pthread_t threads[OBS_FINISH_COUNT];
@@ -202,30 +231,7 @@ void obs_build_finishes(void) {
       continue;
     }
     for (int map = 0; map < 3; ++map) {
-      for (uint32_t y = 0; y < TILE; ++y)
-        for (uint32_t x = 0; x < TILE; ++x) {
-          const uint32_t i = y * TILE + x;
-          uint8_t *p = pixels + (size_t)i * 4;
-          p[3] = 255;
-          if (map == 0) { /* the material shader decodes gamma 2.2 */
-            p[0] = p[1] = p[2] = unorm(powf(fmaxf(t[i].shade, 0) * 0.8f, 1 / 2.2f));
-          } else if (map == 1) {
-            const float metre = TILE_METRES / TILE;
-            const float dx = t[y * TILE + (x + 1) % TILE].height -
-                             t[y * TILE + (x + TILE - 1) % TILE].height;
-            const float dy = t[(y + 1) % TILE * TILE + x].height -
-                             t[(y + TILE - 1) % TILE * TILE + x].height;
-            vec3 n = {-dx / (2 * metre), -dy / (2 * metre), 1.0f};
-            glm_vec3_normalize(n);
-            p[0] = unorm(n[0] * 0.5f + 0.5f);
-            p[1] = unorm(-n[1] * 0.5f + 0.5f); /* the shader flips green */
-            p[2] = unorm(n[2] * 0.5f + 0.5f);
-          } else {
-            p[0] = 255;
-            p[1] = unorm(t[i].rough * 0.8f);
-            p[2] = 255;
-          }
-        }
+      finish_pixels(t, map, pixels);
       const int32_t index = texture_pool_add_tile(&context, pixels, TILE, map == 1);
       *(map == 0 ? &build.finish[f].color
                  : map == 1 ? &build.finish[f].normal : &build.finish[f].rough) =
@@ -358,9 +364,11 @@ size_t obs_build_solid(const float min[3], const float max[3],
     half[a] = (max[a] - min[a]) / 2;
     size[a] = 2 * half[a] + 0.010f; /* overlap neighbours: no hairline gaps */
   }
-  physics_static_box_create(center, half, NULL, surface);
   obs_build_occluder(min, max, color, surface);
-  return obs_build_box(center, size, NULL, color, roughness, finish);
+  const size_t at = obs_build_box(center, size, NULL, color, roughness, finish);
+  if (at != SIZE_MAX)
+    physics_mesh_attach_box(&scene->meshes.items[at], half, surface);
+  return at;
 }
 
 void obs_build_acoustics(void) {
@@ -397,7 +405,7 @@ static bool cache_path(size_t light, char *out, size_t size, uint64_t *key) {
 /* Half floats keep a bake to a few megabytes. The key sits in the header, so
  * a changed building simply overwrites its four files. */
 static bool cache_read(const char *path, uint64_t key, float *a, float *b) {
-  FILE *f = fopen(path, "rb");
+  FILE *f = obs_cache_open(path);
   if (!f)
     return false;
   const size_t n = probe_values();
@@ -498,4 +506,66 @@ void obs_build_shutdown(void) {
     free(build.bounce[i]);
   }
   memset(&build, 0, sizeof(build));
+}
+
+/// Export
+
+ObsFinish obs_build_finish_of(const Mesh *mesh) {
+  for (int f = 1; f < OBS_FINISH_COUNT; ++f)
+    if (mesh->textureIndex >= 0 && mesh->textureIndex == build.finish[f].color)
+      return (ObsFinish)f;
+  return OBS_FINISH_PLAIN;
+}
+
+static bool write_half(FILE *f, const float *values, size_t count) {
+  for (size_t i = 0; i < count; ++i) {
+    const _Float16 half = (_Float16)values[i];
+    if (fwrite(&half, sizeof(half), 1, f) != 1)
+      return false;
+  }
+  return true;
+}
+
+bool obs_build_export(FILE *json, const char *dir) {
+  if (build.working) {
+    pthread_join(build.worker, NULL);
+    build.working = false;
+  }
+  fprintf(json, "\"grid\":{\"min\":[%g,%g,%g],\"cell\":%g,\"size\":[%u,%u,%u]},\n",
+          (double)build.grid.origin[0], (double)build.grid.origin[1],
+          (double)build.grid.origin[2], (double)build.grid.cell, build.grid.size[0],
+          build.grid.size[1], build.grid.size[2]);
+  fputs("\"boxes\":[", json);
+  for (size_t i = 0; i < build.box_count; ++i) {
+    const ObsSkyBox *b = &build.boxes[i];
+    fprintf(json, "%s[%g,%g,%g,%g,%g,%g]", i ? "," : "", (double)b->min[0],
+            (double)b->min[1], (double)b->min[2], (double)b->max[0],
+            (double)b->max[1], (double)b->max[2]);
+  }
+  fputs("],\n", json);
+  char path[1024];
+  snprintf(path, sizeof(path), "%s/finishes.rgba", dir);
+  FILE *f = fopen(path, "wb");
+  uint8_t *pixels = malloc((size_t)TILE * TILE * 4);
+  bool ok = f && pixels;
+  for (int finish = 1; ok && finish < OBS_FINISH_COUNT; ++finish) {
+    FinishJob job = {(ObsFinish)finish, malloc(TILE * TILE * sizeof(Texel))};
+    compute_finish(&job);
+    ok = job.texels != NULL;
+    for (int map = 0; ok && map < 3; ++map) {
+      finish_pixels(job.texels, map, pixels);
+      ok = fwrite(pixels, 4, (size_t)TILE * TILE, f) == (size_t)TILE * TILE;
+    }
+    free(job.texels);
+  }
+  free(pixels);
+  if (f)
+    ok = fclose(f) == 0 && ok;
+  snprintf(path, sizeof(path), "%s/light.f16", dir);
+  f = fopen(path, "wb");
+  const size_t n = probe_values();
+  ok = ok && f && build.light_count && write_half(f, build.visibility[0], n);
+  for (size_t i = 0; ok && i < build.light_count; ++i)
+    ok = atomic_load(&build.baked[i]) && write_half(f, build.bounce[i], n);
+  return f && fclose(f) == 0 && ok;
 }

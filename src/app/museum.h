@@ -20,13 +20,23 @@ bool obs_museum_requested(int argc, char **argv);
 /* Needs a renderer and physics, windowed or headless. */
 bool obs_museum_init(void);
 void obs_museum_shutdown(void);
-/* Reads keyboard and mouse. Escape frees the cursor, then closes the window. */
+/* Reads keyboard and mouse. Escape leaves play mode when the host has one, else
+ * it frees the cursor and then closes the window. */
 ObsMuseumInput obs_museum_poll(GLFWwindow *window);
 void obs_museum_update(const ObsMuseumInput *input, float delta_time);
 void obs_museum_draw(void);
+/* The host calls this when it enters or leaves play mode (window.h). Edits are
+ * kept: exhibits stay where they were put and what was deleted stays away. */
+void obs_museum_play(bool playing);
+/* In place of obs_museum_update() while editing: air, light and distant sound
+ * go on, but nothing falls, turns or listens to the visitor. */
+void obs_museum_edit_update(float delta_time);
 /* Places the visitor; used by the headless capture tool. */
 void obs_museum_place(const float feet[3], float yaw, float pitch);
 /* Every control in the building, for tests that press them all. */
 int obs_museum_button_count(void);
 const char *obs_museum_button_label(int index);
 void obs_museum_press(int index);
+/* Writes what the web edition (web/) is built from into an existing folder:
+ * museum.json, geometry.bin, field.f32, light.f16 and finishes.rgba. */
+bool obs_museum_export(const char *dir);

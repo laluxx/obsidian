@@ -4510,7 +4510,7 @@ int main(int argc, char **argv) {
     ease_init();
   }
   if (museum_mode)
-    obs_set_editor_enabled(false);
+    obs_defer_editor_boot();
   uint64_t init_start = benchmark_enabled ? obs_engine_bench_now_ns() : 0;
   initWindow(museum_mode ? 1600 : WIDTH, museum_mode ? 900 : HEIGHT,
              museum_mode       ? "Obsidian Museum"
@@ -4719,6 +4719,9 @@ int main(int argc, char **argv) {
     }
   }
 
+  if (museum_mode)
+    obs_play_mode_enable(obs_museum_play);
+
   while (!windowShouldClose() &&
          (!benchmark_enabled || !obs_engine_bench_done(&benchmark))) {
     const bool editor_frames_active = obs_editor_frames_first() != NULL;
@@ -4747,10 +4750,16 @@ int main(int argc, char **argv) {
         obs_game_shelf_update(delta_time);
         obs_game_shelf_draw();
       }
-      if (museum_mode) {
-        const ObsMuseumInput input = obs_museum_poll(context.window);
-        obs_museum_update(&input, delta_time);
-        obs_museum_draw();
+      if (museum_mode && (!frame || obs_editor_frame_is_primary(frame))) {
+        ObsMuseumInput input = {0};
+        if (obs_playing()) /* Escape may end play right here */
+          input = obs_museum_poll(context.window);
+        if (obs_playing()) {
+          obs_museum_update(&input, delta_time);
+          obs_museum_draw();
+        } else {
+          obs_museum_edit_update(delta_time);
+        }
       }
 
       // 3D GEOMETRY
