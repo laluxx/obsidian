@@ -181,7 +181,9 @@
   mesh-shader grass; see the museum section of =docs/ARCHITECTURE.org=.
 - [X] Render to an HDR target with one tone-mapping pass, bloom and automatic
   exposure (=src/graphics/post.c=).
-- [ ] Editor panel for sun, =shadowSettings=, =dofSettings= and post settings.
+- [X] Editor panel for sun, air, lens and post settings (inspector, World tab).
+- [ ] Native tests for =scene_take_mesh=, =scene_put_mesh= and the tree edits.
+- [ ] Clearcoat, sheen, iridescence, anisotropy and diffuse transmission.
 - [ ] Lazily create/load IBL resources when active lit materials use an
   environment; retain explicit runtime environment overrides.
 - [ ] Replace fixed eight-point-light ceiling with a scalable clustered/tiled
@@ -337,7 +339,7 @@
   Wayland requests report failure instead of drawing or caching a substitute.
 - [X] Expose native cursor X/Y reads and checked native-position setters to
   live Monad. Wayland limitations and the absence of a software fallback are
-  documented in =README.org= and =philosophy.org=.
+  documented in =docs/MANUAL.org= and =philosophy.org=.
 - Tree-search beam row interpolation now runs through Monad; C retains row
   positioning, line geometry and rendering.
 - Animation-editor play/pause/stop/start/end transport transitions now run

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 420" role="img" aria-labelledby="t d">
+  <title id="t">Obsidian</title>
+  <desc id="d">The Obsidian wordmark beside a shard of black volcanic glass with a golden sheen.</desc>
+  <style>
+    .sans { font-family: system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .sweep { animation: sweep 9s ease-in-out infinite; }
+    @keyframes sweep { 0%, 25% { transform: translateX(-260px) } 75%, 100% { transform: translateX(520px) } }
+    @media (prefers-reduced-motion: reduce) { .sweep { animation: none; transform: translateX(150px) } }
+  </style>
+  <defs>
+    <linearGradient id="s"><stop offset="0" stop-color="#ffe9c4" stop-opacity="0"/><stop offset=".5" stop-color="#ffe9c4" stop-opacity=".34"/><stop offset="1" stop-color="#ffe9c4" stop-opacity="0"/></linearGradient>
+    <clipPath id="c"><path d="M250 6L356 58L392 166L344 292L226 404L118 304L96 196L148 70z"/></clipPath>
+  </defs>
+  <rect width="1280" height="420" rx="20" fill="#1b1814"/>
+  <path d="M0 330C220 250 380 420 640 340S1060 230 1280 320V400a20 20 0 0 1-20 20H20a20 20 0 0 1-20-20z" fill="#272018"/>
+  <g transform="translate(64 84)">
+    <text class="sans" x="-6" y="112" font-size="136" font-weight="700" letter-spacing="-5" fill="#faf6ee">Obsidian</text>
+    <text class="sans" y="176" font-size="27" fill="#e6d8c0">A graphics engine and scene editor</text>
+    <text class="sans" y="212" font-size="27" fill="#e6d8c0">in C and Vulkan, scripted live in Monad.</text>
+  </g>
+  <g transform="translate(790 6)">
+    <g stroke="#0c0b0a" stroke-width="1" stroke-linejoin="round"><path d="M250 6L148 70L268 86z" fill="#4a2e12"/><path d="M250 6L268 86L356 58z" fill="#2a1c0e"/><path d="M148 70L96 196L206 176z" fill="#392410"/><path d="M148 70L206 176L268 86z" fill="#1c140c"/><path d="M268 86L206 176L318 190z" fill="#120e0b"/><path d="M268 86L318 190L356 58z" fill="#20160d"/><path d="M356 58L318 190L392 166z" fill="#5b3c19"/><path d="M96 196L118 304L206 176z" fill="#5e3e1a"/><path d="M206 176L118 304L232 300z" fill="#25190d"/><path d="M206 176L232 300L318 190z" fill="#0e0c0a"/><path d="M318 190L232 300L344 292z" fill="#18120c"/><path d="M318 190L344 292L392 166z" fill="#36230f"/><path d="M118 304L226 404L232 300z" fill="#482d12"/><path d="M232 300L226 404L344 292z" fill="#2c1d0e"/></g>
+    <g clip-path="url(#c)"><path class="sweep" d="M0 -20h90l110 460h-90z" fill="url(#s)"/></g>
+  </g>
+</svg>

@@ -1,4 +1,4 @@
-#+TITLE: Obsidian Engine
+#+TITLE: Obsidian manual
 #+SUBTITLE: A C Vulkan engine and editor with an evolving compiled Monad interface
 #+STARTUP: overview
 
@@ -30,7 +30,7 @@ and font headers, passed =make test= with an explicit Monad integration skip,
 and launched the executable on an NVIDIA RTX 3060 for eight seconds.
 Existing Jolt archives were retained during that rebuild. This establishes
 build/startup success, not long-running stability or performance targets.
-See [[file:BUILD-PROBLEMS.org][build status]] for the evidence and remaining warnings.
+
 
 * Build and run
 
@@ -83,10 +83,14 @@ Asset caches are written under =~/.cache/obsidian/=.
 
 ** The museum
 
-=./obsidian --museum= opens a walkable gallery of the engine's features: five
-halls, a timber deck and a grass meadow, with 25 exhibits. Each exhibit has
+=./obsidian --museum= opens a walkable gallery of the engine's features: seven
+halls, a timber deck and a grass meadow, with 42 exhibits (45 with the unlicensed
+car pack in =assets/new/=, which is not in git). Each exhibit has
 buttons: shoe materials, time of day, glass, animation clips, dominoes and more.
-The first start bakes interior light for a few seconds and caches it.
+The first start cooks textures and bakes interior light, about 20 seconds, and
+caches the result. =make bake= writes that result to =obsidian.baked= (about
+900 MB, not kept in git); beside the executable it makes the first start quick on
+any machine. It holds cooked data only, so =assets/= is still needed.
 
 | Input                | Action                                              |
 |----------------------+-----------------------------------------------------|
@@ -97,9 +101,15 @@ The first start bakes interior light for a few seconds and caches it.
 | Scroll               | Move the focus nearer or farther                    |
 | Right mouse + scroll | Open or close the lens                              |
 | F                    | Autofocus, or depth of field off                    |
-| Escape               | Release the cursor, then close                      |
+| Escape               | Switch between playing and editing                  |
 
-Sound is synthesized: footsteps and impacts follow the surface material. With
+The first Escape compiles the editor's Monad modules, which takes a few seconds.
+While editing, the toolbar holds play, move/rotate/scale, snapping and view
+toggles; the inspector's World tab holds sun, air, lens and post settings. The
+museum is edited in place, and Escape walks on from there.
+
+Sound is synthesized: footsteps and impacts follow from each surface's colour,
+metalness, roughness, size and shape, and distance from temperature and humidity. With
 Steam Audio present, sources also get HRTF, traced occlusion and reverb; =make
 steam-audio= downloads the library (about 180 MB, checksum verified), which is
 not kept in git. Without it a built-in spatializer is used.
@@ -110,7 +120,11 @@ not kept in git. Without it a built-in spatializer is used.
 |------------+------------------------------------------------------------------------------|
 | =make libs=  | Build =libobsidian.a= and =libobsidian.so=                                       |
 | =make debug= | Clean and rebuild with =-O0= and debug symbols; run without =-j=                 |
-| =make clean= | Remove engine/generated files, test outputs, and Jolt/MSDF build directories |
+| =make clean= | Remove engine/generated files and test outputs; keeps the Jolt build |
+| =make distclean= | The same, and the Jolt build directory |
+| =make web= | Pack the WebGL 2 edition into =web/dist= (needs Node, npm, ffmpeg and a GPU) |
+| =make web-serve= | Serve it at http://127.0.0.1:8080 |
+| =make web-publish= | Publish it to https://laluxx.github.io/obsidian/ |
 | =make help=  | List the principal Makefile targets                                          |
 
 * Working with Monad
@@ -134,8 +148,8 @@ Compilation runs synchronously at an event-loop safe point and can stall a
 frame. Reload releases script key closures before publication; replacement
 modules must rebind commands. Failed publication disables the native camera
 hook. Atomic rollback, imported-module watching, staged images, and state
-migration remain open work. See [[file:docs/EMBEDDING.org][embedding contracts]] and
-[[file:docs/HOTRELOAD.org][reload semantics]] before changing this path.
+migration remain open work. See [[file:EMBEDDING.org][embedding contracts]] and
+[[file:HOTRELOAD.org][reload semantics]] before changing this path.
 
 In the integrated editor, =C-x b= switches to a scene buffer by name and
 creates an empty in-memory scene buffer when the submitted name is new.
@@ -162,7 +176,7 @@ its state. Scene rendering remains within the same native frame. =M-1= through
 single pane or navigate/resize the selected pane in a split layout; =M-J/K=
 swap pane contents, and =M-q= deletes the selected pane when another remains.
 Workspaces preserve their own pane tree and editor state per frame. This is not
-full Emacs window compatibility; see [[file:docs/MWM.org][the MWM contract and API gaps]].
+full Emacs window compatibility; see [[file:MWM.org][the MWM contract and API gaps]].
 =selected-window=, =window-live?=, =window-buffer=,
 =scene-buffer-live?=, =scene-buffer-name= and =set-window-buffer!= expose
 generation-checked window and scene-buffer objects to Monad. =current-mesh=
@@ -212,7 +226,7 @@ request the same native positioning action as =M-d=. GLFW supports visible
 cursor warping on X11; its Wayland backend does not support warping the visible
 compositor cursor, so the action reports failure there instead of fabricating
 an on-screen position. See
-[[file:philosophy.org][editor interaction philosophy]].
+[[file:../philosophy.org][editor interaction philosophy]].
 
 * Tests and measurements
 
@@ -248,7 +262,7 @@ Wayland compositor support.
 
 =bench-font= measures CPU UTF-8 scanning, not GPU text rendering.
 =OBSIDIAN_FONT_PROFILE=1= enables font counters and CPU timings reported at
-font destruction. See [[file:docs/TESTING.org][test requirements]] and [[file:docs/perf/README.org][measurement notes]].
+font destruction. See [[file:TESTING.org][test requirements]] and [[file:perf/README.org][measurement notes]].
 =./make= is an additive frontend; GNU Make remains the backend and all original
 Makefile targets remain directly callable. =./make bench= is the unified
 benchmark frontend; it runs every
@@ -267,7 +281,7 @@ build/msdf/obsidian-msdf assets/fonts/MapleMono-NF-Regular.ttf 0x41 capital-A.pp
 #+end_src
 
 Its 2D glyph distance textures are separate from the engine's 3D SDF
-raymarcher. See [[file:docs/MSDF.org][MSDF format and integration requirements]].
+raymarcher. See [[file:MSDF.org][MSDF format and integration requirements]].
 
 * Source map and contribution
 
@@ -282,9 +296,10 @@ raymarcher. See [[file:docs/MSDF.org][MSDF format and integration requirements]]
 | =src/monad/=, =monad/obsidian/= | Embedded host, capabilities, Monad modules    |
 | =tests/=, =tools/=, =vendor/=       | Regression fixtures, utilities, dependencies  |
 
-Read [[file:AGENTS.md][Repository Guidelines]] before contributing and use [[file:TODO.org][TODO.org]]
-as the active work queue. [[file:docs/ARCHITECTURE.org][Architecture]] defines subsystem ownership.
-[[file:docs/FACE-TEXT.org][Face-text shader payloads]] documents the host-facing 2D text ABI.
+Read [[file:../AGENTS.md][Repository Guidelines]] before contributing and use [[file:../TODO.org][TODO.org]]
+as the active work queue. [[file:ARCHITECTURE.org][Architecture]] defines subsystem ownership.
+[[file:FACE-TEXT.org][Face-text shader payloads]] documents the host-facing 2D text ABI.
+[[file:FEATURE-NOTES.md][Feature notes]] keep the earlier per-cycle descriptions.
 Cycle reports, patch lists, and manifests preserve migration history; their
 verification claims describe those earlier snapshots. Current build fixes
-are recorded in =BUILD-PROBLEMS.org=.
+are recorded in =TODO.org=.
