@@ -1,5 +1,6 @@
 /// post — lens, atmosphere and tone mapping between the scene and the screen
 #pragma once
+#include "autofocus.h"
 #include "context.h"
 
 /// Public interface
@@ -43,6 +44,10 @@ extern ObsPostSettings postSettings;
 /* Lets automatic exposure settle over time; without it, it holds still. */
 void obs_post_advance(float delta_time);
 
+/* Distance along the view, in metres, at each point of obs_focus_point(), a
+ * few frames late. False until there is something to report. */
+bool obs_post_focus_distances(float distance[OBS_FOCUS_POINTS]);
+
 /// Renderer hooks
 
 void obs_post_pipeline_create(VulkanContext *ctx);
@@ -54,6 +59,12 @@ void obs_post_shutdown(VulkanContext *ctx);
 
 VkImage obs_post_scene_image(const ObsWindow *w, uint32_t frame);
 VkImageView obs_post_scene_view(const ObsWindow *w, uint32_t frame);
+
+/* Depth of the outlined meshes alone. Draw into it, or leave it, before
+ * recording; false from obs_post_selection_begin() means it is unavailable. */
+bool obs_post_selection_begin(VulkanContext *ctx, ObsWindow *w,
+                              VkCommandBuffer cmd);
+void obs_post_selection_end(ObsWindow *w, VkCommandBuffer cmd);
 
 /* Expects the scene and depth images in attachment layouts, and the swapchain
  * image untouched since it was acquired. Leaves the depth image and the

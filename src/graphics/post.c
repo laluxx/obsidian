@@ -11,6 +11,7 @@
 #include "renderer.h"
 #include "vulkan_setup.h"
 #include <math.h>
+#include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -18,6 +19,7 @@
 
 #define BLOOM_LEVELS 7u
 #define METER_TEXELS 4096u
+#define BINDINGS 5u
 
 ObsDofSettings dofSettings = OBS_DOF_SETTINGS_DEFAULT;
 ObsPostSettings postSettings = OBS_POST_SETTINGS_DEFAULT;
@@ -26,7 +28,7 @@ typedef struct { float right[4], up[4], forward[4], eye[4], depth[2], radius, de
 typedef struct { float sun[4], haze[4], depth[2]; } CompositePush;
 typedef struct { float depth_a, depth_b, focus, coc_scale, max_radius; } DofPush;
 typedef struct { int32_t up, first; float spread; } BloomPush;
-typedef struct { float exposure, bloom, vignette, grain; int32_t curve; float seed, saturation; } TonemapPush;
+typedef struct { float exposure, bloom, vignette, grain; int32_t curve; float seed, saturation, outline; } TonemapPush;
 #define PUSH_BYTES 80u
 _Static_assert(sizeof(AirPush) == PUSH_BYTES, "the push range fits every pass");
 
@@ -38,11 +40,15 @@ struct ObsPost {
   uint32_t bloom_levels;
   ObsGpuImage scene[MAX_FRAMES_IN_FLIGHT];
   ObsGpuImage air[MAX_FRAMES_IN_FLIGHT];
+  ObsGpuImage selection[MAX_FRAMES_IN_FLIGHT];
+  bool selected; /* this frame drew into it */
   ObsGpuImage bloom[MAX_FRAMES_IN_FLIGHT];
   VkImageView bloom_level[MAX_FRAMES_IN_FLIGHT][BLOOM_LEVELS];
   VkDescriptorSet sets[MAX_FRAMES_IN_FLIGHT][SET_COUNT];
   ObsGpuBuffer meter[MAX_FRAMES_IN_FLIGHT];
   uint32_t metered[MAX_FRAMES_IN_FLIGHT]; /* texels written, or 0 */
+  ObsGpuBuffer focus[MAX_FRAMES_IN_FLIGHT];
+  float focus_depth[MAX_FRAMES_IN_FLIGHT][2]; /* projection it was taken with */
 };
 
 enum { PASS_AIR, PASS_COMPOSITE, PASS_DOF, PASS_DOWN, PASS_UP, PASS_TONEMAP, PASS_COUNT };
@@ -52,6 +58,8 @@ static VkPipelineLayout s_layout;
 static VkSampler s_sampler;
 static float s_adapted, s_metered, s_elapsed;
 static uint32_t s_frame;
+static float s_distances[OBS_FOCUS_POINTS];
+static bool s_measured;
 
 /// Resources
 
@@ -65,8 +73,8 @@ static bool ensure_layouts(VulkanContext *ctx) {
       .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
       .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
       .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
-  VkDescriptorSetLayoutBinding bindings[4];
-  for (uint32_t i = 0; i < 4; ++i)
+  VkDescriptorSetLayoutBinding bindings[BINDINGS];
+  for (uint32_t i = 0; i < BINDINGS; ++i)
     bindings[i] = (VkDescriptorSetLayoutBinding){
         .binding = i,
         .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
@@ -74,7 +82,7 @@ static bool ensure_layouts(VulkanContext *ctx) {
         .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT};
   const VkDescriptorSetLayoutCreateInfo set = {
       .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-      .bindingCount = 4,
+      .bindingCount = BINDINGS,
       .pBindings = bindings};
   if ((!s_sampler &&
        vkCreateSampler(ctx->device, &sampler, NULL, &s_sampler) != VK_SUCCESS) ||
@@ -97,13 +105,13 @@ static bool ensure_layouts(VulkanContext *ctx) {
 }
 
 static void write_set(VulkanContext *ctx, VkDescriptorSet set,
-                      const VkImageView views[4]) {
-  VkDescriptorImageInfo images[4];
-  VkWriteDescriptorSet writes[4];
-  for (uint32_t i = 0; i < 4; ++i) {
+                      const VkImageView views[BINDINGS]) {
+  VkDescriptorImageInfo images[BINDINGS];
+  VkWriteDescriptorSet writes[BINDINGS];
+  for (uint32_t i = 0; i < BINDINGS; ++i) {
     images[i] = (VkDescriptorImageInfo){
         s_sampler, views[i],
-        i == 1 ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+        i == 1 || i == 4 ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
                : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     writes[i] = (VkWriteDescriptorSet){
         .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
@@ -113,7 +121,7 @@ static void write_set(VulkanContext *ctx, VkDescriptorSet set,
         .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
         .pImageInfo = &images[i]};
   }
-  vkUpdateDescriptorSets(ctx->device, 4, writes, 0, NULL);
+  vkUpdateDescriptorSets(ctx->device, BINDINGS, writes, 0, NULL);
 }
 
 static VkExtent2D level_extent(const ObsWindow *w, uint32_t level) {
@@ -139,7 +147,7 @@ bool obs_post_window_create(VulkanContext *ctx, ObsWindow *w) {
     post->bloom_levels = 1;
   const uint32_t sets = MAX_FRAMES_IN_FLIGHT * SET_COUNT;
   const VkDescriptorPoolSize size = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                     sets * 4};
+                                     sets * BINDINGS};
   const VkDescriptorPoolCreateInfo pool = {
       .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
       .maxSets = sets,
@@ -155,12 +163,18 @@ bool obs_post_window_create(VulkanContext *ctx, ObsWindow *w) {
                                &post->scene[f]) &&
          obs_gpu_target_create(ctx, half, 1, OBS_SCENE_COLOR_FORMAT, target,
                                &post->air[f]) &&
+         obs_gpu_target_create(ctx, full, 1, VK_FORMAT_D32_SFLOAT,
+                               VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+                                   VK_IMAGE_USAGE_SAMPLED_BIT,
+                               &post->selection[f]) &&
          obs_gpu_target_create(ctx, half, post->bloom_levels,
                                OBS_SCENE_COLOR_FORMAT,
                                target | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                                &post->bloom[f]) &&
          obs_gpu_buffer_create(ctx, METER_TEXELS * 4 * sizeof(_Float16),
-                               &post->meter[f]);
+                               &post->meter[f]) &&
+         obs_gpu_buffer_create(ctx, OBS_FOCUS_POINTS * sizeof(float),
+                               &post->focus[f]);
     for (uint32_t l = 0; ok && l < post->bloom_levels; ++l)
       ok = obs_gpu_view_create(ctx, post->bloom[f].image,
                                OBS_SCENE_COLOR_FORMAT, l,
@@ -182,7 +196,8 @@ bool obs_post_window_create(VulkanContext *ctx, ObsWindow *w) {
                               : post->bloom_level[f][i - SET_BLOOM];
       write_set(ctx, post->sets[f][i],
                 (VkImageView[]){source, w->depthImageView[f], post->air[f].view,
-                                post->bloom_level[f][0]});
+                                post->bloom_level[f][0],
+                                post->selection[f].view});
     }
   }
   if (!ok)
@@ -200,8 +215,10 @@ void obs_post_window_destroy(VulkanContext *ctx, ObsWindow *w) {
         vkDestroyImageView(ctx->device, post->bloom_level[f][l], NULL);
     obs_gpu_image_destroy(ctx, &post->scene[f]);
     obs_gpu_image_destroy(ctx, &post->air[f]);
+    obs_gpu_image_destroy(ctx, &post->selection[f]);
     obs_gpu_image_destroy(ctx, &post->bloom[f]);
     obs_gpu_buffer_destroy(ctx, &post->meter[f]);
+    obs_gpu_buffer_destroy(ctx, &post->focus[f]);
   }
   if (post->pool)
     vkDestroyDescriptorPool(ctx->device, post->pool, NULL);
@@ -287,6 +304,7 @@ void obs_post_shutdown(VulkanContext *ctx) {
   s_set_layout = VK_NULL_HANDLE;
   s_sampler = VK_NULL_HANDLE;
   s_adapted = s_metered = 0.0f;
+  s_measured = false;
 }
 
 /// Exposure
@@ -399,9 +417,119 @@ static void draw(VulkanContext *ctx, VkCommandBuffer cmd, int pass,
   vkCmdEndRendering(cmd);
 }
 
+#define DEPTH_STAGES                                                           \
+  (VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |                                \
+   VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT)
+
+bool obs_post_selection_begin(VulkanContext *ctx, ObsWindow *w,
+                              VkCommandBuffer cmd) {
+  if (!w->post)
+    return false;
+  const VkImageMemoryBarrier b =
+      transition(w->post->selection[ctx->currentFrame].image,
+                 VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, VK_IMAGE_LAYOUT_UNDEFINED,
+                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, 0,
+                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT);
+  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, DEPTH_STAGES,
+                       0, 0, NULL, 0, NULL, 1, &b);
+  const VkRenderingAttachmentInfo depth = {
+      .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+      .imageView = w->post->selection[ctx->currentFrame].view,
+      .imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+      .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+      .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+      .clearValue.depthStencil = {1.0f, 0}};
+  vkCmdBeginRendering(
+      cmd, &(VkRenderingInfo){.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+                              .renderArea = {{0, 0}, w->swapChainExtent},
+                              .layerCount = 1,
+                              .pDepthAttachment = &depth});
+  return true;
+}
+
+void obs_post_selection_end(ObsWindow *w, VkCommandBuffer cmd) {
+  vkCmdEndRendering(cmd);
+  w->post->selected = true;
+}
+
+/// Focus points
+
 /* One lens belongs to one camera, so split views stay sharp and clear. */
 static bool single_view(const VulkanContext *ctx) {
   return ctx->renderViewCount <= 1;
+}
+
+bool obs_post_focus_distances(float distance[OBS_FOCUS_POINTS]) {
+  if (s_measured)
+    memcpy(distance, s_distances, sizeof(s_distances));
+  return s_measured;
+}
+
+/* As read_meter(): what this frame slot copied the last time round. */
+static void read_focus(struct ObsPost *post, uint32_t f) {
+  const float *p = post->focus_depth[f];
+  if (p[1] == 0.0f)
+    return;
+  const float *depth = post->focus[f].mapped;
+  for (uint32_t i = 0; i < OBS_FOCUS_POINTS; ++i)
+    s_distances[i] = depth[i] >= 1.0f ? INFINITY : p[1] / (depth[i] + p[0]);
+  s_measured = true;
+}
+
+/* Expects the depth image as an attachment, and leaves it one. */
+static void copy_focus(VulkanContext *ctx, ObsWindow *w, VkCommandBuffer cmd) {
+  struct ObsPost *post = w->post;
+  const uint32_t f = ctx->currentFrame;
+  const VkExtent2D size = w->swapChainExtent;
+  post->focus_depth[f][1] = 0.0f;
+  if (!single_view(ctx) || !dofSettings.enabled) {
+    s_measured = false;
+    return;
+  }
+  const VkAccessFlags written = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+  VkImageMemoryBarrier b =
+      transition(w->depthImage[f], VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1,
+                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, written,
+                 VK_ACCESS_TRANSFER_READ_BIT);
+  vkCmdPipelineBarrier(cmd, DEPTH_STAGES | COLOR_STAGE,
+                       VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &b);
+  VkBufferImageCopy copy[OBS_FOCUS_POINTS];
+  for (uint32_t i = 0; i < OBS_FOCUS_POINTS; ++i) {
+    float at[2];
+    obs_focus_point(i, at);
+    const int32_t x = (int32_t)((float)size.width * 0.5f + at[0] * (float)size.height);
+    const int32_t y = (int32_t)((0.5f + at[1]) * (float)size.height);
+    const int32_t right = (int32_t)size.width - 1, bottom = (int32_t)size.height - 1;
+    copy[i] = (VkBufferImageCopy){
+        .bufferOffset = i * sizeof(float),
+        .imageSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1},
+        .imageOffset = {x < 0 ? 0 : x > right ? right : x,
+                        y < 0 ? 0 : y > bottom ? bottom : y, 0},
+        .imageExtent = {1, 1, 1}};
+  }
+  vkCmdCopyImageToBuffer(cmd, w->depthImage[f],
+                         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                         post->focus[f].buffer, OBS_FOCUS_POINTS, copy);
+  b = transition(w->depthImage[f], VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1,
+                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, 0,
+                 written | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT);
+  const VkBufferMemoryBarrier host = {
+      .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+      .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+      .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
+      .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      .buffer = post->focus[f].buffer,
+      .size = VK_WHOLE_SIZE};
+  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                       DEPTH_STAGES | COLOR_STAGE | VK_PIPELINE_STAGE_HOST_BIT, 0,
+                       0, NULL, 1, &host, 1, &b);
+  post->focus_depth[f][0] = camera.projection_matrix[2][2];
+  post->focus_depth[f][1] = camera.projection_matrix[3][2];
 }
 
 static bool air_active(const VulkanContext *ctx) {
@@ -567,11 +695,10 @@ void obs_post_record(VulkanContext *ctx, ObsWindow *w, VkCommandBuffer cmd,
   const VkAccessFlags depth_access =
       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-  const VkPipelineStageFlags depth_stages =
-      VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
-      VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
   const bool air = air_active(ctx), dof = dof_active(ctx);
   read_meter(post, f);
+  read_focus(post, f);
+  copy_focus(ctx, w, cmd);
 
   /* Multisample depth resolves happen in the colour output stage. */
   const VkImageMemoryBarrier depth_read = transition(
@@ -580,12 +707,23 @@ void obs_post_record(VulkanContext *ctx, ObsWindow *w, VkCommandBuffer cmd,
       VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
       depth_access | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
       VK_ACCESS_SHADER_READ_BIT);
-  vkCmdPipelineBarrier(cmd, depth_stages | COLOR_STAGE,
+  vkCmdPipelineBarrier(cmd, DEPTH_STAGES | COLOR_STAGE,
                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0,
                        NULL, 1, &depth_read);
   end_target(cmd, post->scene[f].image, 0, 1);
 
   /* Unused inputs still sit in bound sets; give them a valid layout. */
+  const bool outline = post->selected;
+  post->selected = false;
+  const VkImageMemoryBarrier selection = transition(
+      post->selection[f].image, VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1,
+      outline ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+              : VK_IMAGE_LAYOUT_UNDEFINED,
+      VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+      outline ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : 0,
+      VK_ACCESS_SHADER_READ_BIT);
+  vkCmdPipelineBarrier(cmd, DEPTH_STAGES, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                       0, 0, NULL, 0, NULL, 1, &selection);
   int source = SET_SCENE;
   if (air) {
     record_air(ctx, w, cmd);
@@ -614,7 +752,12 @@ void obs_post_record(VulkanContext *ctx, ObsWindow *w, VkCommandBuffer cmd,
                             .grain = postSettings.grain,
                             .curve = postSettings.curve,
                             .seed = (float)(s_frame++ & 63u),
-                            .saturation = postSettings.saturation};
+                            .saturation = postSettings.saturation,
+                            .outline =
+                                outline ? fmaxf(1.5f, (float)w->swapChainExtent
+                                                              .height /
+                                                          640.0f)
+                                        : 0.0f};
   const bool multisampled = ctx->rasterizationSamples != VK_SAMPLE_COUNT_1_BIT;
   begin_target(cmd, w->swapChainImages[image_index], 0);
   if (multisampled)
@@ -641,6 +784,6 @@ void obs_post_record(VulkanContext *ctx, ObsWindow *w, VkCommandBuffer cmd,
                    DRAW_LAYOUT, DRAW_LAYOUT,
                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, COLOR_ACCESS);
   vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | COLOR_STAGE,
-                       depth_stages | COLOR_STAGE, 0, 0, NULL, 0, NULL, count,
+                       DEPTH_STAGES | COLOR_STAGE, 0, 0, NULL, 0, NULL, count,
                        done);
 }

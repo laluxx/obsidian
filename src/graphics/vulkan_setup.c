@@ -1,3 +1,4 @@
+#include "baked.h"
 #include "vulkan_setup.h"
 #include "../monad/runtime.h"
 #include "antialiasing_policy.h"
@@ -1105,7 +1106,7 @@ void createGraphicsPipelines(VulkanContext *ctx) {
   size_t cacheSize = 0;
   void *cacheData = NULL;
   const char *cachePath = get_pipeline_cache_path();
-  FILE *f = fopen(cachePath, "rb");
+  FILE *f = obs_cache_open(cachePath);
   if (f) {
     if (fseek(f, 0, SEEK_END) == 0) {
       const long file_size = ftell(f);
@@ -1999,6 +2000,50 @@ static VkRect2D render_view_scissor(const ObsRenderView *view,
   return (VkRect2D){{left, top},
                     {right > (uint32_t)left ? right - (uint32_t)left : 0,
                      bottom > (uint32_t)top ? bottom - (uint32_t)top : 0}};
+}
+
+/* Outlined meshes once more, by themselves, for the trace around them. */
+static void record_selection(VulkanContext *ctx, ObsWindow *w,
+                             VkCommandBuffer cmd) {
+  bool any = false;
+  for (size_t i = 0; !any && i < scene->meshes.count; ++i)
+    any = scene->meshes.items[i].outlined && scene->meshes.items[i].visible;
+  if (!any || !pfnCmdDrawMeshTasksEXT || !obs_post_selection_begin(ctx, w, cmd))
+    return;
+  bind_shadow_state(cmd, ctx);
+  vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);
+  fill_gpu_addresses(ctx);
+  pushConstants.cascadeIndex = -2; /* this camera, hidden parts included */
+  const uint32_t views = ctx->renderViewCount ? ctx->renderViewCount : 1;
+  for (uint32_t v = 0; v < views; ++v) {
+    const ObsRenderView *view = ctx->renderViewCount ? &ctx->renderViews[v] : NULL;
+    const VkViewport viewport = {
+        .x = view ? view->x : 0.0f,
+        .y = view ? view->y : 0.0f,
+        .width = view ? view->width : (float)ctx->drawExtent.width,
+        .height = view ? view->height : (float)ctx->drawExtent.height,
+        .maxDepth = 1.0f};
+    const VkRect2D scissor = render_view_scissor(view, ctx->drawExtent);
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            ctx->pipelineLayout, 0, 1,
+                            &ctx->descriptorSets[ctx->currentFrame][v], 0, NULL);
+    for (uint32_t i = 0; i < scene->meshes.count; ++i) {
+      const Mesh *m = &scene->meshes.items[i];
+      if (!m->outlined || !m->visible || !m->meshletCount ||
+          m->megaBaseMeshlet == UINT32_MAX || m->megaBaseVertex == UINT32_MAX)
+        continue;
+      pushConstants.meshIndex = (int)i;
+      vkCmdPushConstants(
+          cmd, ctx->pipelineLayout,
+          VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT |
+              VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+          0, sizeof(PushConstants), &pushConstants);
+      pfnCmdDrawMeshTasksEXT(cmd, (m->meshletCount + 31) / 32, 1, 1);
+    }
+  }
+  obs_post_selection_end(w, cmd);
 }
 
 static void execute_main_pass(VkCommandBuffer cmd, void *user_data) {
@@ -3536,6 +3581,7 @@ void recordCommandBuffer(VulkanContext *ctx, ObsWindow *w,
                                       cpu_transparency_start);
 
   profile_stage(ctx, cmd, OBS_GPU_PROFILE_POST, 0);
+  record_selection(ctx, w, cmd);
   obs_post_record(ctx, w, cmd, imageIndex);
   profile_stage(ctx, cmd, OBS_GPU_PROFILE_POST, 1);
 
@@ -7483,7 +7529,7 @@ bool loadIBL(VulkanContext *ctx, const char *hdr_path) {
   size_t brdfSize = 512 * 512 * 4;
   size_t totalSize = skyboxSize + irradSize + prefSize + brdfSize;
 
-  FILE *f = fopen(cache_path, "rb");
+  FILE *f = obs_cache_open(cache_path);
   uint32_t magic = 0;
   if (f && fread(&magic, sizeof(magic), 1, f) == 1 && magic == cache_magic) {
     fprintf(stdout,

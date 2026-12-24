@@ -259,6 +259,8 @@ void texture_pool_init();
 void texture_pool_wait_for_uploads(VulkanContext *context);
 void texture_pool_cleanup(VulkanContext *context);
 int32_t texture_pool_add(VulkanContext *context, const char *filename);
+/* Whether a picture can be loaded without its source file. */
+bool obs_texture_is_cooked(const char *filename);
 /* Retained pool API: deduplicates managed paths, balanced acquire/release.
  * No descriptor/slot reuse; retirement requires explicit GPU quiescence.
  * Owner thread only. Do not release indices from texture_pool_add(). */
@@ -476,6 +478,8 @@ typedef struct {
   float friction;
   float restitution;
   uint32_t physics_body_id;
+
+  bool outlined; /* traced on screen; the editor marks its selection so */
 } Mesh;
 
 bool obs_renderer_restore_static_mesh(struct Scene *owner, const char *name,

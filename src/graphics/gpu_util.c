@@ -175,7 +175,8 @@ bool obs_gpu_view_create(VulkanContext *ctx, VkImage image, VkFormat format,
       .image = image,
       .viewType = VK_IMAGE_VIEW_TYPE_2D,
       .format = format,
-      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, mip, 1, 0, 1}};
+      .subresourceRange = {format == VK_FORMAT_D32_SFLOAT ? VK_IMAGE_ASPECT_DEPTH_BIT
+                                                                 : VK_IMAGE_ASPECT_COLOR_BIT, mip, 1, 0, 1}};
   return vkCreateImageView(ctx->device, &view, NULL, out) == VK_SUCCESS;
 }
 

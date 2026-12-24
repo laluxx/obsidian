@@ -11,6 +11,8 @@
 #include "vulkan_setup.h"
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+#include "baked.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
@@ -294,6 +296,92 @@ static bool cooker_running = true;
 // Forward declarations for cooker thread
 static float *load_exr_as_float(const char *path, int *out_w, int *out_h,
                                 bool is_normal, bool is_roughness);
+/* A cache file appears under its name only once it is whole: other processes
+ * may be reading, and a cook may be interrupted. */
+static FILE *cache_open(const char *path, char *partial, size_t size) {
+  const int n = snprintf(partial, size, "%s.%ld.part", path, (long)getpid());
+  return n > 0 && (size_t)n < size ? fopen(partial, "wb") : NULL;
+}
+
+static void cache_close(FILE *f, const char *partial, const char *path) {
+  const bool whole = !ferror(f);
+  if (fclose(f) != 0 || !whole || rename(partial, path) != 0)
+    (void)remove(partial);
+}
+
+/* Every size of a picture down to one texel, one after the other; NULL without
+ * memory. Averages of normals are left short unless `unit` asks otherwise: how
+ * short tells the shader how rough the lost detail was. */
+static uint8_t *make_mip_chain(const uint8_t *rgba, uint32_t width, uint32_t height,
+                               bool unit, uint32_t *mips, size_t *bytes) {
+  *mips = 1;
+  *bytes = (size_t)width * height * 4;
+  for (uint32_t w = width, h = height; (w > 1 || h > 1) && *mips < 16; ++*mips) {
+    w = w > 1 ? w / 2 : 1;
+    h = h > 1 ? h / 2 : 1;
+    *bytes += (size_t)w * h * 4;
+  }
+  uint8_t *chain = malloc(*bytes);
+  if (!chain)
+    return NULL;
+  memcpy(chain, rgba, (size_t)width * height * 4);
+  uint8_t *level = chain;
+  for (uint32_t i = 1, w = width, h = height; i < *mips; ++i) {
+    uint8_t *next = level + (size_t)w * h * 4;
+    const uint32_t nw = w > 1 ? w / 2 : 1, nh = h > 1 ? h / 2 : 1;
+    const size_t right = w > 1 ? 4 : 0, down = h > 1 ? (size_t)w * 4 : 0;
+    for (uint32_t y = 0; y < nh; ++y) {
+      const uint8_t *q = level + (size_t)y * 2 * w * 4;
+      uint8_t *out = next + (size_t)y * nw * 4;
+      for (uint32_t x = 0; x < nw; ++x, q += 8, out += 4)
+        for (int c = 0; c < 4; ++c)
+          out[c] = (uint8_t)((q[c] + q[right + c] + q[down + c] +
+                              q[down + right + c] + 2) >> 2);
+    }
+    for (size_t k = 0; unit && k < (size_t)nw * nh; ++k) {
+      uint8_t *t = next + k * 4;
+      vec3 n = {t[0] / 127.5f - 1, t[1] / 127.5f - 1, t[2] / 127.5f - 1};
+      glm_vec3_normalize(n);
+      for (int c = 0; c < 3; ++c)
+        t[c] = (uint8_t)((n[c] + 1) * 127.5f + 0.5f);
+    }
+    level = next;
+    w = nw;
+    h = nh;
+  }
+  return chain;
+}
+
+/* Compressed blocks for every size in a chain: DXT5 with transparency, and the
+ * same colours in half the space (DXT1) without. */
+static uint8_t *compress_chain(const uint8_t *chain, uint32_t width, uint32_t height,
+                               uint32_t mips, bool alpha, size_t *bytes) {
+  const size_t block_size = alpha ? 16 : 8;
+  *bytes = 0;
+  for (uint32_t i = 0, w = width, h = height; i < mips; ++i) {
+    *bytes += (size_t)((w + 3) / 4) * ((h + 3) / 4) * block_size;
+    w = w > 1 ? w / 2 : 1;
+    h = h > 1 ? h / 2 : 1;
+  }
+  uint8_t *blocks = malloc(*bytes), *out = blocks;
+  for (uint32_t i = 0, w = width, h = height; blocks && i < mips; ++i) {
+    for (uint32_t by = 0; by < (h + 3) / 4; ++by)
+      for (uint32_t bx = 0; bx < (w + 3) / 4; ++bx, out += block_size) {
+        uint8_t block[64];
+        for (uint32_t k = 0; k < 16; ++k) {
+          const uint32_t x = bx * 4 + k % 4, y = by * 4 + k / 4;
+          memcpy(&block[k * 4],
+                 &chain[((size_t)(y < h ? y : h - 1) * w + (x < w ? x : w - 1)) * 4], 4);
+        }
+        stb_compress_dxt_block(out, block, alpha, STB_DXT_NORMAL);
+      }
+    chain += (size_t)w * h * 4;
+    w = w > 1 ? w / 2 : 1;
+    h = h > 1 ? h / 2 : 1;
+  }
+  return blocks;
+}
+
 static const char *get_texture_cache_path(const char *original_path,
                                           bool is_roughness);
 static bool load_texture_dds(VulkanContext *ctx, const char *filepath,
@@ -348,14 +436,15 @@ static void *cooker_worker_thread(void *arg) {
         float *floatPixels =
             load_exr_as_float(job.filepath, &w, &h, false, true);
         if (floatPixels) {
-          FILE *fout = fopen(cache_path, "wb");
+          char partial[600];
+          FILE *fout = cache_open(cache_path, partial, sizeof(partial));
           if (fout) {
             OtexHeader header = {0x5845544F, (uint32_t)w, (uint32_t)h,
                                  VK_FORMAT_R32G32B32A32_SFLOAT,
                                  (uint32_t)(w * h * 16)};
             fwrite(&header, sizeof(OtexHeader), 1, fout);
             fwrite(floatPixels, 1, header.data_size, fout);
-            fclose(fout);
+            cache_close(fout, partial, cache_path);
           }
           free(floatPixels);
           tex->status = TEXTURE_STATUS_READY_FOR_UPLOAD;
@@ -375,13 +464,14 @@ static void *cooker_worker_thread(void *arg) {
             packed[i * 4 + 3] = 255;
           }
           free(roughPixels);
-          FILE *fout = fopen(cache_path, "wb");
+          char partial[600];
+          FILE *fout = cache_open(cache_path, partial, sizeof(partial));
           if (fout) {
             OtexHeader header = {0x5845544F, (uint32_t)w, (uint32_t)h,
                                  VK_FORMAT_R8G8B8A8_UNORM, (uint32_t)(size)};
             fwrite(&header, sizeof(OtexHeader), 1, fout);
             fwrite(packed, 1, header.data_size, fout);
-            fclose(fout);
+            cache_close(fout, partial, cache_path);
           }
           free(packed);
           tex->status = TEXTURE_STATUS_READY_FOR_UPLOAD;
@@ -396,14 +486,15 @@ static void *cooker_worker_thread(void *arg) {
         float *float_pixels =
             load_exr_as_float(job.filepath, &w, &h, is_normal, false);
         if (float_pixels) {
-          FILE *fout = fopen(cache_path, "wb");
+          char partial[600];
+          FILE *fout = cache_open(cache_path, partial, sizeof(partial));
           if (fout) {
             OtexHeader header = {0x5845544F, (uint32_t)w, (uint32_t)h,
                                  VK_FORMAT_R32G32B32A32_SFLOAT,
                                  (uint32_t)(w * h * 16)};
             fwrite(&header, sizeof(OtexHeader), 1, fout);
             fwrite(float_pixels, 1, header.data_size, fout);
-            fclose(fout);
+            cache_close(fout, partial, cache_path);
           }
           free(float_pixels);
           tex->status = TEXTURE_STATUS_READY_FOR_UPLOAD;
@@ -414,29 +505,18 @@ static void *cooker_worker_thread(void *arg) {
         unsigned char *pixels =
             stbi_load(job.filepath, &w, &h, &ch, STBI_rgb_alpha);
         if (pixels) {
-          uint32_t num_blocks_x = (w + 3) / 4;
-          uint32_t num_blocks_y = (h + 3) / 4;
-          uint32_t dxt_size = num_blocks_x * num_blocks_y * 16;
-          unsigned char *dxt_data = malloc(dxt_size);
-
-          for (uint32_t by = 0; by < num_blocks_y; by++) {
-            for (uint32_t bx = 0; bx < num_blocks_x; bx++) {
-              unsigned char block[64];
-              for (uint32_t y = 0; y < 4; y++) {
-                for (uint32_t x = 0; x < 4; x++) {
-                  uint32_t px = (bx * 4) + x;
-                  uint32_t py = (by * 4) + y;
-                  uint32_t idx =
-                      ((py < (uint32_t)h ? py : (uint32_t)h - 1) * w +
-                       (px < (uint32_t)w ? px : (uint32_t)w - 1)) *
-                      4;
-                  memcpy(&block[(y * 4 + x) * 4], &pixels[idx], 4);
-                }
-              }
-              stb_compress_dxt_block(&dxt_data[(by * num_blocks_x + bx) * 16],
-                                     block, 1, STB_DXT_NORMAL);
-            }
-          }
+          uint32_t mips = 1;
+          size_t chain_bytes, dxt_size = 0;
+          uint8_t *chain = make_mip_chain(pixels, (uint32_t)w, (uint32_t)h, false,
+                                          &mips, &chain_bytes);
+          bool alpha = false;
+          for (size_t i = 0; !alpha && i < (size_t)w * h; ++i)
+            alpha = pixels[i * 4 + 3] != 255;
+          uint8_t *dxt_data =
+              chain ? compress_chain(chain, (uint32_t)w, (uint32_t)h, mips, alpha,
+                                     &dxt_size)
+                    : NULL;
+          free(chain);
 
           char out_dds_path[512];
           strncpy(out_dds_path, job.filepath, sizeof(out_dds_path) - 1);
@@ -446,25 +526,26 @@ static void *cooker_worker_thread(void *arg) {
           const char *out_dds_cache =
               get_texture_cache_path(out_dds_path, false);
 
-          FILE *fdds = fopen(out_dds_cache, "wb");
+          char partial[600];
+          FILE *fdds = dxt_data ? cache_open(out_dds_cache, partial, sizeof(partial)) : NULL;
           if (fdds) {
             uint32_t magic = DDS_MAGIC;
             DDS_HEADER header = {0};
             header.dwSize = 124;
-            header.dwFlags = 0x1007 | 0x80000;
+            header.dwFlags = 0x1007 | 0x80000 | 0x20000;
             header.dwHeight = h;
             header.dwWidth = w;
-            header.dwPitchOrLinearSize = dxt_size;
-            header.dwMipMapCount = 1;
+            header.dwPitchOrLinearSize = ((w + 3) / 4) * ((h + 3) / 4) * (alpha ? 16 : 8);
+            header.dwMipMapCount = mips;
             header.ddspf.dwSize = 32;
             header.ddspf.dwFlags = 0x4;
-            header.ddspf.dwFourCC = 0x35545844;
+            header.ddspf.dwFourCC = alpha ? 0x35545844 : 0x31545844;
             header.dwCaps = 0x1000;
 
             fwrite(&magic, 4, 1, fdds);
             fwrite(&header, sizeof(DDS_HEADER), 1, fdds);
             fwrite(dxt_data, 1, dxt_size, fdds);
-            fclose(fdds);
+            cache_close(fdds, partial, out_dds_cache);
           }
           free(dxt_data);
           stbi_image_free(pixels);
@@ -920,6 +1001,7 @@ static const char *get_texture_cache_path(const char *original_path,
   snprintf(dir_path, sizeof(dir_path), "%s/.cache/obsidian/textures", home);
   mkdir(dir_path, 0777);
 
+  original_path = obs_cache_key(original_path);
   char safe_name[256];
   strncpy(safe_name, original_path, sizeof(safe_name) - 1);
   safe_name[sizeof(safe_name) - 1] = '\0';
@@ -945,7 +1027,7 @@ static int32_t texture_pool_load_roughness_to_gltf(VulkanContext *ctx,
     return -1;
 
   const char *cache_path = get_texture_cache_path(roughPath, true);
-  FILE *f = fopen(cache_path, "rb");
+  FILE *f = obs_cache_open(cache_path);
   if (f) {
     OtexHeader header;
     if (fread(&header, sizeof(OtexHeader), 1, f) == 1 &&
@@ -1101,7 +1183,7 @@ Material load_pbr_material_dir(const char *dirPath) {
   printf("\n[PBR SCAN] ==========================================\n");
 
   const char *cache_path = get_material_cache_path(dirPath);
-  FILE *f = fopen(cache_path, "rb");
+  FILE *f = obs_cache_open(cache_path);
   OmatCache cache = {0};
   bool cache_hit = false;
 
@@ -1154,10 +1236,11 @@ Material load_pbr_material_dir(const char *dirPath) {
               dirPath);
     }
 
-    FILE *fout = fopen(cache_path, "wb");
+    char partial[600];
+    FILE *fout = cache_open(cache_path, partial, sizeof(partial));
     if (fout) {
       fwrite(&cache, sizeof(OmatCache), 1, fout);
-      fclose(fout);
+      cache_close(fout, partial, cache_path);
     }
   }
 
@@ -1278,7 +1361,7 @@ static void renderer_begin_frame(bool scene_enabled) {
       if (texturePoolIsRoughness[i]) {
         const char *cache_path =
             get_texture_cache_path(texturePoolPaths[i], true);
-        FILE *f = fopen(cache_path, "rb");
+        FILE *f = obs_cache_open(cache_path);
         if (f) {
           OtexHeader header;
           if (fread(&header, sizeof(OtexHeader), 1, f) != 1 ||
@@ -1319,7 +1402,7 @@ static void renderer_begin_frame(bool scene_enabled) {
         } else {
           const char *cache_path =
               get_texture_cache_path(texturePoolPaths[i], false);
-          FILE *f = fopen(cache_path, "rb");
+          FILE *f = obs_cache_open(cache_path);
           if (f) {
             OtexHeader header;
             if (fread(&header, sizeof(OtexHeader), 1, f) != 1 ||
@@ -3502,7 +3585,7 @@ static bool upload_file_to_image_direct(VulkanContext *ctx,
                                         VkDeviceSize imageSize, VkImage image,
                                         uint32_t w, uint32_t h, VkFormat fmt,
                                         size_t file_offset, bool *loaded_flag) {
-  FILE *f = fopen(filepath, "rb");
+  FILE *f = obs_cache_open(filepath);
   if (!f)
     return false;
 
@@ -3803,22 +3886,105 @@ static bool finalize_texture(VulkanContext *ctx, Texture2D *texture,
   return true;
 }
 
+static bool upload_with_mips(VulkanContext *ctx, const uint8_t *rgba, uint32_t width,
+                             uint32_t height, bool unit, Texture2D *texture) {
+  uint32_t mips;
+  size_t bytes;
+  uint8_t *chain = make_mip_chain(rgba, width, height, unit, &mips, &bytes);
+  if (!chain)
+    return false;
+  VkBufferImageCopy regions[16] = {0};
+  VkDeviceSize offset = 0;
+  for (uint32_t i = 0, w = width, h = height; i < mips; ++i) {
+    regions[i] = (VkBufferImageCopy){
+        .bufferOffset = offset,
+        .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, 1},
+        .imageExtent = {w, h, 1}};
+    offset += (VkDeviceSize)w * h * 4;
+    w = w > 1 ? w / 2 : 1;
+    h = h > 1 ? h / 2 : 1;
+  }
+  const VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+  VkBuffer staging = VK_NULL_HANDLE;
+  VkDeviceMemory memory = VK_NULL_HANDLE;
+  const VkBufferCreateInfo info = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                                   .size = bytes,
+                                   .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
+  void *mapped = NULL;
+  bool ok = vkCreateBuffer(ctx->device, &info, NULL, &staging) == VK_SUCCESS;
+  if (ok) {
+    VkMemoryRequirements need;
+    vkGetBufferMemoryRequirements(ctx->device, staging, &need);
+    const VkMemoryAllocateInfo allocate = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        .allocationSize = need.size,
+        .memoryTypeIndex =
+            findMemoryType(ctx->physicalDevice, need.memoryTypeBits,
+                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                               VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)};
+    ok = vkAllocateMemory(ctx->device, &allocate, NULL, &memory) == VK_SUCCESS &&
+         vkBindBufferMemory(ctx->device, staging, memory, 0) == VK_SUCCESS &&
+         vkMapMemory(ctx->device, memory, 0, bytes, 0, &mapped) == VK_SUCCESS;
+  }
+  if (ok) {
+    memcpy(mapped, chain, bytes);
+    vkUnmapMemory(ctx->device, memory);
+    ok = alloc_texture_image_mips(ctx, width, height, mips, format,
+                                  &texture->image, &texture->memory);
+  }
+  free(chain);
+  if (!ok) {
+    vkDestroyBuffer(ctx->device, staging, NULL);
+    vkFreeMemory(ctx->device, memory, NULL);
+    return false;
+  }
+  VkCommandBuffer cmd = begin_async_cmd(ctx);
+  VkImageMemoryBarrier barrier = {
+      .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+      .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+      .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      .image = texture->image,
+      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mips, 0, 1},
+      .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT};
+  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                       VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1,
+                       &barrier);
+  vkCmdCopyBufferToImage(cmd, staging, texture->image,
+                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, mips, regions);
+  barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+  barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+  barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0,
+                       NULL, 1, &barrier);
+  end_async_cmd(cmd);
+  submit_async_upload(ctx, staging, memory, cmd, &texture->loaded);
+  if (!finalize_texture_mips(ctx, texture, format,
+                             VK_SAMPLER_ADDRESS_MODE_REPEAT, mips))
+    return false;
+  texture->width = width;
+  texture->height = height;
+  return true;
+}
+
 static bool load_texture_from_pixels(VulkanContext *ctx, stbi_uc *pixels, int w,
                                      int h, Texture2D *texture) {
-  if (!pixels)
-    return false;
-  VkFormat fmt = VK_FORMAT_R8G8B8A8_UNORM;
-  bool ok =
-      alloc_texture_image(ctx, w, h, fmt, &texture->image, &texture->memory) &&
-      upload_pixels_to_image(ctx, pixels, (VkDeviceSize)w * h * 4,
-                             texture->image, w, h, fmt,
-                             VK_IMAGE_LAYOUT_UNDEFINED, &texture->loaded) &&
-      finalize_texture(ctx, texture, fmt, VK_SAMPLER_ADDRESS_MODE_REPEAT);
-  if (ok) {
-    texture->width = w;
-    texture->height = h;
-  }
-  return ok;
+  return pixels && w > 0 && h > 0 &&
+         upload_with_mips(ctx, pixels, (uint32_t)w, (uint32_t)h, false, texture);
+}
+
+int32_t texture_pool_add_tile(VulkanContext *ctx, const uint8_t *rgba,
+                              uint32_t size, bool normal) {
+  if (!ctx || !rgba || !size || (size & (size - 1)) || textureCount >= MAX_TEXTURES)
+    return -1;
+  Texture2D *texture = &texturePool[textureCount];
+  if (!upload_with_mips(ctx, rgba, size, size, normal, texture))
+    return -1;
+  texture->status = TEXTURE_STATUS_READY;
+  return textureCount++;
 }
 
 int32_t texture_pool_add_embedded(VulkanContext *ctx,
@@ -3945,10 +4111,11 @@ int32_t texture_pool_add_svg(VulkanContext *ctx, const char *filename,
   nsvgDelete(image);
 
   // 3. Save raw RGBA binary for instant loading next time
-  FILE *f = fopen(cache_file, "wb");
+  char partial[600];
+  FILE *f = cache_open(cache_file, partial, sizeof(partial));
   if (f) {
     fwrite(pixels, 1, size, f);
-    fclose(f);
+    cache_close(f, partial, cache_file);
   }
 
   // 4. Upload to Vulkan using standard pixel upload
@@ -3971,7 +4138,7 @@ int32_t texture_pool_add_svg(VulkanContext *ctx, const char *filename,
 
 static bool load_texture_dds(VulkanContext *ctx, const char *filepath,
                              Texture2D *texture) {
-  FILE *f = fopen(filepath, "rb");
+  FILE *f = obs_cache_open(filepath);
   if (!f)
     return false;
 
@@ -4021,6 +4188,23 @@ static bool load_texture_dds(VulkanContext *ctx, const char *filepath,
   fseek(f, 0, SEEK_END);
   size_t dataSize = ftell(f) - dataOffset;
   fseek(f, dataOffset, SEEK_SET);
+
+  /* A short file would make the copy below read past its staging buffer. */
+  size_t needed = 0;
+  uint32_t levels = 0;
+  for (uint32_t w = header.dwWidth, h = header.dwHeight; w && h && levels < mipMapCount;) {
+    needed += (size_t)((w + 3) / 4) * ((h + 3) / 4) * blockSize;
+    ++levels;
+    if (w == 1 && h == 1)
+      break;
+    w = w > 1 ? w / 2 : 1;
+    h = h > 1 ? h / 2 : 1;
+  }
+  if (levels != mipMapCount || dataSize < needed) {
+    fprintf(stderr, "[TEXTURE] Ignoring incomplete file: %s\n", filepath);
+    fclose(f);
+    return false;
+  }
 
   if (!alloc_texture_image_mips(ctx, header.dwWidth, header.dwHeight,
                                 mipMapCount, format, &texture->image,
@@ -4111,112 +4295,27 @@ static bool load_texture_dds(VulkanContext *ctx, const char *filepath,
   return false;
 }
 
-int32_t texture_pool_add_tile(VulkanContext *ctx, const uint8_t *rgba,
-                              uint32_t size, bool normal) {
-  if (!ctx || !rgba || !size || (size & (size - 1)) ||
-      textureCount >= MAX_TEXTURES)
-    return -1;
-  uint32_t mips = 1;
-  VkDeviceSize bytes = 0;
-  for (uint32_t s = size; s > 1; s /= 2)
-    ++mips;
-  for (uint32_t i = 0, s = size; i < mips; ++i, s /= 2)
-    bytes += (VkDeviceSize)s * s * 4;
-  uint8_t *chain = malloc(bytes);
-  if (!chain)
-    return -1;
-  memcpy(chain, rgba, (size_t)size * size * 4);
-  VkBufferImageCopy regions[16] = {0};
-  uint8_t *level = chain;
-  for (uint32_t i = 0, s = size; i < mips && i < 16; ++i, s /= 2) {
-    regions[i] = (VkBufferImageCopy){
-        .bufferOffset = (VkDeviceSize)(level - chain),
-        .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, 1},
-        .imageExtent = {s, s, 1}};
-    uint8_t *next = level + (size_t)s * s * 4;
-    for (uint32_t y = 0; s > 1 && y < s / 2; ++y)
-      for (uint32_t x = 0; x < s / 2; ++x) {
-        const uint8_t *q = level + ((size_t)y * 2 * s + x * 2) * 4;
-        float sum[4];
-        for (int c = 0; c < 4; ++c)
-          sum[c] = (float)(q[c] + q[4 + c] + q[s * 4 + c] + q[s * 4 + 4 + c]) / 4;
-        if (normal) {
-          vec3 n = {sum[0] / 127.5f - 1, sum[1] / 127.5f - 1, sum[2] / 127.5f - 1};
-          glm_vec3_normalize(n);
-          for (int c = 0; c < 3; ++c)
-            sum[c] = (n[c] + 1) * 127.5f;
-        }
-        for (int c = 0; c < 4; ++c)
-          next[((size_t)y * (s / 2) + x) * 4 + c] = (uint8_t)(sum[c] + 0.5f);
-      }
-    level = next;
-  }
+/* Caches written before the cook knew about mipmaps flicker; cook them again. */
+static bool cached_with_mips(const char *path) {
+  uint32_t magic;
+  DDS_HEADER header;
+  FILE *f = obs_cache_open(path);
+  const bool read = f && fread(&magic, 4, 1, f) == 1 &&
+                    fread(&header, sizeof(header), 1, f) == 1;
+  if (f)
+    fclose(f);
+  return read && (header.dwMipMapCount > 1 || (header.dwWidth <= 4 && header.dwHeight <= 4));
+}
 
-  const VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
-  Texture2D *texture = &texturePool[textureCount];
-  VkBuffer staging = VK_NULL_HANDLE;
-  VkDeviceMemory memory = VK_NULL_HANDLE;
-  const VkBufferCreateInfo info = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-                                   .size = bytes,
-                                   .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
-  void *mapped = NULL;
-  bool ok = vkCreateBuffer(ctx->device, &info, NULL, &staging) == VK_SUCCESS;
-  if (ok) {
-    VkMemoryRequirements need;
-    vkGetBufferMemoryRequirements(ctx->device, staging, &need);
-    const VkMemoryAllocateInfo allocate = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = need.size,
-        .memoryTypeIndex =
-            findMemoryType(ctx->physicalDevice, need.memoryTypeBits,
-                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                               VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)};
-    ok = vkAllocateMemory(ctx->device, &allocate, NULL, &memory) == VK_SUCCESS &&
-         vkBindBufferMemory(ctx->device, staging, memory, 0) == VK_SUCCESS &&
-         vkMapMemory(ctx->device, memory, 0, bytes, 0, &mapped) == VK_SUCCESS;
-  }
-  if (ok) {
-    memcpy(mapped, chain, bytes);
-    vkUnmapMemory(ctx->device, memory);
-    ok = alloc_texture_image_mips(ctx, size, size, mips, format,
-                                  &texture->image, &texture->memory);
-  }
-  free(chain);
-  if (!ok) {
-    vkDestroyBuffer(ctx->device, staging, NULL);
-    vkFreeMemory(ctx->device, memory, NULL);
-    return -1;
-  }
-  VkCommandBuffer cmd = begin_async_cmd(ctx);
-  VkImageMemoryBarrier barrier = {
-      .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-      .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-      .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-      .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-      .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-      .image = texture->image,
-      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mips, 0, 1},
-      .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT};
-  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                       VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1,
-                       &barrier);
-  vkCmdCopyBufferToImage(cmd, staging, texture->image,
-                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, mips, regions);
-  barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-  barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-  barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-  barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0,
-                       NULL, 1, &barrier);
-  end_async_cmd(cmd);
-  submit_async_upload(ctx, staging, memory, cmd, &texture->loaded);
-  if (!finalize_texture_mips(ctx, texture, format,
-                             VK_SAMPLER_ADDRESS_MODE_REPEAT, mips))
-    return -1;
-  texture->width = texture->height = size;
-  texture->status = TEXTURE_STATUS_READY;
-  return textureCount++;
+bool obs_texture_is_cooked(const char *filename) {
+  char dds_path[512];
+  if (snprintf(dds_path, sizeof(dds_path), "%s", filename) >= (int)sizeof(dds_path))
+    return false;
+  char *ext = strrchr(dds_path, '.');
+  if (!ext)
+    return false;
+  strcpy(ext, ".dds");
+  return cached_with_mips(get_texture_cache_path(dds_path, false));
 }
 
 bool load_texture_ex(VulkanContext *ctx, const char *filename,
@@ -4238,7 +4337,7 @@ bool load_texture_ex(VulkanContext *ctx, const char *filename,
   }
 
   const char *dds_cache = get_texture_cache_path(dds_path, false);
-  if (ext && load_texture_dds(ctx, dds_cache, texture)) {
+  if (ext && cached_with_mips(dds_cache) && load_texture_dds(ctx, dds_cache, texture)) {
     fprintf(stdout, "\033[32m[TEXTURE] Cache Hit (JIT DDS): %s\033[0m\n",
             dds_cache);
     texture->status = TEXTURE_STATUS_READY;
@@ -4246,7 +4345,7 @@ bool load_texture_ex(VulkanContext *ctx, const char *filename,
   }
 
   const char *cache_path = get_texture_cache_path(filename, false);
-  FILE *f = fopen(cache_path, "rb");
+  FILE *f = obs_cache_open(cache_path);
   if (f) {
     OtexHeader header;
     if (fread(&header, sizeof(OtexHeader), 1, f) == 1 &&

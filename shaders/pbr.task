@@ -178,7 +178,7 @@ void main() {
             }
 
             // Cone Culling (Meshlet Backface Culling)
-            if (accept && pc.cascadeIndex < 0) {
+            if (accept && pc.cascadeIndex == -1) {
                 vec3 apex = vec3(b.cone_apex[0], b.cone_apex[1], b.cone_apex[2]);
                 vec3 axis = vec3(b.cone_axis[0], b.cone_axis[1], b.cone_axis[2]);
                 vec3 worldApex = (m.model * vec4(apex, 1.0)).xyz;
@@ -189,7 +189,7 @@ void main() {
         }
 
         // Hierarchical Z-Buffer (HZB) Occlusion Culling
-        if (accept && pc.cascadeIndex < 0 && lighting.freezeCulling == 0 && lighting.hzbValid != 0 &&
+        if (accept && pc.cascadeIndex == -1 && lighting.freezeCulling == 0 && lighting.hzbValid != 0 &&
             m.morphCount == 0) {
             vec4 prevCenter = lighting.prev_vp * vec4(worldCenter, 1.0);
 

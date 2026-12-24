@@ -103,7 +103,7 @@ void initThemes() {
       .region_fg = hexToColor(""),
       .type = hexToColor(""),
       .string = hexToColor(""),
-      .number = hexToColor(""),
+      .number = hexToColor("#d8d8dc"),
       .function = hexToColor(""),
       .preprocessor = hexToColor(""),
       .variable = hexToColor(""),
