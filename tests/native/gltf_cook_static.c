@@ -79,6 +79,19 @@ static void chess_scene(void) {
   assert(c->counts[OBS_GEOM_INDEX] == 4500672);
   assert(c->textures.mesh_count == c->mesh_count);
   assert(c->textures.unique_count == 33);
+  /* The file has normal maps but no tangents: they must be made, not assumed. */
+  const Vertex *v = (const Vertex *)c->streams[OBS_GEOM_VERTEX];
+  size_t assumed = 0;
+  for (size_t i = 0; i < c->counts[OBS_GEOM_VERTEX]; ++i) {
+    const float *n = v[i].normal, *t = v[i].tangent;
+    const float n2 = n[0] * n[0] + n[1] * n[1] + n[2] * n[2];
+    assert(fabsf(t[0] * t[0] + t[1] * t[1] + t[2] * t[2] - 1.0f) < 1e-3f);
+    assert(t[3] == 1.0f || t[3] == -1.0f);
+    if (fabsf(n2 - 1.0f) < 1e-2f)
+      assert(fabsf(n[0] * t[0] + n[1] * t[1] + n[2] * t[2]) < 2e-2f);
+    assumed += t[0] == 1.0f && t[1] == 0.0f && t[2] == 0.0f;
+  }
+  assert(assumed < c->counts[OBS_GEOM_VERTEX] / 10);
   assert(strstr(c->metadata[0].tex_albedo,
                 "assets/gltf/ABeautifulGame/glTF/") != NULL);
   obs_gltf_cache_destroy(c);

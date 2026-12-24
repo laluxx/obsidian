@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include "baked.h"
 #include "gltf_material.h"
 #define CGLTF_IMPLEMENTATION
 #include "animation_editor.h"
@@ -367,7 +368,10 @@ static uint64_t omdl_native_abi_tag(void) {
   /* Same sizeof/offsetof on opposite-endian targets is not compatible
    * with the current native payload, even though the envelope is LE. */
   const uint32_t endian_probe = UINT32_C(0x01020304);
-  return omdl_cache_digest_bytes(tag, &endian_probe, sizeof endian_probe);
+  tag = omdl_cache_digest_bytes(tag, &endian_probe, sizeof endian_probe);
+  /* Raise this whenever the same source cooks into different vertices. */
+  const uint32_t recipe = 3; /* 2: UV sets, transforms, tangents; 3: picture names */
+  return omdl_cache_digest_bytes(tag, &recipe, sizeof recipe);
 }
 
 /// Source/cache identity sanity (conservative: never guess on ambiguous glTF)
@@ -551,23 +555,29 @@ bool load_gltf_textures(cgltf_data *data, const char *base_path) {
           safe_name[k] = '_';
       }
 
-      snprintf(virtual_filename, sizeof(virtual_filename),
-               "%s/.cache/obsidian/textures/%s_embedded_%zu.png", home,
-               safe_name, i);
-      strcpy(gltf_texture_paths[i], virtual_filename);
-
       cgltf_buffer_view *view = img->buffer_view;
       unsigned char *buffer_data =
           (unsigned char *)view->buffer->data + view->offset;
+      /* Named after its content too, so an edited model gets a new picture. */
+      const uint64_t digest = omdl_cache_digest_bytes(0, buffer_data, view->size);
+      snprintf(virtual_filename, sizeof(virtual_filename),
+               "%s/.cache/obsidian/textures/%s_embedded_%zu_%08x.png", home,
+               safe_name, i, (unsigned)(digest ^ digest >> 32));
+      strcpy(gltf_texture_paths[i], virtual_filename);
 
       FILE *f = fopen(virtual_filename, "rb");
       if (f) {
         fclose(f);
-      } else {
-        f = fopen(virtual_filename, "wb");
+      } else if (!obs_texture_is_cooked(virtual_filename)) {
+        /* Whole or not at all: another process may be loading this model. */
+        char partial[1100];
+        snprintf(partial, sizeof(partial), "%s.%ld.part", virtual_filename,
+                 (long)getpid());
+        f = fopen(partial, "wb");
         if (f) {
-          fwrite(buffer_data, 1, view->size, f);
-          fclose(f);
+          const bool whole = fwrite(buffer_data, 1, view->size, f) == view->size;
+          if (fclose(f) != 0 || !whole || rename(partial, virtual_filename) != 0)
+            (void)remove(partial);
         }
       }
 
@@ -782,7 +792,9 @@ static void apply_material(Mesh *mesh, const cgltf_material *material,
   }
   if (material) {
     mesh->aoStrength = obs_gltf_occlusion_strength(material);
-    if (material->occlusion_texture.texture) {
+    const ObsGltfUv uv = obs_gltf_main_uv(material);
+    if (material->occlusion_texture.texture &&
+        obs_gltf_map_fits(&uv, &material->occlusion_texture)) {
       for (size_t t = 0; t < data->textures_count; t++) {
         if (&data->textures[t] == material->occlusion_texture.texture) {
           if (t < gltf_texture_count && gltf_texture_indices[t] >= 0)
@@ -874,6 +886,7 @@ static Mesh create_mesh_from_primitive(cgltf_primitive *prim, cgltf_data *data,
   // ====================================================================
 
   // Find all attribute accessors
+  const ObsGltfUv uv = obs_gltf_main_uv(prim->material);
   cgltf_accessor *pos_accessor = NULL;
   cgltf_accessor *normal_accessor = NULL;
   cgltf_accessor *texcoord_accessor = NULL;
@@ -892,10 +905,12 @@ static Mesh create_mesh_from_primitive(cgltf_primitive *prim, cgltf_data *data,
       normal_accessor = attr->data;
       break;
     case cgltf_attribute_type_texcoord:
-      texcoord_accessor = attr->data;
+      if (attr->index == uv.set || !texcoord_accessor)
+        texcoord_accessor = attr->data;
       break;
     case cgltf_attribute_type_color:
-      color_accessor = attr->data;
+      if (attr->index == 0)
+        color_accessor = attr->data;
       break;
     case cgltf_attribute_type_tangent:
       tangent_accessor = attr->data;
@@ -961,6 +976,7 @@ static Mesh create_mesh_from_primitive(cgltf_primitive *prim, cgltf_data *data,
     if (texcoord_accessor) {
       cgltf_accessor_read_float(texcoord_accessor, v,
                                 final_vertices[v].texCoord, 2);
+      obs_gltf_transform_uv(&uv, final_vertices[v].texCoord);
     } else {
       final_vertices[v].texCoord[0] = 0.0f;
       final_vertices[v].texCoord[1] = 0.0f;
@@ -1004,6 +1020,12 @@ static Mesh create_mesh_from_primitive(cgltf_primitive *prim, cgltf_data *data,
       final_vertices[v].weights[3] = 0.0f;
     }
   }
+
+  if (!tangent_accessor && texcoord_accessor && prim->material &&
+      prim->material->normal_texture.texture)
+    obs_gltf_make_tangents(final_vertices->pos, final_vertices->normal,
+                           final_vertices->texCoord, final_vertices->tangent,
+                           sizeof(Vertex), final_vertex_count, indices, index_count);
 
   final_morphs = extract_morph_targets(prim, final_vertex_count);
   if (index_count > 0 && indices != NULL) {
@@ -1235,7 +1257,9 @@ static Mesh create_mesh_from_primitive(cgltf_primitive *prim, cgltf_data *data,
   }
   if (prim->material) {
     EXTRACT_TEX(tex_normal, prim->material->normal_texture.texture);
-    EXTRACT_TEX(tex_occlusion, prim->material->occlusion_texture.texture);
+    const ObsGltfUv uv = obs_gltf_main_uv(prim->material);
+    if (obs_gltf_map_fits(&uv, &prim->material->occlusion_texture))
+      EXTRACT_TEX(tex_occlusion, prim->material->occlusion_texture.texture);
     EXTRACT_TEX(tex_emissive, prim->material->emissive_texture.texture);
     if (prim->material->has_transmission)
       EXTRACT_TEX(tex_transmission,
@@ -1758,7 +1782,7 @@ bool load_gltf(const char *filepath, Scene *scene) {
    * they fail the portable envelope check and are recooked automatically. */
   if (!omdl_source_digest(data, &source_digest))
     cache_enabled = false;
-  fomdl = cache_enabled ? fopen(omdl_path, "rb") : NULL;
+  fomdl = cache_enabled ? obs_cache_open(omdl_path) : NULL;
   if (fomdl) {
     if (omdl_cache_preflight(fomdl, &cache_layout, source_digest, abi_tag,
                              &omdl_cache_metas, &omdl_cache_osg)) {
@@ -2920,7 +2944,7 @@ bool obs_gltf_cache_prepare_cpu(const char *source,
   /* Avoid parsing/loading the entire source twice on a cold cache miss:
    * the async worker immediately builds a source inventory if no OMDL
    * exists. The cook path is still separate from legacy load_gltf(). */
-  FILE *fp = fopen(cache_path, "rb");
+  FILE *fp = obs_cache_open(cache_path);
   if (!fp)
     return false;
   uint64_t source_digest = 0;

@@ -680,6 +680,11 @@ static bool cook_primitive(const StaticWork *work, ObsGltfCacheCandidate *c,
       return false;
     indices[i] = (uint32_t)vertex;
   }
+  if (p->material && p->material->normal_texture.texture &&
+      !find_attribute(p, cgltf_attribute_type_tangent))
+    obs_gltf_make_tangents(verts->pos, verts->normal, verts->texCoord,
+                           verts->tangent, sizeof(Vertex), work->vertices, indices,
+                           work->indices);
   if (!cook_meshlets(verts, indices, work->indices / 3, c, meta))
     return false;
   memcpy(m->aabbMin, meta->aabbMin, sizeof(meta->aabbMin));
