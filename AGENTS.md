@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-Obsidian is a C23 Vulkan engine/editor with scene, asset, physics, audio, and input subsystems. A single embedded MonadC runtime exposes selected engine capabilities to compiled Monad code; the engine and renderer remain C-owned. Treat `README.org`, `docs/ARCHITECTURE.org`, and `TODO.org` as the current project map and task queue. Cycle reports describe historical snapshots, not current verification.
+Obsidian is a C23 Vulkan engine/editor with scene, asset, physics, audio, and input subsystems. A single embedded MonadC runtime exposes selected engine capabilities to compiled Monad code; the engine and renderer remain C-owned. Treat `docs/MANUAL.org`, `docs/ARCHITECTURE.org`, and `TODO.org` as the current project map and task queue. Cycle reports describe historical snapshots, not current verification.
 
 ## Architecture & Data Flow
 
@@ -34,7 +34,7 @@ make test-frame                  # Requires OBSIDIAN_MONAD_FRAME_RUNNER and a li
 make bench-font BENCH_ITERATIONS=20000  # CPU UTF-8 scan only
 ```
 
-`make test-all` is strict; set both `OBSIDIAN_MONAD_TEST_RUNNER` and `OBSIDIAN_MONAD_FRAME_RUNNER`. The runners must execute assertions in a real embedded host; parsing fixtures or passing native seam tests does not prove JIT, QTT, or renderer integration. `make msdf-tool MSDFGEN_SOURCE_DIR=/path/to/msdfgen` builds the optional MSDF utility. No lint target or formatter configuration is present; compiler warnings use the Makefile's `-Wall -Wextra` flags. `make clean` also removes the Jolt build directory. `make` does not track flag changes; after archive overlays or header/SDK changes, ensure dependent objects are rebuilt.
+`make test-all` is strict; set both `OBSIDIAN_MONAD_TEST_RUNNER` and `OBSIDIAN_MONAD_FRAME_RUNNER`. The runners must execute assertions in a real embedded host; parsing fixtures or passing native seam tests does not prove JIT, QTT, or renderer integration. `make msdf-tool MSDFGEN_SOURCE_DIR=/path/to/msdfgen` builds the optional MSDF utility. No lint target or formatter configuration is present; compiler warnings use the Makefile's `-Wall -Wextra` flags. `make` builds a missing MonadC checkout at `MONADC_ROOT` first. `make clean` keeps the Jolt build; `make distclean` removes it. `make web` packs the WebGL edition into `web/dist` and `make web-publish` puts that on the `gh-pages` branch. `make` does not track flag changes; after archive overlays or header/SDK changes, ensure dependent objects are rebuilt.
 
 ## Code Conventions & Common Patterns
 
@@ -47,7 +47,7 @@ Cross-thread work uses a bounded mailbox/request identity, not calls into the mu
 ## Important Files
 
 - `Makefile`: engine, libraries, tests, generated shader/font headers, and optional tools.
-- `README.md` / `README.org`: setup, build, demo, and capability overview.
+- `README.md`: overview and quick start, with drawings in `.github/assets/` (`tools/readme-plan.py` redraws the floor plan). `docs/MANUAL.org`: dependencies, keys, editor, Monad and test details.
 - `src/app/main.c`, `src/platform/window.c`: sample entry and event/frame checkpoints.
 - `src/monad/runtime.c`, `bindings.c`, `publication_queue.[ch]`, `publication_metrics.[ch]`, `semantic_preflight.[ch]`, `live_binding_txn.[ch]`: runtime lifecycle, host boundary, queued requests, timing, advisory checks, and publication-scoped callback effects.
 - `tests/build-contract.py`: build-plan and link-input checks; `tests/run_monad.sh` and `tests/run_frame_monad.sh`: real-host runner contracts.

@@ -45,8 +45,18 @@
 - =src/physics/character.[ch]= owns the first-person controller. It steps at a
   fixed 120 Hz and interpolates the view; footsteps, jumps and landings leave
   it as polled events, so physics never calls audio.
-- =src/audio/foley.[ch]= synthesizes footsteps and impacts per =ObsSurface=
-  (=src/core/surface.h=), which colliders carry as user data.
+- =src/audio/acoustics.[ch]= turns PBR values into matter (density, stiffness,
+  loss, grit) and matter and shape into resonances; =src/audio/foley.[ch]= plays
+  steps and impacts with them. =src/app/museum_matter.[ch]= measures models on a
+  worker (=src/assets/gltf_average.[ch]=).
+- =src/graphics/autofocus.[ch]= picks a focus distance from 33 depth samples read
+  back without waiting for the GPU.
+- =src/core/baked.[ch]= opens every file of =~/.cache/obsidian=: the loose one, or
+  else its copy in =obsidian.baked=. The pack is not appended to the executable
+  because MonadC hashes the running executable to key its module cache.
+- =obs_play_mode_enable()= (=src/platform/window.h=) lets one window alternate
+  between playing and editing; =obs_defer_editor_boot()= leaves the Monad boot,
+  seconds long, until the editor is first opened.
 - =src/audio/spatial.[ch]= mixes 48 voices. =spatial_steam.[ch]= opens Steam
   Audio with =dlopen= for HRTF, occlusion and reverb; if that fails the
   built-in path is used. Tracing stays off the audio callback.

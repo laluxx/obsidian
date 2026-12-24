@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 500" role="img" aria-labelledby="t d">
+  <title id="t">How one frame is drawn</title>
+  <desc id="d">In order: shadows, task shader, mesh shader, materials, air, lens, bloom and tone map.</desc>
+  <style>
+    text { font-family: system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .h { font-size: 27px; font-weight: 650; fill: #faf6ee; }
+    .p { font-size: 20px; fill: #cdc3b3; }
+    .l { fill: none; stroke: #8a7a62; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; marker-end: url(#a); }
+  </style>
+  <defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M1 1l8 4-8 4" fill="none" stroke="#8a7a62" stroke-width="2"/></marker></defs>
+  <rect width="1280" height="500" rx="20" fill="#1b1814"/>
+  <g transform="translate(52 70)"><rect width="276" height="150" rx="12" fill="#26211b"/><path d="M24 26h34" stroke="#8a7a62" stroke-width="5" stroke-linecap="round"/><text class="h" x="24" y="68">Shadows</text><text class="p" x="24" y="98">Four cascades,</text><text class="p" x="24" y="123">reused while still</text></g>
+  <path class="l" d="M331 145h17"/>
+  <g transform="translate(353 70)"><rect width="276" height="150" rx="12" fill="#26211b"/><path d="M24 26h34" stroke="#b58a45" stroke-width="5" stroke-linecap="round"/><text class="h" x="24" y="68">Task shader</text><text class="p" x="24" y="98">Skips clusters that</text><text class="p" x="24" y="123">cannot be seen</text></g>
+  <path class="l" d="M632 145h17"/>
+  <g transform="translate(654 70)"><rect width="276" height="150" rx="12" fill="#26211b"/><path d="M24 26h34" stroke="#b58a45" stroke-width="5" stroke-linecap="round"/><text class="h" x="24" y="68">Mesh shader</text><text class="p" x="24" y="98">Emits the triangles</text><text class="p" x="24" y="123">that remain</text></g>
+  <path class="l" d="M933 145h17"/>
+  <g transform="translate(955 70)"><rect width="276" height="150" rx="12" fill="#26211b"/><path d="M24 26h34" stroke="#e2b978" stroke-width="5" stroke-linecap="round"/><text class="h" x="24" y="68">Materials</text><text class="p" x="24" y="98">PBR, environment light,</text><text class="p" x="24" y="123">baked rooms, HDR</text></g>
+  <g transform="translate(52 286)"><rect width="276" height="150" rx="12" fill="#26211b"/><path d="M24 26h34" stroke="#9db7c9" stroke-width="5" stroke-linecap="round"/><text class="h" x="24" y="68">Air</text><text class="p" x="24" y="98">Occlusion, sun shafts</text><text class="p" x="24" y="123">and haze</text></g>
+  <path class="l" d="M331 361h17"/>
+  <g transform="translate(353 286)"><rect width="276" height="150" rx="12" fill="#26211b"/><path d="M24 26h34" stroke="#9db7c9" stroke-width="5" stroke-linecap="round"/><text class="h" x="24" y="68">Lens</text><text class="p" x="24" y="98">Depth of field by</text><text class="p" x="24" y="123">thin-lens optics</text></g>
+  <path class="l" d="M632 361h17"/>
+  <g transform="translate(654 286)"><rect width="276" height="150" rx="12" fill="#26211b"/><path d="M24 26h34" stroke="#9db7c9" stroke-width="5" stroke-linecap="round"/><text class="h" x="24" y="68">Bloom</text><text class="p" x="24" y="98">Scattered light, and</text><text class="p" x="24" y="123">a meter for exposure</text></g>
+  <path class="l" d="M933 361h17"/>
+  <g transform="translate(955 286)"><rect width="276" height="150" rx="12" fill="#26211b"/><path d="M24 26h34" stroke="#faf6ee" stroke-width="5" stroke-linecap="round"/><text class="h" x="24" y="68">Tone map</text><text class="p" x="24" y="98">ACES or AgX,</text><text class="p" x="24" y="123">then the screen</text></g>
+  <path class="l" d="M1093.0 224v29H190.0v25"/>
+</svg>
