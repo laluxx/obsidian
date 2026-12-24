@@ -348,11 +348,33 @@ static void test_mixer(bool steam) {
     assert(!obs_voice_play(s_mono, 100, &(ObsVoiceDesc){.gain = 1}));
 }
 
+/* Wind off to one side reaches both ears about equally, and not as one signal. */
+static void test_spread(void) {
+    enum { N = AUDIO_SAMPLE_RATE };
+    static float out[N * 2];
+    assert(obs_spatial_init_offline(false));
+    obs_foley_wind((ObsFoleySeed){7}, s_mono, N);
+    const ObsListener ears = {.forward = {0, 0, -1}, .up = {0, 1, 0}};
+    const ObsVoiceDesc d = {.loop = true, .gain = 1, .reach = 7, .reverb = -1,
+                            .spread = 0.85f, .position = {12, 0, 0}};
+    assert(obs_voice_play(s_mono, N, &d));
+    obs_spatial_update(&ears, 0.016f);
+    memset(out, 0, sizeof(out));
+    obs_spatial_render(out, N);
+    obs_spatial_shutdown();
+    const float l = level(out, N, 2), r = level(out + 1, N, 2);
+    double both = 0;
+    for (uint32_t i = 0; i < N; ++i) both += (double)out[2 * i] * out[2 * i + 1];
+    assert(l > 1.0e-3f && r / l < 1.6f && l / r < 1.6f);
+    assert(fabs(both / N) < 0.7 * l * r);
+}
+
 int main(void) {
     test_acoustics();
     test_foley();
     test_mixer(false);
     test_mixer(true);
     puts("ok: foley and spatial audio");
+    test_spread();
     return 0;
 }

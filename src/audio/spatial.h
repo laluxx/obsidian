@@ -31,6 +31,7 @@ typedef struct {
     bool loop;
     float gain, pitch;  /* pitch 0 means 1 */
     float reach;    /* metres at which level starts to fall; 0 means 1 */
+    float spread;   /* 0 a point, 1 all around, like wind; loops only */
     float reverb;   /* send level; negative for none, 0 means 1 */
 } ObsVoiceDesc;
 

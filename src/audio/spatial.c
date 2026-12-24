@@ -33,7 +33,7 @@ typedef struct {
     float distance; /* when last measured; negative before that */
     float shift, shift_goal;   /* of pitch, by movement */
     float clear, clear_goal;   /* one-pole coefficient; 1 passes everything */
-    float dulled;
+    float dulled, dulled_far;
     /* Built-in panner. */
     float distance_gain, openness;
     float history[EAR_DELAY];
@@ -438,7 +438,9 @@ static void room(const float *send, float *left, float *right) {
 /// Mixing
 
 /* Reads one block, resampled, and advances the voice. False when it ends. */
-static bool fetch(Voice *v, float *mono) {
+/* `far` is the same loop half a turn away: alike, yet unrelated, so that a wide
+ * voice fills both ears without sitting inside the head. */
+static bool fetch(Voice *v, float *mono, float *far) {
     const float step = (v->target - v->gain) / BLOCK;
     const float bend = (v->shift_goal - v->shift) * 0.2f / BLOCK;
     const float haze = (v->clear_goal - v->clear) * 0.2f / BLOCK;
@@ -463,6 +465,11 @@ static bool fetch(Voice *v, float *mono) {
         v->dulled += ((v->samples[a] + (v->samples[b] - v->samples[a]) * t) * v->gain -
                       v->dulled) * v->clear;
         mono[i] = v->dulled;
+        if (far) {
+            const float x = v->samples[(a + v->frames / 2u) % v->frames] * v->gain;
+            v->dulled_far += (x - v->dulled_far) * v->clear;
+            far[i] = v->dulled_far;
+        }
         v->cursor += (double)(v->desc.pitch * v->shift);
         if (v->desc.loop && v->cursor >= (double)v->frames)
             v->cursor -= (double)v->frames;
@@ -472,14 +479,16 @@ static bool fetch(Voice *v, float *mono) {
 }
 
 static void render_block(float *stereo) {
-    float left[BLOCK] = {0}, right[BLOCK] = {0}, send[BLOCK] = {0}, mono[BLOCK];
+    float left[BLOCK] = {0}, right[BLOCK] = {0}, send[BLOCK] = {0}, mono[BLOCK], far[BLOCK];
     const float *f = s_ears.forward, *u = s_ears.up;
     const float r[3] = {f[1] * u[2] - f[2] * u[1], f[2] * u[0] - f[0] * u[2],
                         f[0] * u[1] - f[1] * u[0]};
     for (uint32_t i = 0; i < VOICES; ++i) {
         Voice *v = &s_voices[i];
         if (v->state != PLAYING) continue;
-        const bool alive = fetch(v, mono);
+        const float spread = v->desc.loop && !v->desc.local
+                                 ? fminf(fmaxf(v->desc.spread, 0.0f), 1.0f) : 0.0f;
+        const bool alive = fetch(v, mono, spread > 0.0f ? far : NULL);
         float shared = 1.0f;
         if (v->desc.local) {
             for (int k = 0; k < BLOCK; ++k) {
@@ -487,7 +496,8 @@ static void render_block(float *stereo) {
                 right[k] += mono[k] * 0.7f;
             }
         } else {
-            float to[3];
+            float to[3], point[BLOCK];
+            for (int k = 0; k < BLOCK; ++k) point[k] = mono[k] * (1.0f - spread);
             for (int a = 0; a < 3; ++a)
                 to[a] = v->desc.position[a] - s_ears.position[a];
             const float distance = sqrtf(dot3(to, to));
@@ -498,11 +508,18 @@ static void render_block(float *stereo) {
             if (scale == 0.0f) direction[2] = -1.0f;
             if (s_steam) {
                 if (v->fresh) obs_steam_voice_reset(i);
-                obs_steam_voice_apply(i, mono, direction, s_binaural, left, right,
+                obs_steam_voice_apply(i, point, direction, s_binaural, left, right,
                                       &shared);
             } else {
-                pan(v, mono, direction, left, right);
+                pan(v, point, direction, left, right);
                 shared = 0.3f + 0.7f * v->openness;
+            }
+            if (spread > 0.0f) {
+                const float wide = 0.6f * spread * v->distance_gain * shared;
+                for (int k = 0; k < BLOCK; ++k) {
+                    left[k] += mono[k] * wide;
+                    right[k] += far[k] * wide;
+                }
             }
             /* Reverberation thins out far more slowly than the direct sound. */
             shared *= sqrtf(v->distance_gain);
