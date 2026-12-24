@@ -1,5 +1,6 @@
 /// spatial — positioned voices heard through rooms, around corners, by two ears
 #pragma once
+#include "acoustics.h"
 #include "surface.h"
 #include <stdbool.h>
 #include <stdint.h>
@@ -32,6 +33,11 @@ typedef struct {
     float reach;    /* metres at which level starts to fall; 0 means 1 */
     float reverb;   /* send level; negative for none, 0 means 1 */
 } ObsVoiceDesc;
+
+/* Air between a sound and the ears: it arrives late and shifted in pitch by
+ * movement (at the speed of sound), and duller from afar (by absorption). */
+void obs_spatial_set_air(const ObsAir *air);
+ObsAir obs_spatial_air(void);
 
 /* Handles are never reused while a sound plays; 0 is "no voice". The samples
  * are copied on play and shared by none, so callers may reuse their buffer. */
