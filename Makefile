@@ -151,6 +151,9 @@ $(SHADER_DIR)/post_air.frag.spv $(SHADER_DIR)/post_composite.frag.spv \
 $(SHADER_DIR)/post_dof.frag.spv $(SHADER_DIR)/post_bloom.frag.spv \
 $(SHADER_DIR)/post_tonemap.frag.spv: $(SHADER_DIR)/post_common.glsl
 $(SHADER_DIR)/grass.task.spv $(SHADER_DIR)/grass.mesh.spv: $(SHADER_DIR)/grass_common.glsl
+# Keep them: deleting intermediates would end every build with a long rm that
+# hides what came before it.
+.SECONDARY: $(SHADER_SPVS)
 # Convert SPIR-V to C header
 $(FONT_DIR)/%.h: $(FONT_DIR)/%.ttf
 	$(XXD) -i -n $(subst /,_,$(subst .,_,$(subst -,_,$(notdir $<)))) $< > $@
@@ -164,6 +167,14 @@ $(LIB_OBJECTS) $(MAIN_OBJECT): %.o: %.c $(SPV_HEADERS) $(FONT_HEADERS)
 	$(CC) $(CFLAGS) $(INCLUDES) -MMD -MP -c $< -o $@
 
 -include $(DEPFILES)
+
+# MonadC is a sibling checkout with a build of its own. Make it when it is not
+# there; keeping an existing one up to date is left to its own ./make.
+$(MONADC_LINK_INPUTS) &:
+	@test -x $(MONADC_ROOT)/make || { \
+	  echo 'ERROR: no MonadC checkout at $(MONADC_ROOT); set MONADC_ROOT=/path/to/monadc' >&2; exit 1; }
+	@echo 'Building MonadC in $(MONADC_ROOT) (first time only)'
+	cd $(MONADC_ROOT) && env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL ./make all
 
 # Build executable by linking all objects directly
 $(EXECUTABLE): Makefile $(ALL_OBJECTS) $(JOLTC_STATIC) $(MONADC_LINK_INPUTS)
@@ -966,6 +977,14 @@ $(TEST_BUILD)/spatial-audio: tests/native/spatial_audio.c $(wildcard src/audio/*
 	$(CC) $(CFLAGS) $(INCLUDES) $< $(wildcard src/audio/*.c) -o $@ -pthread -ldl -lm
 test-native: test-spatial-audio
 
+.PHONY: test-autofocus
+test-autofocus: $(TEST_BUILD)/autofocus
+	@$<
+$(TEST_BUILD)/autofocus: tests/native/autofocus.c src/graphics/autofocus.c src/graphics/autofocus.h
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(TEST_NATIVE_CFLAGS) $(INCLUDES) tests/native/autofocus.c src/graphics/autofocus.c -lm -o $@
+test-native: test-autofocus
+
 .PHONY: test-sky-volume
 test-sky-volume: $(TEST_BUILD)/sky-volume
 	@$<
@@ -974,11 +993,43 @@ $(TEST_BUILD)/sky-volume: tests/native/sky_volume.c src/graphics/sky_volume.c sr
 	$(CC) $(TEST_NATIVE_CFLAGS) -D_GNU_SOURCE $(INCLUDES) tests/native/sky_volume.c src/graphics/sky_volume.c -lm -lpthread -o $@
 test-native: test-sky-volume
 
+.PHONY: test-baked
+test-baked: $(TEST_BUILD)/baked
+	@$(TEST_BUILD)/baked
+$(TEST_BUILD)/baked: tests/native/baked.c src/core/baked.c src/core/baked.h
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) -Isrc/core tests/native/baked.c src/core/baked.c -o $@ -pthread
+test-native: test-baked
+
 .PHONY: render-capture
 render-capture: $(TEST_BUILD)/render-capture
 $(TEST_BUILD)/render-capture: tests/native/render_capture.c $(LIB_OBJECTS) $(JOLTC_STATIC)
 	@mkdir -p $(TEST_BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) $< $(LIB_OBJECTS) -o $@ $(LDFLAGS)
+
+# The cooked assets in one file beside ./obsidian, for a quick first start anywhere.
+.PHONY: bake
+bake: $(EXECUTABLE) $(TEST_BUILD)/render-capture
+	tools/bake.sh $(TEST_BUILD)/render-capture $(EXECUTABLE).baked
+
+# The WebGL edition in web/dist: exported from the engine, then packed by Node.
+WEB := web
+.PHONY: web web-serve web-publish
+$(TEST_BUILD)/web-sounds: $(WEB)/tools/sounds.c src/audio/foley.c src/audio/acoustics.c src/audio/foley.h src/audio/acoustics.h
+	@mkdir -p $(@D)
+	$(CC) -std=c23 -O2 -Wall -Wextra -Isrc/core -Isrc/audio -o $@ $(filter %.c,$^) -lm
+
+web: $(TEST_BUILD)/render-capture $(TEST_BUILD)/web-sounds
+	@mkdir -p $(WEB)/build/raw
+	$(TEST_BUILD)/render-capture --museum --size 320x200 --frames 1 --output $(WEB)/build/last.rgba --export $(WEB)/build/raw
+	$(TEST_BUILD)/web-sounds $(WEB)/build/raw/sounds.wav $(WEB)/build/raw/sounds.json
+	cd $(WEB) && npm ci --no-audit --no-fund --ignore-scripts && node tools/build.mjs
+
+web-serve:
+	cd $(WEB)/dist && python3 -m http.server 8080 --bind 127.0.0.1
+
+web-publish:
+	$(WEB)/tools/publish.sh
 
 .PHONY: test-headless-matcap
 test-headless-matcap: $(EXECUTABLE) $(TEST_BUILD)/matcap-render
@@ -1216,7 +1267,7 @@ uninstall:
 	@if [ "$(INSTALL_DIR)" = "/usr" ]; then ldconfig; fi
 
 clean:
-	rm -rf $(BUILD_DIR) vendor/joltc/build
+	rm -rf $(BUILD_DIR)
 	rm -f $(ALL_OBJECTS) $(DEPFILES) $(SHADER_SPVS) $(SPV_HEADERS) $(FONT_HEADERS)
 	rm -f $(SHADER_DIR)/*.spv $(SHADER_DIR)/*.spv.h $(FONT_DIR)/*.h
 	rm -f $(LIB_NAME).a $(LIB_NAME).so $(EXECUTABLE)
@@ -1224,6 +1275,7 @@ clean:
 	find . -path ./.git -prune -o -type d \( -name __pycache__ -o -name .pytest_cache \) -prune -exec rm -rf {} +
 # Clean everything including shaders
 distclean: clean
+	rm -rf vendor/joltc/build
 	rm -f $(SHADER_DIR)/*.spv $(SHADER_DIR)/*.spv.h
 
 # Rebuild everything from scratch
