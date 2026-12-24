@@ -1,4 +1,9 @@
 **/joltc/build/
+/web/build/
+/web/node_modules/
+/web/dist/
+# Models without a known licence: never publish
+/assets/new/
 **/joltc/lib/
 **/joltc/bin/
 
@@ -6,6 +11,7 @@
 *.so
 *.a
 /obsidian
+/obsidian.baked*
 assets/fonts/*.h
 *.d
 
@@ -24,3 +30,6 @@ __pycache__/
 
 # Compiler failure IR dumps are generated diagnostics.
 *.bad.ll
+
+# Compiled Monad test fixtures
+/tests/monad/*.test.mo
