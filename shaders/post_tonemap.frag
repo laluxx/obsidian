@@ -12,6 +12,7 @@ layout(push_constant) uniform TonemapPush {
     int   curve; // 0 ACES, 1 AgX
     float seed;
     float saturation;
+    float outline; // width in pixels; 0 without a selection
 } pc;
 
 // AgX (Troy Sobotka), with Benjamin Wrensch's polynomial for its curve. It
@@ -32,6 +33,25 @@ vec3 agx(vec3 c) {
     return pow(max(outset * x, 0.0), vec3(2.2));
 }
 
+// How much of a thin line around the selection covers this pixel. Where
+// something stands in front of it, the line is faint.
+float outlineCoverage() {
+    ivec2 at = ivec2(gl_FragCoord.xy), last = textureSize(selectionMap, 0) - 1;
+    if (texelFetch(selectionMap, at, 0).r < 1.0) return 0.0;
+    float line = 0.0;
+    int reach = int(ceil(pc.outline)) + 1;
+    for (int y = -reach; y <= reach; ++y)
+        for (int x = -reach; x <= reach; ++x) {
+            ivec2 p = clamp(at + ivec2(x, y), ivec2(0), last);
+            float d = texelFetch(selectionMap, p, 0).r;
+            if (d >= 1.0) continue;
+            float cover = clamp(pc.outline + 0.5 - length(vec2(x, y)), 0.0, 1.0);
+            bool hidden = texelFetch(depthMap, p, 0).r < d - 2e-5;
+            line = max(line, cover * (hidden ? 0.35 : 1.0));
+        }
+    return line;
+}
+
 /// Shader entry
 void main() {
     vec3 light = decodeScene(texelFetch(sourceMap, ivec2(gl_FragCoord.xy), 0).rgb);
@@ -48,5 +68,7 @@ void main() {
         vec3  s = pow(color, vec3(1.0 / 2.2)) + n * pc.grain;
         color   = pow(clamp(s, 0.0, 1.0), vec3(2.2));
     }
+    if (pc.outline > 0.0)
+        color = mix(color, vec3(1.0, 0.33, 0.03), outlineCoverage());
     outColor = vec4(color, 1.0);
 }

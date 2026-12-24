@@ -322,9 +322,12 @@ void main() {
 
     // ── Normal ────────────────────────────────────────────────────────────────
     vec3 N;
+    float lost = 0.0; // roughness of the detail that a distant normal map averages away
     if (m.normalMapIndex >= 0) {
         vec3 n  = texture(textures[nonuniformEXT(m.normalMapIndex)], inTexCoord).rgb * 2.0 - 1.0;
         n.y     = -n.y; // OpenGL-convention normal maps need Y flipped for Vulkan
+        float len = clamp(length(n), 0.3, 1.0);
+        lost    = max(0.985 - len, 0.0) / len;
         N       = normalize(inTBN * n);
     } else {
         N = normalize(inTBN[2]);
@@ -339,6 +342,11 @@ void main() {
         roughness *= mr.g;
     }
     roughness = clamp(roughness, 0.04, 1.0);
+    // What is smaller than a pixel widens the highlight instead of flickering
+    // in it: averaged normals (Toksvig) and how the surface turns in between.
+    vec3  turnX = dFdx(N), turnY = dFdy(N);
+    float turned = min(0.5 * (dot(turnX, turnX) + dot(turnY, turnY)), 0.18);
+    roughness = pow(min(pow(roughness, 4.0) + min(2.0 * lost, 0.5) + turned, 1.0), 0.25);
     metallic  = clamp(metallic,  0.00, 1.0);
 
     // ── AO ────────────────────────────────────────────────────────────────────
