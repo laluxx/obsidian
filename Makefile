@@ -1019,6 +1019,12 @@ $(TEST_BUILD)/web-sounds: $(WEB)/tools/sounds.c src/audio/foley.c src/audio/acou
 	@mkdir -p $(@D)
 	$(CC) -std=c23 -O2 -Wall -Wextra -Isrc/core -Isrc/audio -o $@ $(filter %.c,$^) -lm
 
+# The synthesiser itself for browsers; the Curriculum site uses the same file.
+$(WEB)/build/synth.wasm: $(wildcard $(WEB)/synth/*.c $(WEB)/synth/libc/*.h) src/audio/foley.c src/audio/acoustics.c src/audio/foley.h src/audio/acoustics.h src/audio/audio.h src/core/surface.h
+	@mkdir -p $(@D)
+	clang --target=wasm32 -std=c23 -O3 -msimd128 -mbulk-memory -fno-math-errno -Wall -Wextra -nostdlib -I$(WEB)/synth/libc -Isrc/core -Isrc/audio \
+		-Wl,--no-entry -Wl,--strip-all -o $@ $(filter %.c,$^)
+
 web: $(TEST_BUILD)/render-capture $(TEST_BUILD)/web-sounds
 	@mkdir -p $(WEB)/build/raw
 	$(TEST_BUILD)/render-capture --museum --size 320x200 --frames 1 --output $(WEB)/build/last.rgba --export $(WEB)/build/raw
