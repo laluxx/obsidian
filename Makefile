@@ -142,15 +142,7 @@ $(SHADER_DIR)/%.task.spv: $(SHADER_DIR)/%.task
 $(SHADER_DIR)/%.mesh.spv: $(SHADER_DIR)/%.mesh
 	$(GLSLANG) -V --target-env vulkan1.3 $< -o $@
 # Shared GLSL included by more than one stage.
-$(SHADER_DIR)/pbr.frag.spv $(SHADER_DIR)/sdf.frag.spv: $(SHADER_DIR)/shadow_sampling.glsl
-$(SHADER_DIR)/pbr.frag.spv $(SHADER_DIR)/grass.frag.spv: $(SHADER_DIR)/sky_volume.glsl
-$(SHADER_DIR)/pbr.frag.spv $(SHADER_DIR)/sdf.frag.spv $(SHADER_DIR)/skybox.frag.spv \
-$(SHADER_DIR)/grass.frag.spv $(SHADER_DIR)/post_composite.frag.spv \
-$(SHADER_DIR)/post_bloom.frag.spv $(SHADER_DIR)/post_tonemap.frag.spv: $(SHADER_DIR)/scene_color.glsl
-$(SHADER_DIR)/post_air.frag.spv $(SHADER_DIR)/post_composite.frag.spv \
-$(SHADER_DIR)/post_dof.frag.spv $(SHADER_DIR)/post_bloom.frag.spv \
-$(SHADER_DIR)/post_tonemap.frag.spv: $(SHADER_DIR)/post_common.glsl
-$(SHADER_DIR)/grass.task.spv $(SHADER_DIR)/grass.mesh.spv: $(SHADER_DIR)/grass_common.glsl
+$(SHADER_SPVS): $(wildcard $(SHADER_DIR)/*.glsl)
 # Keep them: deleting intermediates would end every build with a long rm that
 # hides what came before it.
 .SECONDARY: $(SHADER_SPVS)

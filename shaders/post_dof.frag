@@ -9,7 +9,10 @@ layout(push_constant) uniform DofPush {
     float maxRadius;
 } pc;
 
-const int   TAPS   = 56;
+#ifndef LENS_TAPS
+#define LENS_TAPS 56
+#endif
+const int   TAPS   = LENS_TAPS;
 const float GOLDEN = 2.39996323;
 
 float viewDistance(vec2 uv) {
