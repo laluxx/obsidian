@@ -1,5 +1,6 @@
 /// foley — sounds computed from material, force and size as they happen
 #pragma once
+#include "acoustics.h"
 #include "surface.h"
 #include <stdbool.h>
 #include <stdint.h>
@@ -13,30 +14,46 @@
 
 typedef struct { uint32_t state; } ObsFoleySeed;
 
+/* What feet meet: a body that rings, and perhaps something loose on top. */
+typedef struct {
+    ObsBody body;
+    ObsSurface surface;
+} ObsGround;
+ObsGround obs_foley_ground(ObsSurface surface); /* a typical one */
+
 /* effort: 0 a careful creep .. 1 a sprint. It changes the timbre and the
  * timing of heel and toe, not only the level. */
-uint32_t obs_foley_step(ObsSurface surface, float effort, ObsFoleySeed *seed,
-                        float *mono);
-uint32_t obs_foley_jump(ObsSurface surface, ObsFoleySeed *seed, float *mono);
+uint32_t obs_foley_step(const ObsGround *ground, const ObsAir *air, float effort,
+                        ObsFoleySeed *seed, float *mono);
+uint32_t obs_foley_jump(const ObsGround *ground, const ObsAir *air,
+                        ObsFoleySeed *seed, float *mono);
 /* fall: 0 a hop .. 1 a hard landing. */
-uint32_t obs_foley_land(ObsSurface surface, float fall, ObsFoleySeed *seed,
-                        float *mono);
-/* A ball or crate striking a surface. speed in m/s; size in metres. */
-uint32_t obs_foley_impact(ObsSurface surface, float speed, float size,
-                          ObsFoleySeed *seed, float *mono);
-/* A struck bar: metal rings, wood knocks, glass shimmers. */
-uint32_t obs_foley_bar(ObsSurface material, float hz, float force,
+uint32_t obs_foley_land(const ObsGround *ground, const ObsAir *air, float fall,
+                        ObsFoleySeed *seed, float *mono);
+/* Two bodies meeting at a speed in m/s. Both ring, for as long and as high as
+ * their matter and shape allow, and only as brightly as their contact is short. */
+uint32_t obs_foley_hit(const ObsGround *struck, const ObsBody *striker,
+                       const ObsAir *air, float speed, ObsFoleySeed *seed,
+                       float *mono);
+/* A bar tuned to a pitch: metal sings, wood knocks, glass shimmers. */
+uint32_t obs_foley_bar(const ObsMatter *matter, float hz, float force,
                        ObsFoleySeed *seed, float *mono);
 uint32_t obs_foley_button(bool down, ObsFoleySeed *seed, float *mono);
 /* A soft chord that rises and fades, for changes of light and mood. */
 uint32_t obs_foley_swell(float hz, float seconds, ObsFoleySeed *seed,
                          float *mono);
 uint32_t obs_foley_bird(ObsFoleySeed *seed, float *mono);
-/* Air pushed aside by something thrown. */
-uint32_t obs_foley_whoosh(float effort, ObsFoleySeed *seed, float *mono);
+/* Air torn by something `size` metres wide thrown at a speed in m/s. */
+uint32_t obs_foley_flight(float speed, float size, const ObsAir *air,
+                          ObsFoleySeed *seed, float *mono);
 
 /* Seamless loops. */
 void obs_foley_wind(ObsFoleySeed seed, float *mono, uint32_t frames);
 void obs_foley_crickets(ObsFoleySeed seed, float *mono, uint32_t frames);
 void obs_foley_flame(ObsFoleySeed seed, float *mono, uint32_t frames);
 void obs_foley_room(ObsFoleySeed seed, float *mono, uint32_t frames);
+/* A V8 idling at some 700 turns a minute; raise the pitch to rev it. */
+void obs_foley_engine(ObsFoleySeed seed, float *mono, uint32_t frames);
+/* Drums, bass and chords at 120 beats a minute, as a small speaker gives it.
+ * Loops when `frames` holds whole bars of two seconds. */
+void obs_foley_groove(ObsFoleySeed seed, float *mono, uint32_t frames);
