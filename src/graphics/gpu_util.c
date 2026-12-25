@@ -255,7 +255,8 @@ VkPipeline obs_gpu_pipeline_create(VulkanContext *ctx,
       .scissorCount = 1};
   const VkPipelineRasterizationStateCreateInfo raster = {
       .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
-      .polygonMode = VK_POLYGON_MODE_FILL,
+      .polygonMode =
+          desc->lines ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL,
       .cullMode = VK_CULL_MODE_NONE,
       .lineWidth = 1.0f};
   const VkPipelineMultisampleStateCreateInfo multisample = {

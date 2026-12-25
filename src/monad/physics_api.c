@@ -3,6 +3,7 @@
 #include "foreign.h"
 #include "physics.h"
 #include "scene.h"
+#include "shatter.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -399,6 +400,51 @@ MESH_FLOAT_READER(mesh_mass, mass, "Mass in kilograms.")
 MESH_FLOAT_READER(mesh_friction, friction, "Jolt friction coefficient.")
 MESH_FLOAT_READER(mesh_restitution, restitution,
                   "Jolt restitution coefficient.")
+
+MESH_FLOAT_READER(mesh_toughness, toughness,
+                  "Energy of a blow that breaks it, in joules.")
+
+static monad_status_t mesh_toughness_set(monad_object_space_t *space, size_t argc,
+                                         monad_value_t *const *args,
+                                         monad_value_t **out, void *ctx,
+                                         monad_error_t *error) {
+  Mesh *mesh = NULL;
+  double joules = 0.0;
+  if (!physics_write_allowed(error) || argc != 2 || !args || !out ||
+      !physics_mesh_value(args[0], ctx, &mesh, error) ||
+      monad_value_as_f64(args[1], &joules, error) != MONAD_OK ||
+      !isfinite(joules) || joules < 0.0 || joules > 1.0e12)
+    return obs_host_invalid(error, "expected a live mesh and joules, 0 for invincible");
+  mesh->toughness = (float)joules;
+  *out = monad_value_bool(space, true);
+  return *out ? MONAD_OK : MONAD_ERROR_OUT_OF_MEMORY;
+}
+
+/* One function for both: `ctx` of the entry cannot tell them apart. */
+static monad_status_t mesh_break(monad_object_space_t *space, size_t argc,
+                                 monad_value_t *const *args, monad_value_t **out,
+                                 void *ctx, monad_error_t *error, bool mend) {
+  Mesh *mesh = NULL;
+  if (!physics_write_allowed(error) || argc != 1 || !args || !out ||
+      !physics_mesh_value(args[0], ctx, &mesh, error))
+    return obs_host_invalid(error, "expected a live scene mesh");
+  const size_t index = (size_t)(mesh - scene->meshes.items);
+  *out = monad_value_bool(space, mend ? obs_shatter_mend(index)
+                                      : obs_shatter(index, NULL, NULL));
+  return *out ? MONAD_OK : MONAD_ERROR_OUT_OF_MEMORY;
+}
+
+static monad_status_t mesh_shatter(monad_object_space_t *space, size_t argc,
+                                   monad_value_t *const *args, monad_value_t **out,
+                                   void *ctx, monad_error_t *error) {
+  return mesh_break(space, argc, args, out, ctx, error, false);
+}
+
+static monad_status_t mesh_mend(monad_object_space_t *space, size_t argc,
+                                monad_value_t *const *args, monad_value_t **out,
+                                void *ctx, monad_error_t *error) {
+  return mesh_break(space, argc, args, out, ctx, error, true);
+}
 
 static monad_status_t mesh_body_exists(monad_object_space_t *space, size_t argc,
                                        monad_value_t *const *args,
@@ -858,6 +904,12 @@ bool obs_monad_register_physics_api(ObsMonadRuntime *host,
        NULL},
       {"mesh-restitution", "Jolt body restitution coefficient.", 1,
        mesh_restitution, NULL},
+      {"mesh-toughness", "Joules it takes to break it; 0 is invincible.", 1,
+       mesh_toughness, NULL},
+      {"mesh-toughness!", "Set the joules it takes to break it; 0 is invincible.", 2,
+       mesh_toughness_set, NULL},
+      {"mesh-shatter!", "Break it into its pieces now.", 1, mesh_shatter, NULL},
+      {"mesh-mend!", "Put a broken mesh back in one piece.", 1, mesh_mend, NULL},
       {"mesh-physics-body?", "Whether this mesh currently owns a Jolt body.", 1,
        mesh_body_exists, NULL},
       {"mesh-physics-configure!",

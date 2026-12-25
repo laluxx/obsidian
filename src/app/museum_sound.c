@@ -161,6 +161,24 @@ void obs_museum_sound_bar(const ObsMatter *matter, float hz, float force,
          1.2f);
 }
 
+void obs_museum_sound_shatter(const ObsShatterEvent *e) {
+  if (!sound.ready)
+    return;
+  const ObsAir air = obs_spatial_air();
+  const float violence = sqrtf(e->energy / fmaxf(e->toughness, 0.1f));
+  emit(obs_foley_shatter(&e->whole, e->pieces, e->count, e->all, &air, violence,
+                         &sound.seed, s_mono), e->at, 1.0f, 2.6f, 1.0f);
+}
+
+void obs_museum_sound_landings(const ObsBody *things, const float *speeds, uint32_t count,
+                               const ObsGround *on, const float at[3]) {
+  if (!sound.ready)
+    return;
+  const ObsAir air = obs_spatial_air();
+  emit(obs_foley_landings(things, speeds, count, on, &air, &sound.seed, s_mono), at, 0.85f,
+       1.6f, 1.0f);
+}
+
 void obs_museum_sound_button(bool down, const float at[3]) {
   if (sound.ready)
     emit(obs_foley_button(down, &sound.seed, s_mono), at, 0.8f, 1.2f, 0.6f);

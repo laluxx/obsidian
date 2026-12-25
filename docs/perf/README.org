@@ -54,6 +54,148 @@ frames per process. Override them without editing code:
   --output build/bench/editor-2026-10-11
 #+end_src
 
+* Full profiling entrypoint
+
+=make profile= is the longer, end-to-end profiling pass. It runs the registered
+CPU microbenchmark group, then the headless engine benchmark with whole-process
+hardware counters, then separate gprofng, Callgrind and Massif runs. The
+function profiles cover both skin-override routing and transparent-mesh sort.
+The instrumented runs are kept out of the timing distributions so profiler
+overhead cannot contaminate the normal engine measurements:
+
+#+begin_src sh
+make profile
+# Compare the same Sponza scene with the validated OMDL cache warm:
+BENCH_MONAD_MANIFEST=tests/monad/bench-scene-warm.mon make profile
+# Smaller repeatable workload (120 measured frames, 30 warm-up frames):
+PROFILE_CPU=off PROFILE_RUNS=1 \
+  BENCH_MONAD_MANIFEST=tests/monad/bench-minimal.mon \
+  make profile PROFILE_OUTPUT=build/bench/profile-smoke
+#+end_src
+
+The engine report retains per-frame CPU/GPU distributions, startup milestones,
+process RSS, constructor-attributed Vulkan allocations, GPU heap estimates when
+supported, and =perf stat= cycles/instructions/cache references/cache misses.
+The hardware counters cover each whole benchmark process, including startup
+and teardown; they are not per-frame or per-function counters. gprofng samples
+real CPU time at 1 ms intervals for the production skin-override benchmark and
+the transparent-sort benchmark. Callgrind's resolved function tables add
+inclusive/self instruction and memory-access counts, branch counts, and
+simulated I1/D1/last-level cache misses. The skin-override profile runs one
+frame per input size; the transparent-sort cache simulation runs one sort per
+workload and reports benchmark-wide counters. Callgrind currently does not
+resolve transparent-sort function rows in this environment, so gprofng supplies
+function-level CPU attribution but not function-local cache misses. Hardware
+sampling with =perf record= is blocked here by =perf_event_paranoid=.
+Massif reports the engine's heap/stack peak and allocation call trees during
+startup plus one measured frame, not the 600-frame steady-state sample.
+Massif includes allocations in Vulkan/LLVM and other external libraries; use
+the engine's allocation-owner and RSS sections to distinguish tracked engine
+GPU allocations from whole-process host memory.
+
+** Shadow atlas memory tradeoff
+
+The current four-cascade atlas uses 1024x1024 D32 tiles in a 2x2 atlas.
+Two in-flight frame atlases plus the shared resting-caster atlas consume
+48 MiB of logical depth texels, down from 192 MiB at 2048x2048 tiles.
+Depth precision is unchanged; per-cascade spatial detail is lower. This is an
+explicit memory/quality tradeoff, not a quality-preserving optimization.
+No frame-time gain is claimed until active shadow-pass timings demonstrate it.
+Restore =OBS_SHADOW_TILE_SIZE=2048= in =src/graphics/shadow_cascades.h= to
+restore the prior tile resolution.
+
+** Geometry upload staging
+
+Geometry batches now reuse the persistent mapped upload buffer when the
+validated batch fits. Cooked source spans pack directly into that buffer;
+prepared cache-file batches copy there and release their temporary bytes
+immediately. Oversized batches retain the one-shot staging fallback.
+
+On the same cold Sponza workload, Massif peak fell from 94,468,480 bytes
+(90.1 MiB) to 81,727,720 bytes (77.9 MiB). The prior 29.77 MiB
+=mega_geometry_submit_prepared= staging owner no longer appears in the
+post-change resource-owner report. This is a measured memory reduction, not a
+claimed scene-load speedup: scene-load CPU p50 was 278.5 ms in the prior run
+and 308.3 ms in the new run; timing and cache-miss totals were noisier in the
+new run. Compare raw reports before drawing timing conclusions.
+
+** DDS staging retirement
+
+=load_texture_dds= now pumps the async upload queue before allocating another
+DDS staging buffer. The pump does not wait for GPU completion; it submits older
+transfers and retires staging allocations whose fences have completed.
+
+On the cold 69-texture Sponza workload, a five-run comparison measured a
+=load_texture_dds= staging peak of 48.7 MiB without this pre-allocation pump,
+2.0 MiB when pumping before every texture, 6.7 MiB when pumping every four
+textures, and 12.0 MiB when pumping every eight. The per-texture policy remains
+enabled: it had the lowest measured peak and did not add scene-load wall time
+in that run set (344.4 ms, versus 353.3 ms and 350.8 ms for batches of four and
+eight). Scene-load CPU medians were 335.4 ms, 333.8 ms, and 339.5 ms,
+respectively; this is not a reliable CPU speedup claim.
+
+A later per-texture repeat ran while the GPU was 94–100% busy: its staging
+peak was 5.3 MiB, scene-load wall p50 389.7 ms, and GPU-frame p50 2.293 ms,
+versus about 0.945 ms GPU-frame p50 in the earlier cadence runs. Treat these
+as separate device-state samples; do not infer a regression from that timing
+change. The observed reduction in retained staging is clear, but the
+load-time effect is not stable enough to claim.
+
+** Transparent-sort cache locality
+
+=sort_meshes_by_alpha= keeps Shell sort for fewer than 2048 transparent
+draws. The large-blend heap path now stores one 32-bit distance per blend
+position and swaps that key with the existing draw index. Heap sifts read a
+compact key array instead of gathering =distance[mesh_index]= from a
+mesh-capacity-sized array; sorted mesh indices stay in their existing draw
+range, so there is no second index copy.
+
+The CPU-only microbenchmark reports median nanoseconds per sort (five samples;
+16 sorts per sample):
+
+| Meshes | Blend | Case      | Before ns/sort | Current ns/sort | Change |
+|--------+-------+-----------+----------------+-----------------+--------|
+|    128 |   128 | all blend |           1342 |            1353 |  +0.8% |
+|    128 |    96 | mixed     |            981 |             972 |  -0.9% |
+|    512 |   512 | all blend |          11281 |           11381 |  +0.9% |
+|    512 |   384 | mixed     |           8566 |            7785 |  -9.1% |
+|   2048 |  2048 | all blend |         123915 |          103817 | -16.2% |
+|   2048 |  1536 | mixed     |         120849 |          115809 |  -4.2% |
+|   8192 |  8192 | all blend |         679535 |          535844 | -21.2% |
+|   8192 |  6144 | mixed     |         483505 |          387392 | -19.9% |
+
+These are individual host runs, not a Big-O proof; small deltas are within
+normal run-to-run noise. The current benchmark links only the sorter module;
+the earlier target also linked =renderer.c=, with unrelated function sections
+discarded by the linker. The gprofng 512-sort sample showed exclusive
+=mesh_heap_sift_down= CPU of 0.033 s before and 0.026 s after; inclusive
+=sort_meshes_by_alpha= CPU was 0.036 s and 0.030 s. Callgrind's
+benchmark-wide D1 read misses were 724,851 before and 505,554 after. The
+transparent-sort harness was narrowed to link only the sorter between those
+cache-profile runs, so the aggregate miss change is directional, not a
+function-local measurement.
+
+Scratch remains a single retained high-water allocation. The small Shell path
+uses four bytes per mesh-capacity slot as before; the large path needs only
+four bytes per transparent draw, and the draw-index array supplies the other
+half of the sortable pair. This avoids the 8-byte-per-blend temporary-record
+variant while preserving the cache-local heap path.
+
+The complete text reports and raw profiling data live beside =summary.json= as
+=profile-gprofng.txt= / =profile-gprofng.er=, =profile-callgrind.txt= /
+=profile-callgrind.out=, =profile-gprofng-transparent-sort.txt= /
+=profile-gprofng-transparent-sort.er=,
+=profile-transparent-sort-callgrind.txt= /
+=profile-transparent-sort-callgrind.out=, and =profile-massif.txt= /
+=profile-massif.out=.
+Reuse =PROFILE_OUTPUT= only for a new run; existing
+benchmark output is never overwritten. Set =PROFILE_CPU=off= to skip CPU
+microbenchmarks, or =PROFILE_FUNCTIONS=off= / =PROFILE_MEMORY=off= to omit one
+instrumented run. These tools profile observed workloads; they do not prove
+asymptotic Big-O. To investigate scaling, run the relevant named microbenchmark
+at multiple input sizes and compare workload counts and measured operation
+costs.
+
 The actual graphics surface is required: an X/Wayland display and a working
 Vulkan device. The program exits after the requested number of frames. Each
 run writes raw frame/lifecycle data and a combined =summary.json=; stdout and

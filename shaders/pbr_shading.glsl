@@ -1,7 +1,12 @@
 /// pbr_shading.glsl — how a surface turns light into radiance
 // Shared with the WebGL edition. The includer provides `ubo` with view, proj and
 // cameraPos, lighting.glsl, shadow_sampling.glsl, sky_volume.glsl and
-// `opaqueScreenMap`, which holds the scene behind glass.
+// `opaqueScreenMap`, which holds the scene behind glass. SURFACE_OPAQUE leaves
+// glass out, for programs that can only draw solid things.
+
+#ifndef SCREEN_SIZE
+#define SCREEN_SIZE vec2(textureSize(opaqueScreenMap, 0))
+#endif
 
 /// Constants
 const float PI          = 3.14159265358979;
@@ -95,6 +100,7 @@ void iblAmbient(
 }
 
 /// Screen-space refraction
+#ifndef SURFACE_OPAQUE
 // Returns scene-linear HDR color seen through a refracting surface.
 // viewPos, viewN, viewV are all in view space.
 // roughness > 0 produces a cheap 5-tap cross blur for frosted glass.
@@ -125,7 +131,7 @@ vec3 getTransmittedColor(
     if (length(uvOffset) > maxDistortion)
         uvOffset = normalize(uvOffset) * maxDistortion;
 
-    vec2 screenUV = gl_FragCoord.xy / vec2(textureSize(opaqueScreenMap, 0));
+    vec2 screenUV = gl_FragCoord.xy / SCREEN_SIZE;
     vec2 refrUV   = screenUV + uvOffset;
 
     if (refrUV.x >= 0.0 && refrUV.x <= 1.0 && refrUV.y >= 0.0 && refrUV.y <= 1.0) {
@@ -151,6 +157,7 @@ vec3 getTransmittedColor(
         return textureLod(prefilterMap, worldR, roughness * IBL_MAX_LOD).rgb;
     }
 }
+#endif
 
 /// Surface
 
@@ -230,6 +237,7 @@ vec3 shadeSurface(Surface s) {
     // ── Transmission (KHR_materials_transmission + volume + dispersion) ───────
     vec3 localLinear;
 
+#ifndef SURFACE_OPAQUE
     if (s.transmission > 0.0 && useIBL) {
         vec4  viewPos4 = ubo.view * vec4(s.position, 1.0);
         vec3  viewPos  = viewPos4.xyz;
@@ -274,7 +282,9 @@ vec3 shadeSurface(Surface s) {
         // Mix diffuse and transmission in linear space; specular and emissive always add on top
         localLinear = mix(diffuseLight, transmissionColor, s.transmission * (1.0 - metallic))
                     + specularLight + emissive;
-    } else {
+    } else
+#endif
+    {
         localLinear = diffuseLight + specularLight + emissive;
     }
     return localLinear;

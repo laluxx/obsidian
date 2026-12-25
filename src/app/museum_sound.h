@@ -2,6 +2,7 @@
 #pragma once
 #include "character.h"
 #include "foley.h"
+#include "shatter.h"
 #include "spatial.h"
 #include "surface.h"
 #include <stdbool.h>
@@ -38,6 +39,10 @@ void obs_museum_sound_hit(const ObsGround *struck, const ObsBody *striker,
                           float speed, const float at[3]);
 void obs_museum_sound_bar(const ObsMatter *matter, float hz, float force,
                           const float at[3]);
+/* What broke, and what lands together. */
+void obs_museum_sound_shatter(const ObsShatterEvent *broke);
+void obs_museum_sound_landings(const ObsBody *things, const float *speeds, uint32_t count,
+                               const ObsGround *on, const float at[3]);
 void obs_museum_sound_button(bool down, const float at[3]);
 void obs_museum_sound_throw(float speed, float size);
 void obs_museum_sound_swell(float hz);

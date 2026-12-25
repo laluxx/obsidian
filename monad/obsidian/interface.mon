@@ -1,0 +1,441 @@
+;;; interface.mon --- the toolbar, the guide and every panel on the right.
+
+:author Laluxx
+:version 0.1.0
+:keywords obsidian editor interface panels
+
+;;; Commentary:
+
+;; A panel is a procedure of its own name, run for every frame it is shown.
+;; Each ui- row draws itself and answers with its value, so this is a panel:
+;;
+;;   (define my-speed 1.0)
+;;   (define (my-panel name)
+;;     (set! my-speed (ui-number "Speed" my-speed 0.01 0.0 10.0))
+;;     (if (ui-button "Stop" "stop") (set! my-speed 0.0) 0.0))
+;;   (panel-define! "Mine" "cube" my-panel)
+;;
+;; Rows go one below the other. (ui-grid "1fr 2fr 80px") puts what follows in
+;; columns until (ui-end); "3x" is three alike and "fit 120px" as many as fit.
+;; (ui-card "Title") draws a box around rows, until (ui-end) as well. Both nest.
+;; (ui-state "name" 0) remembers a whole number between frames and
+;; (ui-state! "name" 1) changes it; changing the code does not reset it.
+;;
+;; Everything editable has a name, such as "mesh.roughness" or "sun.height":
+;; (ui-property NAME) draws the control that suits it, (property NAME) reads
+;; it, (property! NAME VALUE) and (property-three! NAME X Y Z) change it.
+;; Put your own in init.mon; defining a panel again replaces it.
+
+;;; Code:
+
+;;;; Commands of the buttons below
+
+(define (editor-object-mode-command)
+  (interactive)
+  (if (editor-state? "edit-mode") (editor-toggle-mesh-edit-mode) f))
+(define (editor-edit-mode-command)
+  (interactive)
+  (if (editor-state? "object-mode") (editor-toggle-mesh-edit-mode) f))
+(define (gizmo-mode-scale-command)
+  (interactive) (gizmo-mode! scale-mode))
+(define (editor-toggle-figures-command)
+  (interactive) (editor-toggle-figures))
+
+(define (toggle-property! name)
+  (property! name (if (editor-state? name) 0.0 1.0)))
+(define (editor-toggle-snap-command)
+  (interactive) (toggle-property! "editor.snap"))
+(define (editor-toggle-bounds-command)
+  (interactive) (toggle-property! "editor.bounds"))
+(define (editor-toggle-grass-command)
+  (interactive) (toggle-property! "world.grass"))
+
+(define (editor-code-lens-command)
+  (interactive) (editor-code-lens))
+
+;; Pressing the button of the panel in front closes it.
+(define (toggle-right-panel! name in-front)
+  (if in-front
+      (editor-panel-open! inspector-panel f)
+      (panel-show! name)))
+(define (editor-properties-panel-command)
+  (interactive)
+  (toggle-right-panel! "Properties" (editor-state? "panel:Properties")))
+(define (editor-world-panel-command)
+  (interactive)
+  (toggle-right-panel! "World" (editor-state? "panel:World")))
+(define (editor-looks-panel-command)
+  (interactive)
+  (toggle-right-panel! "Looks" (editor-state? "panel:Looks")))
+
+;;;; Text on walls, floors and things: t writes where the pointer is, and what
+;;;; is typed appears there. On a text it changes that one.
+
+;; Any font family or file. A height of 0 suits the distance, and a red below 0
+;; writes dark on light and light on dark.
+(define wall-text-font "sans-serif")
+(define wall-text-height 0.0)
+(define wall-text-red -1.0)
+(define wall-text-green -1.0)
+(define wall-text-blue -1.0)
+
+(define (write-text [string : String])
+  (text-put! string))
+(obs-command-register! "sWrite" write-text)
+
+(define (write-on-wall-command)
+  (interactive)
+  (if (text-aim! wall-text-font wall-text-height
+                 wall-text-red wall-text-green wall-text-blue)
+      (text-read! "write-text")
+      (editor-notify! "Text is written while editing whole objects")))
+(define-key global-map "t" write-on-wall-command "Write on what is under the pointer" 0)
+
+;; Buttons and M-x find a command by its name once it is registered.
+(obs-command-register! "" editor-code-lens-command)
+(obs-command-register! "" editor-object-mode-command)
+(obs-command-register! "" editor-edit-mode-command)
+(obs-command-register! "" gizmo-mode-scale-command)
+(obs-command-register! "" editor-toggle-figures-command)
+(obs-command-register! "" editor-toggle-snap-command)
+(obs-command-register! "" editor-toggle-bounds-command)
+(obs-command-register! "" editor-toggle-grass-command)
+(obs-command-register! "" editor-properties-panel-command)
+(obs-command-register! "" editor-world-panel-command)
+(obs-command-register! "" editor-looks-panel-command)
+
+;;;; Toolbar: icon, tip, command, and the state that lights it
+
+(toolbar-set!
+  (list
+    (list "scene" "Scene panel" "editor-toggle-hierarchy-command" "scene-panel")
+    (list "plus" "Add something" "editor-open-add-menu-command" "add-menu")
+    (list "text" "Write on something" "write-on-wall-command" "")
+    (list "" "" "" "")
+    (list "object-mode" "Whole objects" "editor-object-mode-command" "object-mode")
+    (list "edit-mode" "Points, edges, faces" "editor-edit-mode-command" "edit-mode")
+    (list "" "" "" "")
+    (list "move" "Move" "gizmo-mode-translate-command" "move")
+    (list "rotate" "Rotate" "gizmo-mode-rotate-command" "rotate")
+    (list "scale" "Scale" "gizmo-mode-scale-command" "scale")
+    (list "snap" "Snap to steps (Ctrl flips it)" "editor-toggle-snap-command" "editor.snap")
+    (list "" "" "" "")
+    (list "light" "Shadows" "editor-toggle-shadows-command" "shadow.cast")
+    (list "cloud" "Light from the sky" "editor-toggle-ibl-command" "sky.lights")
+    (list "picture" "Sky picture" "editor-toggle-skybox-command" "sky.visible")
+    (list "" "" "" "")
+    (list "sliders" "Properties and files" "editor-properties-panel-command" "panel:Properties")
+    (list "sun" "World" "editor-world-panel-command" "panel:World")
+    (list "material" "Looks" "editor-looks-panel-command" "panel:Looks")
+    (list "stats" "Live figures" "editor-toggle-figures-command" "figures")
+    (list "code" "See and change the code of anything" "editor-code-lens-command" "code")
+    (list "help" "Guide" "editor-toggle-guide-command" "guide")))
+
+;;;; Guide: icon, title, then what and how; a command shows its key
+
+(guide-set!
+  (list
+    (list "eye" "Look around"
+          "Orbit" "Middle drag"
+          "Pan" "S-Middle drag"
+          "Closer, further" "Wheel"
+          "Frame the selection" "editor-frame-selected-command")
+    (list "move" "Change things"
+          "Select" "Click"
+          "Move, by the handles" "gizmo-mode-translate-command"
+          "Rotate, by the handles" "gizmo-mode-rotate-command"
+          "Scale, or extrude" "editor-extrude-or-scale-command"
+          "Grab under the pointer" "editor-start-grab-command"
+          "Edit the mesh itself" "toggle-mesh-edit-mode-command"
+          "Undo" "editor-undo-command")
+    (list "cube" "Build a scene"
+          "Add something" "editor-open-add-menu-command"
+          "Write on a wall" "write-on-wall-command"
+          "Duplicate" "editor-duplicate-selected-command"
+          "Hide or show" "editor-toggle-visibility-command"
+          "Delete" "editor-delete-selected-command"
+          "Pick a colour" "editor-open-color-picker-command"
+          "Save" "save-scene")
+    (list "command" "Find your way"
+          "Run any command" "editor-show-commands-command"
+          "Every key" "editor-show-keybindings-command"
+          "Scene panel" "editor-toggle-hierarchy-command"
+          "Properties and files" "editor-toggle-inspector-command"
+          "Code of a control" "Right click"
+          "Code of everything" "editor-code-lens-command"
+          "Search files" "editor-search-start-command"
+          "This guide" "editor-toggle-guide-command")))
+
+;;;; Breaking things: 0 joules is invincible, which is how everything starts.
+;;;; Anything else breaks under a harder blow, or more weight than it can carry.
+
+(define (object-shatter-command)
+  (interactive)
+  (if (object-shatter!)
+      (if (editor-state? "playing") t
+          (editor-notify! "In pieces: they fall apart when you play"))
+      (editor-notify! "Select something whole to break")))
+(obs-command-register! "" object-shatter-command)
+
+(define (object-mend-command)
+  (interactive)
+  (if (object-mend!) t (editor-notify! "Select something broken to mend")))
+(obs-command-register! "" object-mend-command)
+
+(define (mesh-breaking)
+  (if (ui-heading "Breaking")
+      (begin
+        (ui-property "mesh.toughness")
+        (let ([picked (ui-chips (list "Invincible" "Like its material" "Fragile"))])
+          (if (= picked 0) (property! "mesh.toughness" 0.0)
+          (if (= picked 1) (property! "mesh.toughness" (object-natural-toughness))
+          (if (= picked 2) (property! "mesh.toughness" 0.5)
+              f))))
+        (ui-actions
+          (list
+            (list "shatter" "Break it now" "object-shatter-command")
+            (list "undo" "Whole again" "object-mend-command"))))
+      f))
+
+;;;; Properties
+
+;; Metal, rough, lets light through, then the colour.
+(define (material-preset! metal rough clear red green blue)
+  (property! "mesh.metallic" metal)
+  (property! "mesh.roughness" rough)
+  (property! "mesh.transmission" clear)
+  (property-three! "mesh.color" red green blue))
+
+(define (material-preset-pick! picked)
+  (if (= picked 0) (material-preset! 0.0 0.9 0.0 0.72 0.45 0.33)
+  (if (= picked 1) (material-preset! 0.0 0.25 0.0 0.80 0.10 0.10)
+  (if (= picked 2) (material-preset! 1.0 0.05 0.0 0.95 0.95 0.95)
+  (if (= picked 3) (material-preset! 1.0 0.25 0.0 1.00 0.71 0.29)
+  (if (= picked 4) (material-preset! 0.0 0.02 1.0 1.00 1.00 1.00)
+  (if (= picked 5) (material-preset! 0.0 1.0 0.0 0.05 0.05 0.05)
+      f)))))))
+
+(define (mesh-actions)
+  (ui-actions
+    (list
+      (list "search" "Frame it" "editor-frame-selected-command")
+      (list "copy" "Duplicate" "editor-duplicate-selected-command")
+      (list "eye" "Hide or show" "editor-toggle-visibility-command")
+      (list "edit-mode" "Edit points" "toggle-mesh-edit-mode-command")
+      (list "trash" "Delete" "editor-delete-selected-command"))))
+
+(define (mesh-transform)
+  (if (ui-heading "Transform")
+      (ui-properties (list "mesh.position" "mesh.rotation" "mesh.scale" "mesh.size"))
+      f))
+
+(define (mesh-material)
+  (if (ui-heading "Material")
+      (begin
+        (material-preset-pick!
+          (ui-chips (list "Clay" "Paint" "Chrome" "Gold" "Glass" "Coal")))
+        (ui-properties
+          (list "mesh.shading" "mesh.color" "mesh.opacity" "mesh.metallic"
+                "mesh.roughness" "mesh.glow" "mesh.glow-strength")))
+      f))
+
+(define (mesh-glass)
+  (if (ui-heading "Glass and liquid")
+      (begin
+        (ui-property "mesh.transmission")
+        (if (> (property "mesh.transmission") 0.0)
+            (ui-properties
+              (list "mesh.ior" "mesh.thickness" "mesh.tint"
+                    "mesh.tint-distance" "mesh.dispersion"))
+            (ui-text "Let some light through for the rest")))
+      f))
+
+(define (mesh-textures)
+  (if (ui-heading "Textures")
+      (begin (ui-textures) (ui-property "mesh.crevices"))
+      f))
+
+(define (mesh-drawing)
+  (if (ui-heading "Drawing")
+      (begin
+        (ui-properties (list "mesh.visible" "mesh.unlit" "mesh.wireframe" "mesh.alpha-mode"))
+        (if (= (property "mesh.alpha-mode") 1.0) (ui-property "mesh.alpha-cutoff") f))
+      f))
+
+(define (mesh-body)
+  (if (ui-heading "Physics")
+      (begin
+        (ui-property "mesh.collider")
+        (if (> (property "mesh.collider") 0.0)
+            (ui-properties
+              (list "mesh.mass" "mesh.friction" "mesh.bounce" "mesh.gravity"
+                    "mesh.velocity" "mesh.spin" "mesh.motion" "mesh.awake"
+                    "mesh.sensor"))
+            (ui-text "Pick a shape to let it fall and collide")))
+      f))
+
+(define (mesh-geometry)
+  (if (ui-heading "Geometry")
+      (begin
+        (ui-properties
+          (list "mesh.name" "mesh.triangles" "mesh.vertices" "mesh.meshlets"
+                "mesh.joints" "mesh.morphs" "mesh.material-index" "mesh.memory"))
+        (ui-property "editor.bounds")
+        (if (editor-state? "editor.bounds")
+            (begin
+              (ui-properties (list "editor.bounds-lines" "editor.bounds-match"))
+              (if (editor-state? "editor.bounds-match") f
+                  (ui-property "editor.bounds-color")))
+            f))
+      f))
+
+;; A row of the scene tree can ask for one part alone.
+(define (mesh-panel)
+  (if (editor-state? "only-material")
+      (begin (mesh-material) (mesh-glass) (mesh-textures))
+  (if (editor-state? "only-collider")
+      (begin (mesh-body) (mesh-breaking))
+  (if (editor-state? "only-skeleton")
+      (ui-native "skeleton")
+      (begin
+        (mesh-actions)
+        (mesh-transform)
+        (mesh-material)
+        (mesh-glass)
+        (mesh-textures)
+        (mesh-drawing)
+        (mesh-body)
+        (mesh-breaking)
+        (ui-native "skeleton")
+        (mesh-geometry))))))
+
+(define (camera-panel)
+  (if (ui-heading "Camera")
+      (ui-properties
+        (list "camera.position" "camera.target" "camera.angle" "camera.near"
+              "camera.far"))
+      f)
+  (if (ui-heading "Flying")
+      (ui-properties (list "camera.speed" "camera.sensitivity" "camera.glide"))
+      f))
+
+(define (nothing-panel)
+  (ui-empty "object-mode" "Nothing selected"
+            "Click something in the scene\nto see and change it here")
+  (ui-heading "This scene")
+  (ui-properties (list "scene.models" "scene.meshes" "scene.triangles" "scene.nodes")))
+
+;; Only what a search finds, whatever section it is from.
+(define (search-results query)
+  (if (= (ui-matches query) 0)
+      (ui-empty "search" "Nothing by that name" "Try one word of it")
+      f))
+
+(define (properties-sections)
+  (let ([about (ui-selection)])
+    (if (equal? about "mesh") (mesh-panel)
+    (if (equal? about "camera") (camera-panel)
+    (if (equal? about "none") (nothing-panel)
+        (ui-native about))))))
+
+(define (properties-panel name)
+  (let ([query (ui-search "Find a property")])
+    (if (equal? query "") (properties-sections) (search-results query))))
+
+;;;; World
+
+(define (world-section title names)
+  (if (ui-heading title) (ui-properties names) f))
+
+(define (world-sections)
+  (world-section "Sun"
+    (list "sun.height" "sun.compass" "sun.color" "sun.strength" "sun.size"))
+  (world-section "Sky"
+    (list "sky.visible" "sky.lights" "sky.daylight" "sky.ambient"))
+  (world-section "Shadows"
+    (list "shadow.cast" "shadow.edges" "shadow.reach" "shadow.darkness"
+          "shadow.near-detail" "shadow.corners"))
+  (world-section "Picture"
+    (list "picture.film" "picture.exposure" "picture.adapts" "picture.saturation"
+          "picture.bloom" "picture.vignette" "picture.grain"))
+  (world-section "Lens"
+    (list "camera.angle" "lens.blur" "lens.focus" "lens.opening" "lens.max-blur"))
+  (world-section "Air"
+    (list "air.shafts" "air.dust" "air.haze" "air.haze-density" "air.warmth"
+          "air.humidity"))
+  (world-section "Ground rules" (list "world.gravity" "world.grass"))
+  (world-section "Editor" (list "editor.snap" "editor.bones" "render.culling-frozen")))
+
+(define (world-panel name)
+  (let ([query (ui-search "Find a setting")])
+    (if (equal? query "") (world-sections) (search-results query))))
+
+;;;; Looks: whole moods at once, and how to write a panel of your own
+
+(define (look! height strength red green blue sky exposure bloom)
+  (property! "sun.height" height)
+  (property! "sun.strength" strength)
+  (property-three! "sun.color" red green blue)
+  (property! "sky.daylight" sky)
+  (property! "picture.exposure" exposure)
+  (property! "picture.bloom" bloom))
+
+(define (look-pick! picked)
+  (if (= picked 0) (look! 62.0 5.0 1.00 0.97 0.92 1.00 1.0 0.02)
+  (if (= picked 1) (look! 9.0 4.0 1.00 0.62 0.32 0.60 1.1 0.08)
+  (if (= picked 2) (look! 50.0 0.6 0.90 0.95 1.00 0.90 1.2 0.02)
+  (if (= picked 3) (look! 35.0 0.4 0.55 0.70 1.00 0.08 1.4 0.10)
+      f)))))
+
+(define (look-reset!)
+  (property-reset! "sun.height")
+  (property-reset! "sun.strength")
+  (property-reset! "sun.color")
+  (property-reset! "sky.daylight")
+  (property-reset! "picture.exposure")
+  (property-reset! "picture.bloom"))
+
+;; One fact in a box of its own.
+(define (fact title name)
+  (ui-card title)
+  (ui-title (property-text name))
+  (ui-end))
+
+;; Which tab is in front is state: it outlives every change to this code.
+(define (fine-tuning)
+  (let ([tab (ui-state! "tab"
+               (ui-segments "" (ui-state "tab" 0) (list "Light" "Picture" "Air")))])
+    (if (= tab 0)
+        (ui-properties
+          (list "sun.height" "sun.compass" "sun.strength" "sun.color"
+                "sky.daylight"))
+    (if (= tab 1)
+        (ui-properties
+          (list "picture.film" "picture.exposure" "picture.bloom"
+                "picture.vignette" "picture.grain"))
+        (ui-properties
+          (list "air.shafts" "air.dust" "air.haze" "air.warmth"))))))
+
+(define (looks-panel name)
+  (if (ui-heading "Mood")
+      (begin
+        (look-pick! (ui-chips (list "Noon" "Golden hour" "Overcast" "Night")))
+        (if (ui-button "Put it all back" "undo") (look-reset!) f))
+      f)
+  (if (ui-heading "Fine tuning") (fine-tuning) f)
+  (if (ui-heading "This scene")
+      (begin
+        (ui-grid "2x")
+        (fact "Models" "scene.models")
+        (fact "Meshes" "scene.meshes")
+        (fact "Triangles" "scene.triangles")
+        (fact "Nodes" "scene.nodes")
+        (ui-end))
+      f)
+  (if (ui-heading "Make your own")
+      (ui-text "Right click anything here to see its code. Change it and it changes at once; C-x C-s keeps it.")
+      f))
+
+(panel-define! "Properties" "sliders" properties-panel)
+(panel-define! "World" "sun" world-panel)
+(panel-define! "Looks" "material" looks-panel)

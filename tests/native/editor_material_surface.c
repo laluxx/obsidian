@@ -1997,6 +1997,9 @@ int main(int argc, char **argv) {
   free(after);
   obs_image_editor_close(&image);
   scene->meshes.count = 0;
+  /* A blob left over from above would touch the face that is clicked. */
+  scene->sdf_count = 0;
+  flushSdfSSBO();
   if (!windows) {
     context.primary->render2DOnly = false;
     camera_init(&camera, (vec3){0.0f, 0.0f, 5.0f}, -90.0f, 0.0f,
@@ -2626,18 +2629,18 @@ int main(int argc, char **argv) {
 
   float tree_scroll = 0.0f;
   assert(obs_monad_live_editor_filesystem_tree_wheel_scroll(
-      -200.0f, 1.0f, 100.0f, 10.0f, 10.0f, &tree_scroll));
+      200.0f, 1.0f, 100.0f, 10.0f, 10.0f, &tree_scroll));
 
-  assert(fabsf(tree_scroll + 180.0f) < 0.001f);
+  assert(fabsf(tree_scroll - 180.0f) < 0.001f);
   assert(obs_monad_live_editor_filesystem_tree_wheel_scroll(
-      -200.0f, -1.0f, 100.0f, 10.0f, 10.0f, &tree_scroll));
-  assert(fabsf(tree_scroll + 220.0f) < 0.001f);
+      200.0f, -1.0f, 100.0f, 10.0f, 10.0f, &tree_scroll));
+  assert(fabsf(tree_scroll - 220.0f) < 0.001f);
   assert(obs_monad_live_editor_filesystem_tree_wheel_scroll(
       0.0f, -1.0f, 100.0f, 10.0f, 10.0f, &tree_scroll));
-  assert(fabsf(tree_scroll + 20.0f) < 0.001f);
+  assert(fabsf(tree_scroll - 20.0f) < 0.001f);
   assert(obs_monad_live_editor_filesystem_tree_wheel_scroll(
-      -900.0f, -1.0f, 100.0f, 10.0f, 10.0f, &tree_scroll));
-  assert(fabsf(tree_scroll + 900.0f) < 0.001f);
+      900.0f, -1.0f, 100.0f, 10.0f, 10.0f, &tree_scroll));
+  assert(fabsf(tree_scroll - 900.0f) < 0.001f);
   assert(obs_monad_live_editor_filesystem_tree_wheel_scroll(
       0.0f, 1.0f, 100.0f, 10.0f, 10.0f, &tree_scroll));
   assert(fabsf(tree_scroll) < 0.001f);

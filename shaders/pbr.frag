@@ -109,7 +109,14 @@ layout(location = 2) in vec4        inColor;
 layout(location = 3) in mat3        inTBN;     // occupies locations 3, 4, 5
 layout(location = 6) in flat int    inMeshIndex;
 
+#ifdef OBS_PICK
+// The same surface asked for its name (see pick.c): what is thrown away here
+// is what is thrown away there.
+layout(location = 0) out uvec2 outPick;
+vec4 outColor;
+#else
 layout(location = 0) out vec4 outColor;
+#endif
 
 #include "scene_color.glsl"
 
@@ -133,6 +140,12 @@ void main() {
     vec4 baseColor   = albedoSample * m.baseColorFactor * inColor;
 
     if (m.alphaMode == 1 && baseColor.a < m.alphaCutoff) discard;
+#ifdef OBS_PICK
+    if (m.alphaMode == 2 && baseColor.a < 0.02) discard;
+    outPick = uvec2(uint(inMeshIndex + 1) | (m.isWireframe != 0 ? 0x40000000u : 0u),
+                    floatBitsToUint(gl_FragCoord.z));
+    return;
+#endif
 
     // ── Normal ────────────────────────────────────────────────────────────────
     vec3 N;

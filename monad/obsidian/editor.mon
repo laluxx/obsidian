@@ -163,14 +163,16 @@ define image-editor-map
 
 (define filesystem-tree-wheel-lines 2)
 ;; GLFW positive wheel deltas move toward the top; negative deltas
-;; reveal later rows.
+;; reveal later rows. Offsets start at 0.0 and grow toward the last row.
+;; Every list of the editor asks this, not only the files.
 ;; g defaults to grabbing the mesh under the pointer without changing selection.
 ;; Set editor-grab-select-under-cursor to select the hit mesh before grabbing;
 ;; editor-grab-selected-only restores the legacy selected-object-only behavior.
 (define editor-grab-select-under-cursor f)
 (define editor-grab-selected-only f)
-;; When true, multi-selection G starts only inside the projected selection bounds.
-;; When false, multi-selection G starts only when the pointer hits no mesh.
+;; G on one of several selected things moves them all; on anything else, that.
+;; Over nothing it moves the selection: from anywhere, or when this is true only
+;; from inside the selection's bounds on screen.
 (define editor-grab-multi-selection-bounds-mode f)
 
 (define (filesystem-tree-wheel-scroll
@@ -185,12 +187,12 @@ define image-editor-map
                 (- item-count visible-rows)
                 0.0)
             row-height)])
-    (let ([next-scroll (+ current-scroll
+    (let ([next-scroll (- current-scroll
                           (* wheel-delta row-height step))])
-      (if (> next-scroll 0.0)
+      (if (< next-scroll 0.0)
           0.0
-          (if (< next-scroll (* max-scroll -1.0))
-              (* max-scroll -1.0)
+          (if (> next-scroll max-scroll)
+              max-scroll
               next-scroll)))))
 
 (define (animation-track-wheel-scroll
@@ -739,6 +741,8 @@ define z-transform-axis
   (if (render-setting? shadows-setting)
       (render-setting! shadows-setting f)
       (render-setting! shadows-setting t)))
+(define (editor-toggle-guide-command)
+  (interactive) (editor-toggle-guide))
 (define (editor-show-keybindings-command)
   (interactive) (editor-show-keybindings))
 (define (editor-show-commands-command)
@@ -953,6 +957,18 @@ define z-transform-axis
   (interactive) (text-scroll-up))
 (define (text-scroll-down-command)
   (interactive) (text-scroll-down))
+(define (text-newline-command)
+  (interactive) (text-newline))
+(define (text-indent-command)
+  (interactive) (text-indent))
+(define (text-run-command)
+  (interactive) (text-run))
+(define (text-quit-command)
+  (interactive) (text-quit))
+(define (text-definition-command)
+  (interactive) (text-definition))
+(define (text-definition-back-command)
+  (interactive) (text-definition-back))
 (define (text-kill-buffer-command)
   (interactive) (text-kill-buffer))
 (define (text-save-buffer-command)
@@ -1096,8 +1112,9 @@ define z-transform-axis
 (define-key global-map "2" editor-edit-edge-select-command "Edge Select" 0)
 (define-key global-map "3" editor-edit-face-select-command "Face Select" 0)
 (define-key global-map "C-c s" editor-toggle-skybox-command "Toggle skybox" 0)
-(define-key global-map "t" editor-toggle-ibl-command "Toggle IBL lighting" 0)
+(define-key global-map "T" editor-toggle-ibl-command "Toggle IBL lighting" 0)
 (define-key global-map "l" editor-toggle-shadows-command "Toggle shadows" 0)
+(define-key global-map "?" editor-toggle-guide-command "Show the guide" 0)
 (define-key global-map "C-h k" editor-show-keybindings-command "Help keybindings" 0)
 (define-key global-map "C-h c" editor-show-keybindings-command "Help keybindings" 0)
 (define-key global-map "C-h v" editor-show-variables-command "Describe variable" 0)
@@ -1215,6 +1232,12 @@ define z-transform-axis
 (define-key text-map "C-l" text-recenter-command "Recenter" 0)
 (define-key text-map "C-v" text-scroll-up-command "Scroll up" 1)
 (define-key text-map "M-v" text-scroll-down-command "Scroll down" 1)
+(define-key text-map "RET" text-newline-command "New line" 1)
+(define-key text-map "TAB" text-indent-command "Indent the line" 0)
+(define-key text-map "C-c C-c" text-run-command "Run it now" 0)
+(define-key text-map "C-g" text-quit-command "Leave" 0)
+(define-key text-map "M-." text-definition-command "Go to the definition" 0)
+(define-key text-map "M-," text-definition-back-command "Come back" 0)
 (define-key text-map "C-x k" text-kill-buffer-command "Close buffer" 0)
 (define-key text-map "C-x C-s" text-save-buffer-command "Save buffer" 0)
 

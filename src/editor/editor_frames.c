@@ -107,6 +107,9 @@ static ObsEditorFrame *s_vertico_owner;
 static bool s_initialized;
 static bool s_iteration_active;
 static uint64_t s_tick;
+extern double ed_ui_mx, ed_ui_my;
+/* Where the pointer was when a key last chose the window. */
+static float s_pointer_kept[2] = {-INFINITY, -INFINITY};
 static uint64_t s_next_frame_number = 1;
 extern int g_selected_sdf_index;
 extern vec3 orbitPivot;
@@ -750,9 +753,19 @@ bool obs_editor_frame_split_window_right(void) {
   return obs_editor_window_manager_split_right(&s_current->window_manager);
 }
 
+/* One camera moves at a time, and it is the selected pane's. */
+static void frame_camera_arrive(void) {
+  if (s_current && s_current->camera_transition_active)
+    (void)obs_editor_frame_update_camera_transition(
+        &camera, s_current->camera_transition_duration);
+}
+
 bool obs_editor_frame_other_window(int64_t count) {
   if (!frame_can_split(s_current))
     return false;
+  frame_camera_arrive();
+  s_pointer_kept[0] = (float)ed_ui_mx;
+  s_pointer_kept[1] = (float)ed_ui_my;
   frame_pane_store(s_current);
   if (!obs_editor_window_manager_other(&s_current->window_manager, count))
     return false;
@@ -1016,6 +1029,7 @@ bool obs_editor_frame_select_window_at(float x, float y) {
       obs_editor_window_manager_count(&s_current->window_manager) < 2)
     return false;
   frame_window_manager_layout(s_current);
+  frame_camera_arrive();
   frame_pane_store(s_current);
   if (!obs_editor_window_manager_select_at(&s_current->window_manager, x, y))
     return false;
@@ -1024,6 +1038,13 @@ bool obs_editor_frame_select_window_at(float x, float y) {
       obs_editor_window_manager_selected_buffer(&s_current->window_manager);
   return !buffer || buffer == s_current->buffer ||
          obs_editor_frame_set_buffer(s_current, buffer);
+}
+
+bool obs_editor_frame_follow_pointer(float x, float y) {
+  if (hypotf(x - s_pointer_kept[0], y - s_pointer_kept[1]) < 3.0f)
+    return false;
+  s_pointer_kept[0] = s_pointer_kept[1] = -INFINITY;
+  return obs_editor_frame_select_window_at(x, y);
 }
 
 bool obs_editor_frame_selected_viewport(float *x, float *y, float *width,
@@ -1094,15 +1115,11 @@ static float modeline_draw_segment(const char *source, size_t start, size_t end,
   float width = 0.0f;
   const unsigned char *cursor = (const unsigned char *)source + start;
   const unsigned char *limit = (const unsigned char *)source + end;
-  const float scale =
-      editor.font->display_size > 0 && editor.font->ascent > 0
-          ? editor.font->display_size / (float)editor.font->ascent
-          : 1.0f;
   while (cursor < limit) {
     const unsigned char *previous = cursor;
     const uint32_t codepoint = obs_font_utf8_next(&cursor);
     const size_t encoded_length = (size_t)(cursor - previous);
-    const float advance = character_width(editor.font, codepoint) * scale;
+    const float advance = character_width(editor.font, codepoint);
     if (x + width + advance > max_x ||
         bytes + encoded_length >= sizeof(visible))
       break;

@@ -44,6 +44,7 @@ typedef struct {
   GizmoTargetKind kind;
   int index;
   float distance;
+  vec3 point; /* where, in the world */
 } GizmoTarget;
 
 ///  State
@@ -96,7 +97,8 @@ int gizmo_pick_mesh(double mouse_x, double mouse_y);
 int gizmo_pick_mesh_additive(double mouse_x, double mouse_y);
 /* Pick a scene mesh without changing editor selection or gizmo state. */
 int gizmo_hit_mesh(double mouse_x, double mouse_y);
-/* Nearest visible mesh or analytic SDF primitive under a framebuffer pixel. */
+/* Whatever gives a framebuffer pixel its colour; bounds decide only where the
+ * renderer cannot say. */
 GizmoTarget gizmo_hit_target(double mouse_x, double mouse_y);
 
 // Convenience: cycle gizmo mode (translate → rotate → scale → …)

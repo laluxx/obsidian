@@ -32,6 +32,9 @@ Mesh obs_build_mesh_defaults(void);
 size_t obs_build_box(const float center[3], const float size[3],
                      const float rotation[4], const float color[3],
                      float roughness, ObsFinish finish);
+/* Turned from a closed line of {radius, height}, up the outside and down the
+ * inside, around the y axis at the origin. Corners up to 40 degrees are round. */
+size_t obs_build_lathe(const float (*line)[2], size_t count, uint32_t around);
 /* Seen, stood on, heard, and casting shade. */
 size_t obs_build_solid(const float min[3], const float max[3],
                        const float color[3], float roughness, ObsFinish finish,

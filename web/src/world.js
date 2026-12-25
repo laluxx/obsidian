@@ -1,11 +1,12 @@
 /// world — house, hills and sky, with the ground a visitor stands on
 import * as THREE from 'three'
-import { shared, unpack } from './light.js'
+import SCENE_COLOR from 'engine:scene_color.glsl'
+import { unpack } from './light.js'
 
 /// Sky
 
 const SKY_VERT = 'varying vec3 way; void main() { way = position; gl_Position = (projectionMatrix * mat4(mat3(modelViewMatrix)) * vec4(position, 1.0)).xyww; }'
-export async function makeSky(renderer, url) {
+export async function makeSky(renderer, url, skyLeft) {
   const image = await createImageBitmap(await fetch(url).then(r => r.blob()),
     { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
   const packed = new THREE.Texture(image)
@@ -26,21 +27,18 @@ export async function makeSky(renderer, url) {
   renderer.setRenderTarget(null)
   packed.dispose()
   image.close()
-  light.texture.mapping = THREE.EquirectangularReflectionMapping
-  const maker = new THREE.PMREMGenerator(renderer)
-  const environment = maker.fromEquirectangular(light.texture).texture
-  maker.dispose()
   const mesh = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 2), new THREE.ShaderMaterial({
-    uniforms: { light: { value: light.texture }, skyLeft: shared.skyLeft },
+    uniforms: { light: { value: light.texture }, skyLeft },
     vertexShader: SKY_VERT, side: THREE.BackSide, depthWrite: false,
-    fragmentShader: `uniform sampler2D light; uniform vec3 skyLeft; varying vec3 way;
+    fragmentShader: `${SCENE_COLOR}
+      uniform sampler2D light; uniform vec3 skyLeft; varying vec3 way;
       void main() { vec3 d = normalize(way);
         vec2 at = vec2(atan(d.z, d.x) * 0.15915494 + 0.5, asin(clamp(d.y, -1.0, 1.0)) * 0.31830989 + 0.5);
-        gl_FragColor = vec4(textureLod(light, at, 0.0).rgb * skyLeft, 1.0); }`,
+        gl_FragColor = vec4(encodeScene(textureLod(light, at, 0.0).rgb * skyLeft), 1.0); }`,
   }))
   mesh.frustumCulled = false
   mesh.renderOrder = 5 // after everything solid
-  return { environment, mesh }
+  return mesh
 }
 
 /// Hills
@@ -56,11 +54,13 @@ export class Field {
     }
   }
   static async load(info, url) { return new Field(info, await unpack(url, 1)) }
-  height(x, z) {
+  height(x, z) { return this.sample(x, z, 0) }
+  cover(x, z) { return this.sample(x, z, 1) }
+  sample(x, z, what) {
     const px = Math.min(Math.max((x - this.west) / this.cell, 0), this.nx - 1.001)
     const pz = Math.min(Math.max((z - this.north) / this.cell, 0), this.nz - 1.001)
     const ix = Math.floor(px), iz = Math.floor(pz), fx = px - ix, fz = pz - iz
-    const at = (a, b) => this.samples[((iz + b) * this.nx + ix + a) * 2]
+    const at = (a, b) => this.samples[((iz + b) * this.nx + ix + a) * 2 + what]
     return (at(0, 0) * (1 - fx) + at(1, 0) * fx) * (1 - fz) + (at(0, 1) * (1 - fx) + at(1, 1) * fx) * fz
   }
   texture() {

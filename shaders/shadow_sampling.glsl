@@ -70,7 +70,8 @@ float sampleShadowCascade(int cascade, vec3 worldPos, vec3 Ng, float NdotL) {
     float zRef = p.z - 0.5 * texel / range;
 
     float radius = SHADOW_MIN_RADIUS;
-    int   taps   = 16;
+    const int FEW = min(16, SHADOW_FILTER_TAPS); // enough for a narrow edge
+    int   taps   = FEW;
     if (lighting.shadowParams.z > 0.5) {
         // Contact hardening: penumbra grows with receiver-to-blocker distance.
         float tanHalf = lighting.shadowParams.x;
@@ -86,7 +87,7 @@ float sampleShadowCascade(int cascade, vec3 worldPos, vec3 Ng, float NdotL) {
         if (count == 0.0) return 1.0;
         float gap = max(p.z - sum / count, 0.0) * range;
         radius = clamp(gap * tanHalf / texel, SHADOW_MIN_RADIUS, search);
-        taps   = radius > 3.0 ? SHADOW_FILTER_TAPS : 16;
+        taps   = radius > 3.0 ? SHADOW_FILTER_TAPS : FEW;
     }
 
     float vis = 0.0;

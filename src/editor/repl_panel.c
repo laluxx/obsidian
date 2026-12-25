@@ -316,6 +316,31 @@ static void fit_line(char *out, size_t cap, const char *text_value,
   }
   out[i] = '\0';
 }
+static size_t s_back; /* lines scrolled up from the newest */
+static size_t s_seen_lines;
+
+void obs_repl_panel_scroll(double steps) {
+  static double carried; /* a touchpad sends fractions of a line */
+  carried += steps * 3.0;
+  const int lines = (int)carried;
+  carried -= lines;
+  if (lines < 0 && (size_t)-lines > s_back)
+    s_back = 0;
+  else
+    s_back += (size_t)lines; /* drawing stops it at the oldest */
+}
+
+bool obs_repl_panel_rect(float *x, float *y, float *width, float *height) {
+  if (!s_active || (s_detached && !s_window.visible))
+    return false;
+  *x = s_detached ? ui_window_panel_x(&s_window) : 0.0f;
+  *y = s_detached ? ui_window_panel_y(&s_window) : dock_bottom();
+  *width = s_detached ? ui_window_panel_w(&s_window)
+                      : (float)context.drawExtent.width;
+  *height = s_detached ? ui_window_panel_h(&s_window) : dock_height();
+  return true;
+}
+
 void obs_repl_panel_render(Font *font) {
   if (!s_active || !font)
     return;
@@ -392,11 +417,17 @@ void obs_repl_panel_render(Font *font) {
     visible = 3;
   if (visible > model->count)
     visible = model->count;
+  if (model->count != s_seen_lines) { /* something new is worth seeing */
+    s_seen_lines = model->count;
+    s_back = 0;
+  }
+  if (s_back > model->count - visible)
+    s_back = model->count - visible;
   char truncated[OBS_REPL_LINE_CAP];
   if (!s_diagnostic_active)
     for (size_t index = 0; index < visible; ++index) {
       const ObsReplLine *line =
-          obs_repl_model_recent(model, visible - index - 1);
+          obs_repl_model_recent(model, s_back + visible - index - 1);
       if (!line)
         continue;
       fit_line(truncated, sizeof(truncated), line->text, columns);

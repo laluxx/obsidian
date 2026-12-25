@@ -35,6 +35,17 @@ uint32_t obs_foley_land(const ObsGround *ground, const ObsAir *air, float fall,
 uint32_t obs_foley_hit(const ObsGround *struck, const ObsBody *striker,
                        const ObsAir *air, float speed, ObsFoleySeed *seed,
                        float *mono);
+/* Something coming apart. How it cracks, tears or crumbles follows from what it
+ * is made of; then every piece rings by itself, as its own size and shape allow,
+ * in the given air. violence: 1 just broke .. 4 burst. */
+uint32_t obs_foley_shatter(const ObsBody *whole, const ObsBody *pieces, uint32_t count,
+                           uint32_t all, const ObsAir *air, float violence,
+                           ObsFoleySeed *seed, float *mono);
+/* Small things landing at almost the same time, each at its speed in m/s. */
+#define OBS_FOLEY_LANDINGS 6
+uint32_t obs_foley_landings(const ObsBody *things, const float *speeds, uint32_t count,
+                            const ObsGround *on, const ObsAir *air, ObsFoleySeed *seed,
+                            float *mono);
 /* A bar tuned to a pitch: metal sings, wood knocks, glass shimmers. */
 #define OBS_BAR_MODES 5
 void obs_foley_bar_modes(const ObsMatter *matter, float hz, ObsMode modes[OBS_BAR_MODES]);

@@ -9,6 +9,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
+#include <stdatomic.h>
 
 /// Implementation
 
@@ -37,6 +38,88 @@ static const JPH_ObjectLayer OBJ_LAYER_NON_MOVING = 0;
 static const JPH_ObjectLayer OBJ_LAYER_MOVING = 1;
 static const JPH_BroadPhaseLayer BP_LAYER_NON_MOVING = 0;
 static const JPH_BroadPhaseLayer BP_LAYER_MOVING = 1;
+
+/// Contacts
+
+#define IMPACTS 512u
+#define RESTS 1024u
+#define GENTLE 0.35f /* m/s; anything slower is lying, not falling */
+
+/* Written by the jobs of a step, read when they are done. */
+static struct {
+    JPH_ContactListener *listener;
+    PhysicsImpact impacts[IMPACTS];
+    PhysicsRest rests[RESTS];
+    atomic_uint impact_count, rest_count;
+} contacts;
+
+static float weight_of(JPH_Body *body) {
+    if (!JPH_Body_IsDynamic(body)) return INFINITY;
+    const float inverse = JPH_MotionProperties_GetInverseMassUnchecked(
+        JPH_Body_GetMotionPropertiesUnchecked(body));
+    return inverse > 0.0f ? 1.0f / inverse : INFINITY;
+}
+
+static void JPH_API_CALL on_contact(void *unused, const JPH_Body *first,
+                                    const JPH_Body *second,
+                                    const JPH_ContactManifold *manifold,
+                                    JPH_ContactSettings *settings) {
+    (void)unused, (void)settings;
+    JPH_Body *body[2] = {(JPH_Body *)first, (JPH_Body *)second};
+    if (JPH_Body_IsSensor(first) || JPH_Body_IsSensor(second)) return;
+    JPH_Vec3 n, v[2];
+    JPH_RVec3 at;
+    JPH_ContactManifold_GetWorldSpaceNormal(manifold, &n);
+    JPH_ContactManifold_GetWorldSpaceContactPointOn1(manifold, 0, &at);
+    for (int i = 0; i < 2; ++i) JPH_Body_GetPointVelocity(body[i], &at, &v[i]);
+    const float speed = (v[0].x - v[1].x) * n.x + (v[0].y - v[1].y) * n.y +
+                        (v[0].z - v[1].z) * n.z;
+    if (speed > GENTLE) {
+        const unsigned i = atomic_fetch_add(&contacts.impact_count, 1u);
+        if (i >= IMPACTS) return;
+        PhysicsImpact *p = &contacts.impacts[i];
+        *p = (PhysicsImpact){.at = {at.x, at.y, at.z}, .normal = {n.x, n.y, n.z},
+                             .speed = speed};
+        for (int k = 0; k < 2; ++k) {
+            JPH_Vec3 whole;
+            JPH_Body_GetLinearVelocity(body[k], &whole);
+            p->body[k] = JPH_Body_GetID(body[k]);
+            p->weighs[k] = weight_of(body[k]);
+            memcpy(p->velocity[k], (float[]){whole.x, whole.y, whole.z},
+                   sizeof(p->velocity[k]));
+        }
+        return;
+    }
+    if (fabsf(n.y) < 0.5f) return;
+    const int upper = n.y > 0.0f; /* the second lies in the way of the normal */
+    if (!JPH_Body_IsDynamic(body[upper])) return;
+    const unsigned i = atomic_fetch_add(&contacts.rest_count, 1u);
+    if (i >= RESTS) return;
+    JPH_RVec3 centre;
+    JPH_Body_GetCenterOfMassPosition(body[upper], &centre);
+    contacts.rests[i] = (PhysicsRest){
+        .upper = JPH_Body_GetID(body[upper]), .lower = JPH_Body_GetID(body[!upper]),
+        .height = centre.y, .weighs = weight_of(body[upper])};
+}
+
+size_t physics_impacts(const PhysicsImpact **impacts) {
+    if (impacts) *impacts = contacts.impacts;
+    const unsigned n = atomic_load(&contacts.impact_count);
+    return n < IMPACTS ? n : IMPACTS;
+}
+
+size_t physics_rests(const PhysicsRest **rests) {
+    if (rests) *rests = contacts.rests;
+    const unsigned n = atomic_load(&contacts.rest_count);
+    return n < RESTS ? n : RESTS;
+}
+
+float physics_impact_energy(const PhysicsImpact *p) {
+    const float together = 1.0f / (1.0f / p->weighs[0] + 1.0f / p->weighs[1]);
+    return 0.5f * together * p->speed * p->speed;
+}
+
+/// Lifecycle
 
 void physics_init(void) {
     if (physics_system || jolt_initialized) return;
@@ -101,6 +184,12 @@ void physics_init(void) {
         return;
     }
 
+    static const JPH_ContactListener_Procs procs = {
+        .OnContactAdded = on_contact, .OnContactPersisted = on_contact};
+    JPH_ContactListener_SetProcs(&procs);
+    contacts.listener = JPH_ContactListener_Create(NULL);
+    JPH_PhysicsSystem_SetContactListener(physics_system, contacts.listener);
+
     fprintf(stdout, "\033[32m[JOLT] Physics Subsystem Initialized.\033[0m\n");
 }
 
@@ -127,6 +216,10 @@ void physics_cleanup(void) {
             bp_interface = NULL;
         }
     }
+    if (contacts.listener) JPH_ContactListener_Destroy(contacts.listener);
+    contacts.listener = NULL;
+    atomic_store(&contacts.impact_count, 0);
+    atomic_store(&contacts.rest_count, 0);
     if (job_system) {
         JPH_JobSystem_Destroy(job_system);
         job_system = NULL;
@@ -154,11 +247,7 @@ bool physics_rebuild_mesh(Mesh* m) {
     if (m->collider_type < 0 || m->collider_type > 2) return false;
     JPH_BodyInterface* bi = JPH_PhysicsSystem_GetBodyInterface(physics_system);
 
-    if (m->physics_body_id != 0) {
-        JPH_BodyInterface_RemoveBody(bi, m->physics_body_id);
-        JPH_BodyInterface_DestroyBody(bi, m->physics_body_id);
-        m->physics_body_id = 0;
-    }
+    physics_destroy_body(m);
 
     if (m->collider_type == 0) return true;
     vec3 size;
@@ -232,6 +321,8 @@ void physics_step(float dt) {
     /* A loading hitch must not become one enormous tunnelling step. */
     dt = fminf(dt, 0.1f);
     const int substeps = (int)fmaxf(ceilf(dt * 60.0f - 1.0e-3f), 1.0f);
+    atomic_store(&contacts.impact_count, 0);
+    atomic_store(&contacts.rest_count, 0);
     JPH_PhysicsSystem_Update(physics_system, dt, substeps, job_system);
 
     JPH_BodyInterface* bi = JPH_PhysicsSystem_GetBodyInterface(physics_system);
@@ -274,13 +365,14 @@ void physics_step(float dt) {
 void physics_destroy_body(Mesh* m) {
     if (!physics_system || m->physics_body_id == 0) return;
     JPH_BodyInterface* bi = JPH_PhysicsSystem_GetBodyInterface(physics_system);
-    JPH_BodyInterface_RemoveBody(bi, m->physics_body_id);
+    if (JPH_BodyInterface_IsAdded(bi, m->physics_body_id))
+        JPH_BodyInterface_RemoveBody(bi, m->physics_body_id);
     JPH_BodyInterface_DestroyBody(bi, m->physics_body_id);
     m->physics_body_id = 0;
 }
 
 void physics_set_transform(Mesh* m) {
-    if (!physics_system || m->physics_body_id == 0) return;
+    if (!physics_mesh_is_present(m)) return;
 
     JPH_BodyInterface* bi = JPH_PhysicsSystem_GetBodyInterface(physics_system);
 
@@ -308,7 +400,7 @@ bool physics_mesh_has_body(const Mesh *mesh) {
 }
 
 static JPH_BodyInterface *physics_mesh_interface(const Mesh *mesh) {
-    return physics_mesh_has_body(mesh)
+    return physics_mesh_is_present(mesh)
                ? JPH_PhysicsSystem_GetBodyInterface(physics_system)
                : NULL;
 }
@@ -368,6 +460,98 @@ bool physics_mesh_set_velocity(Mesh *mesh, bool angular,
     JPH_BodyInterface_ActivateBody(interface, mesh->physics_body_id);
     return true;
 }
+
+bool physics_mesh_is_present(const Mesh *mesh) {
+    return physics_mesh_has_body(mesh) &&
+           JPH_BodyInterface_IsAdded(JPH_PhysicsSystem_GetBodyInterface(physics_system),
+                                     mesh->physics_body_id);
+}
+
+bool physics_mesh_set_present(Mesh *mesh, bool present) {
+    if (!physics_mesh_has_body(mesh)) return false;
+    JPH_BodyInterface *interface = JPH_PhysicsSystem_GetBodyInterface(physics_system);
+    if (JPH_BodyInterface_IsAdded(interface, mesh->physics_body_id) == present)
+        return true;
+    if (present)
+        JPH_BodyInterface_AddBody(interface, mesh->physics_body_id,
+                                  mesh->mass > 0.0f ? JPH_Activation_Activate
+                                                    : JPH_Activation_DontActivate);
+    else
+        JPH_BodyInterface_RemoveBody(interface, mesh->physics_body_id);
+    return true;
+}
+
+ObsSurface physics_mesh_surface(const Mesh *mesh) {
+    if (!physics_mesh_has_body(mesh)) return OBS_SURFACE_COUNT;
+    const uint64_t tag = JPH_BodyInterface_GetUserData(
+        JPH_PhysicsSystem_GetBodyInterface(physics_system), mesh->physics_body_id);
+    return tag < OBS_SURFACE_COUNT ? (ObsSurface)tag : OBS_SURFACE_STONE;
+}
+
+bool physics_set_velocity(uint32_t body_id, const float velocity[3]) {
+    if (!physics_system || !body_id || !velocity) return false;
+    JPH_BodyInterface *interface = JPH_PhysicsSystem_GetBodyInterface(physics_system);
+    if (!JPH_BodyInterface_IsAdded(interface, body_id) ||
+        JPH_BodyInterface_GetMotionType(interface, body_id) != JPH_MotionType_Dynamic)
+        return false;
+    const JPH_Vec3 v = {velocity[0], velocity[1], velocity[2]};
+    JPH_BodyInterface_SetLinearVelocity(interface, body_id, &v);
+    return true;
+}
+
+/// Hulls
+
+void *physics_hull_create(const float (*points)[3], uint32_t count) {
+    if (!points || count < 4) return NULL;
+    JPH_ConvexHullShapeSettings *settings = JPH_ConvexHullShapeSettings_Create(
+        (const JPH_Vec3 *)points, count, 0.002f);
+    if (!settings) return NULL;
+    JPH_ConvexHullShape *hull = JPH_ConvexHullShapeSettings_CreateShape(settings);
+    JPH_ShapeSettings_Destroy((JPH_ShapeSettings *)settings);
+    return hull;
+}
+
+void physics_hull_free(void *hull) {
+    if (hull) JPH_Shape_Destroy(hull);
+}
+
+bool physics_mesh_set_hull(Mesh *m, const void *hull, ObsSurface surface) {
+    if (!physics_system || !m || !hull) return false;
+    physics_destroy_body(m);
+    mat4 rotation;
+    vec3 scale;
+    versor q;
+    glm_decompose_rs(m->model, rotation, scale);
+    glm_mat4_quat(rotation, q);
+    glm_quat_normalize(q);
+    const JPH_RVec3 at = {m->model[3][0], m->model[3][1], m->model[3][2]};
+    const JPH_Quat turn = {q[0], q[1], q[2], q[3]};
+    const bool moves = m->mass > 0.0f;
+    JPH_BodyCreationSettings *settings = JPH_BodyCreationSettings_Create3(
+        hull, &at, &turn, moves ? JPH_MotionType_Dynamic : JPH_MotionType_Static,
+        moves ? OBJ_LAYER_MOVING : OBJ_LAYER_NON_MOVING);
+    if (!settings) return false;
+    if (moves) {
+        JPH_MassProperties mass;
+        JPH_BodyCreationSettings_SetOverrideMassProperties(
+            settings, JPH_OverrideMassProperties_CalculateInertia);
+        JPH_BodyCreationSettings_GetMassPropertiesOverride(settings, &mass);
+        mass.mass = m->mass;
+        JPH_BodyCreationSettings_SetMassPropertiesOverride(settings, &mass);
+    }
+    JPH_BodyCreationSettings_SetFriction(settings, m->friction);
+    JPH_BodyCreationSettings_SetRestitution(settings, m->restitution);
+    JPH_BodyCreationSettings_SetUserData(settings, (uint64_t)surface);
+    JPH_BodyInterface *interface = JPH_PhysicsSystem_GetBodyInterface(physics_system);
+    JPH_Body *body = JPH_BodyInterface_CreateBody(interface, settings);
+    JPH_BodyCreationSettings_Destroy(settings);
+    if (!body) return false;
+    m->physics_body_id = JPH_Body_GetID(body);
+    JPH_BodyInterface_AddBody(interface, m->physics_body_id, JPH_Activation_Activate);
+    return true;
+}
+
+/// Mesh bodies
 
 /* operation: 0 force, 1 impulse, 2 torque, 3 angular impulse. */
 bool physics_mesh_apply(Mesh *mesh, int operation, const float vector[3]) {

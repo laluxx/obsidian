@@ -51,7 +51,33 @@ typedef struct {
 /// Editor state
 
 typedef struct {
+  bool deleted; /* or inserted */
+  size_t char_pos;
+  char *text;
+  size_t text_len;
+} TextChange;
+
+/* One place to edit text. The Emacs commands below act on whichever has the
+ * keyboard, so the bottom panel and any small area elsewhere are the same
+ * editor, with the same keys and the same kill ring. */
+typedef struct TextEditorState {
   TextBuffer buf;
+
+  /* What the owner of an area does about C-x C-s, C-c C-c, C-g, M-. and M-,
+   * — none of them when NULL. */
+  void (*save)(void), (*run)(void), (*quit)(void), (*definition)(bool back);
+
+  bool lisp; /* colours, indents and pairs brackets */
+  bool selecting;
+  uint64_t changes; /* counts edits, for whoever follows them */
+  size_t bad_line;  /* from 1, 0 for none */
+  size_t glow, glow_end; /* characters to point out */
+
+  TextChange *undo, *redo; /* one allocation, on the first change */
+  int undo_top, undo_saved, redo_top;
+
+  /* Where the text itself was drawn, Y-up. */
+  float text_x, text_y, text_w, text_h, scroll_x;
 
   /* Visibility & animation */
   bool visible;
@@ -106,6 +132,25 @@ void text_editor_render(Font *font);
 void render_text_editor_panel(Panel *panel, float px, float py, float pw,
                               float ph);
 
+/// Areas
+
+/* Replaces the text and forgets the history. */
+void text_area_set(TextEditorState *te, const char *string, size_t length);
+char *text_area_copy(const TextEditorState *te, size_t *length); /* free() it */
+void text_area_free(TextEditorState *te);
+void text_area_focus(TextEditorState *te);
+void text_area_blur(TextEditorState *te);
+bool text_area_focused(const TextEditorState *te);
+void text_area_update(TextEditorState *te, float dt);
+void text_area_draw(TextEditorState *te, float x, float y, float w, float h);
+/* Y-up. A press outside the text is not taken. */
+bool text_area_press(TextEditorState *te, bool down, float x, float y);
+void text_area_scroll(TextEditorState *te, double dy);
+void text_area_go(TextEditorState *te, size_t point);
+float text_area_line_height(void);
+/* The name around point, empty when there is none. */
+void text_area_symbol(const TextEditorState *te, char *out, size_t capacity);
+
 /// Input routing (called by editor.c mouse/key handlers)
 
 bool text_editor_wants_mouse(double mx, double my);
@@ -142,6 +187,9 @@ void kill_region_save(void);
 
 void te_undo(void);
 void te_redo(void);
+
+void text_newline(void);
+void text_indent(void);
 
 void save_buffer(void);
 void kill_buffer(void);

@@ -139,6 +139,8 @@ extern VkBuffer megaMeshletTriangleBuffer;
 void cleanup(VulkanContext *context);
 uint32_t findMemoryType(VkPhysicalDevice physDev, uint32_t typeFilter,
                         VkMemoryPropertyFlags props);
+/* Points the push constants at the buffers of ctx->currentFrame. */
+void renderer_fill_push_addresses(VulkanContext *ctx);
 VkCommandBuffer beginSingleTimeCommands(VkDevice device, VkCommandPool pool);
 void endSingleTimeCommands(VkDevice device, VkCommandPool pool, VkQueue queue,
                            VkCommandBuffer cmd);

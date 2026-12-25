@@ -60,6 +60,14 @@ def main() -> None:
     )
     assert alias.returncode == 0, alias.stderr
     assert './make bench "keymap"' in alias.stdout, alias.stdout
+    profile_alias = subprocess.run(
+        ["make", "-n", "profile"],
+        cwd=ROOT, text=True, capture_output=True, check=False,
+    )
+    assert profile_alias.returncode == 0, profile_alias.stderr
+    assert "./make profile engine" in profile_alias.stdout, profile_alias.stdout
+    assert 'BENCH_PROFILE_MEMORY="on"' in profile_alias.stdout, profile_alias.stdout
+    assert "profile-functions" in profile_alias.stdout, profile_alias.stdout
     print(f"benchmark CLI catalog and Make alias PASS ({len(rows)} workloads)")
 
 

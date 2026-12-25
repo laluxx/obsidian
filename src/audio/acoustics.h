@@ -16,6 +16,7 @@ typedef struct {
     float young;        /* stiffness, Pa */
     float loss;         /* share of energy lost per radian; low values ring */
     float grit;         /* 0 polished .. 1 coarse: how much it scratches */
+    float crack;        /* J for each m2 of a thing that has to break */
 } ObsMatter;
 
 /* The hint settles what light cannot: painted steel and painted wood look the
@@ -42,6 +43,11 @@ typedef struct ObsAir ObsAir;
 uint32_t obs_body_modes(const ObsBody *body, const ObsAir *air,
                         ObsMode modes[OBS_BODY_MODES]);
 float obs_body_mass(const ObsBody *body);
+/* Energy of a blow that breaks it, J. */
+float obs_body_toughness(const ObsBody *body);
+/* Weight it bears, N, when a blow of `toughness` breaks it. Thin things bend, so
+ * they take far less than lumps, which have to be crushed. */
+float obs_body_strength(const ObsBody *body, float toughness);
 /* Seconds two bodies touch when they meet at a speed (Hertz). */
 float obs_contact_time(const ObsBody *a, const ObsBody *b, float speed);
 /* A typical floor of each kind. */

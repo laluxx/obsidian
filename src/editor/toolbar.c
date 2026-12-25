@@ -1,8 +1,8 @@
 /// toolbar — modes and views as buttons above the scene, and live figures
 #include "toolbar.h"
+#include "../monad/ui_api.h"
 #include "camera.h"
-#include "editor.h"
-#include "editor_fields.h"
+#include "editor_internal.h"
 #include "gizmo.h"
 #include "scene_buffers.h"
 #include "theme.h"
@@ -16,94 +16,30 @@
 
 static bool s_figures;
 
-static void press_play(void) { obs_set_playing(true); }
-static void press_object(void) {
-  if (editor.mesh_edit_mode)
-    editor_toggle_mesh_edit_mode();
-}
-static void press_edit(void) {
-  if (!editor.mesh_edit_mode)
-    editor_toggle_mesh_edit_mode();
-}
-static bool in_object(void) { return !editor.mesh_edit_mode; }
-static bool in_edit(void) { return editor.mesh_edit_mode; }
-static void press_move(void) { gizmo.mode = GIZMO_MODE_TRANSLATE; }
-static void press_turn(void) { gizmo.mode = GIZMO_MODE_ROTATE; }
-static void press_scale(void) { gizmo.mode = GIZMO_MODE_SCALE; }
-static bool in_move(void) { return gizmo.mode == GIZMO_MODE_TRANSLATE; }
-static bool in_turn(void) { return gizmo.mode == GIZMO_MODE_ROTATE; }
-static bool in_scale(void) { return gizmo.mode == GIZMO_MODE_SCALE; }
-static void press_objects(void) { editor_toggle_panel(PANEL_LEFT); }
-static bool in_objects(void) { return editor_panel_is_open(PANEL_LEFT); }
-static void press_tab(bool world) {
-  if (editor_panel_is_open(PANEL_RIGHT) && editor.inspector.show_world == world) {
-    editor_close_panel(PANEL_RIGHT);
-    return;
-  }
-  editor.inspector.show_world = world;
-  editor_open_panel(PANEL_RIGHT);
-}
-static void press_properties(void) { press_tab(false); }
-static void press_world(void) { press_tab(true); }
-static bool in_properties(void) {
-  return editor_panel_is_open(PANEL_RIGHT) && !editor.inspector.show_world;
-}
-static bool in_world(void) {
-  return editor_panel_is_open(PANEL_RIGHT) && editor.inspector.show_world;
-}
-
-/* A button either flips a flag or presses something that says if it is on. */
-static struct Button {
-  const char *icon, *tip;
-  void (*press)(void);
-  bool (*lit)(void);
-  bool *flag;
-  int group;
-  int32_t texture;
-} s_buttons[] = {
-    {"play", "Play  Esc", press_play, NULL, NULL, 0, -1},
-    {"outliner", "Objects  C-a", press_objects, in_objects, NULL, 1, -1},
-    {"object_datamode", "Object mode  Tab", press_object, in_object, NULL, 2, -1},
-    {"editmode_hlt", "Edit mode  Tab", press_edit, in_edit, NULL, 2, -1},
-    {"empty_arrows", "Move  w", press_move, in_move, NULL, 3, -1},
-    {"file_refresh", "Turn  q", press_turn, in_turn, NULL, 3, -1},
-    {"fullscreen_enter", "Scale  e", press_scale, in_scale, NULL, 3, -1},
-    {"snap_on", "Snap to steps  Ctrl flips", NULL, NULL, &gizmo.snap, 3, -1},
-    {"light_sun", "Shadows  l", NULL, NULL, &shadowsEnabled, 4, -1},
-    {"mat_sphere_sky", "Sky light  t", NULL, NULL, &iblLightingEnabled, 4, -1},
-    {"image_background", "Sky picture  C-c s", NULL, NULL, &skyboxEnabled, 4, -1},
-    {"world", "World: sun, air, lens, picture", press_world, in_world, NULL, 5, -1},
-    {"preferences", "Properties  C-e", press_properties, in_properties, NULL, 5, -1},
-    {"info", "Live figures", NULL, NULL, &s_figures, 5, -1}};
-#define BUTTONS (int)(sizeof(s_buttons) / sizeof(s_buttons[0]))
+void editor_figures_toggle(void) { s_figures = !s_figures; }
+bool editor_figures_shown(void) { return s_figures; }
 
 #define SIZE 28.0f
-#define GAP 12.0f
+#define GAP 13.0f
 #define MARGIN 10.0f
-#define ICON 16.0f
+#define PLAY_WIDTH 78.0f
 
-typedef struct { float x, y, width; } Bar;
-
-static bool offered(int i) {
-  return s_buttons[i].press != press_play || obs_play_mode_available();
-}
+typedef struct { float x, y, width; bool play; } Bar;
 
 /* Centred between the side panels, and gone when they leave no room. */
 static bool bar_place(Bar *bar) {
-  float width = 0.0f;
-  int last = -1;
-  for (int i = 0; i < BUTTONS; ++i) {
-    if (!offered(i))
-      continue;
-    width += SIZE + (last >= 0 && s_buttons[i].group != last ? GAP : 0.0f);
-    last = s_buttons[i].group;
-  }
+  bar->play = obs_play_mode_available();
+  float width = bar->play ? PLAY_WIDTH + GAP : 0.0f;
+  const ObsTools *tools = obs_monad_ui_tools();
+  for (size_t i = 0; tools && i < tools->count; ++i)
+    width += tools->items[i].icon ? SIZE : GAP;
   const float left = editor_panel_visible_extent(PANEL_LEFT);
   const float right = (float)context.drawExtent.width -
                       editor_panel_visible_extent(PANEL_RIGHT);
-  *bar = (Bar){roundf((left + right - width) / 2),
-               (float)context.drawExtent.height - MARGIN - SIZE, width};
-  return right - left > width + 2 * MARGIN;
+  bar->x = roundf((left + right - width) / 2);
+  bar->y = (float)context.drawExtent.height - MARGIN - SIZE;
+  bar->width = width;
+  return width > 0.0f && right - left > width + 2 * MARGIN;
 }
 
 /// Figures
@@ -149,8 +85,7 @@ static void draw_figures(Font *font, float x, float top) {
   const float height = (float)n * line + graph + 22.0f;
   Color back = CT.bg;
   back.a = 0.82f;
-  exQuad2D((vec2){x, top - height}, (vec2){width, height}, (vec4){8, 8, 8, 8},
-           0.0f, back, back);
+  ed_frame(x, top - height, width, height, 8.0f, ed_line_color(), back);
   /* One bar per frame; the full height is two frames at 60 Hz. */
   const float step = (width - 20.0f) / HISTORY;
   for (int i = 0; i < HISTORY; ++i) {
@@ -167,25 +102,28 @@ static void draw_figures(Font *font, float x, float top) {
 
 /// Public interface
 
-void editor_toolbar_init(void) {
-  for (int i = 0; i < BUTTONS; ++i) {
-    char path[128];
-    snprintf(path, sizeof(path), "./assets/blender-icons/%s.svg",
-             s_buttons[i].icon);
-    s_buttons[i].texture =
-        texture_pool_add_svg(&context, path, (int)ICON, (int)ICON);
-  }
-}
-
 bool editor_toolbar_contains(double x, double y) {
   Bar bar;
   return bar_place(&bar) && x >= bar.x - 4 && x <= bar.x + bar.width + 4 &&
          y >= bar.y - 4 && y <= bar.y + SIZE + 4;
 }
 
+/* Until the commands are there, keys do nothing: better said than wondered. */
+static void draw_loading(const Bar *bar) {
+  if (!obs_editor_booting())
+    return;
+  const char *label = "Loading commands";
+  const float w = measure_text_width(editor.font, label, 1.0f) + 44.0f, h = 26.0f;
+  const float x = roundf(bar->x + (bar->width - w) * 0.5f);
+  const float y = bar->width > 0.0f ? bar->y - h - 12.0f : bar->y;
+  const float beat = 0.55f + 0.45f * sinf((float)glfwGetTime() * 5.0f);
+  ed_frame(x, y, w, h, h * 0.5f, ed_line_color(), ed_alpha(CT.bg, 0.92f));
+  ed_box(x + 14.0f, y + 9.0f, 8.0f, 8.0f, 4.0f, ed_alpha(CT.accent, beat));
+  text(editor.font, label, x + 32.0f, ed_baseline(y, h), CT.text_dim);
+}
+
 void editor_toolbar_render(Font *font) {
-  const EditorPointer pointer = editor_pointer();
-  s_times[s_time] = pointer.dt;
+  s_times[s_time] = ed_ui_dt;
   s_time = (s_time + 1) % HISTORY;
   if (!font)
     return;
@@ -194,59 +132,42 @@ void editor_toolbar_render(Font *font) {
     draw_figures(font, editor_panel_visible_extent(PANEL_LEFT) + MARGIN,
                  top - SIZE - 10.0f);
   Bar bar;
-  if (!bar_place(&bar))
+  const bool fits = bar_place(&bar);
+  draw_loading(&bar);
+  if (!fits)
     return;
-  Color back = CT.bg;
-  back.a = 0.88f;
-  exQuad2D((vec2){bar.x - 4, bar.y - 4}, (vec2){bar.width + 8, SIZE + 8},
-           (vec4){9, 9, 9, 9}, 0.0f, back, back);
-
+  obs_scroll_surface(bar.x - 5, bar.y - 5, bar.width + 10, SIZE + 10, NULL);
+  ed_shadow(bar.x - 5, bar.y - 5, bar.width + 10, SIZE + 10, 10.0f);
+  ed_frame(bar.x - 5, bar.y - 5, bar.width + 10, SIZE + 10, 10.0f,
+           ed_line_color(), ed_alpha(CT.bg, 0.96f));
   float x = bar.x;
-  int last = -1;
-  const struct Button *over = NULL;
-  float over_x = 0.0f;
-  for (int i = 0; i < BUTTONS; ++i) {
-    const struct Button *b = &s_buttons[i];
-    if (!offered(i))
-      continue;
-    if (last >= 0 && b->group != last) {
-      quad2D((vec2){x + GAP / 2 - 0.5f, bar.y + 5}, (vec2){1, SIZE - 10}, CT.border);
-      x += GAP;
-    }
-    last = b->group;
-    const bool lit = b->flag ? *b->flag : b->lit && b->lit();
-    const bool hovered = pointer.x >= x && pointer.x < x + SIZE &&
-                         pointer.y >= bar.y && pointer.y < bar.y + SIZE;
-    const bool play = b->press == press_play;
-    if (lit || hovered || play) {
-      Color fill = play ? CT.success : lit ? CT.accent : CT.bg_alt;
-      if (play || lit)
-        fill.a = hovered ? 1.0f : 0.8f;
-      exQuad2D((vec2){x + 1, bar.y + 1}, (vec2){SIZE - 2, SIZE - 2},
-               (vec4){6, 6, 6, 6}, 0.0f, fill, fill);
-    }
-    Texture2D *icon = texture_pool_get(b->texture);
-    if (icon && icon->loaded)
-      texture2D((vec2){x + (SIZE - ICON) / 2, bar.y + (SIZE - ICON) / 2},
-                (vec2){ICON, ICON}, icon,
-                play ? CT.bg_deepest : lit || hovered ? CT.text : CT.text_dim);
-    if (hovered) {
-      over = b;
-      over_x = x;
-      if (pointer.clicked) {
-        if (b->flag)
-          *b->flag = !*b->flag;
-        else
-          b->press();
-      }
-    }
-    x += SIZE;
+  if (bar.play) {
+    const bool over = ui_hovered(x, bar.y, PLAY_WIDTH, SIZE) && !ed_ui_active_id;
+    ed_box(x, bar.y, PLAY_WIDTH, SIZE, ED_RADIUS,
+           over ? ed_mix(CT.success, CT.text, 0.2f) : CT.success);
+    obs_icon_draw(OBS_ICON_PLAY, x + 9.0f, bar.y + 5.0f, OBS_ICON_SIZE,
+                  CT.bg_deepest);
+    text(font, "Play", x + 32.0f, ed_baseline(bar.y, SIZE), CT.bg_deepest);
+    if (over)
+      ed_tooltip("Walk around in it, Esc comes back", NULL, x + PLAY_WIDTH * 0.5f,
+                 bar.y - 10.0f);
+    if (over && ed_ui_mclicked)
+      obs_set_playing(true);
+    x += PLAY_WIDTH + GAP;
   }
-  if (over) {
-    const float w = (float)strlen(over->tip) * font_width(font) + 20.0f;
-    const float tip_x = fminf(over_x, bar.x + bar.width - w * 0.5f);
-    exQuad2D((vec2){tip_x, bar.y - 36.0f}, (vec2){w, 26.0f}, (vec4){6, 6, 6, 6},
-             1.0f, CT.border, CT.bg);
-    text(font, over->tip, tip_x + 10.0f, bar.y - 25.0f, CT.text);
+  const ObsTools *tools = obs_monad_ui_tools();
+  for (size_t i = 0; tools && i < tools->count; ++i) {
+    const ObsTool *tool = &tools->items[i];
+    if (!tool->icon) {
+      quad2D((vec2){x + floorf(GAP / 2), bar.y + 5}, (vec2){1, SIZE - 10},
+             ed_line_color());
+      x += GAP;
+      continue;
+    }
+    if (ed_icon_button(tool->icon, x + 1, bar.y + 1, SIZE - 2,
+                       *tool->state && obs_monad_ui_state(tool->state),
+                       tool->tip, tool->command))
+      (void)obs_monad_ui_command(tool->command);
+    x += SIZE;
   }
 }

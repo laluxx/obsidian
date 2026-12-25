@@ -132,6 +132,7 @@ static uint32_t *omdl_meshlet_vertices = NULL;
 static uint8_t *omdl_meshlet_triangles = NULL;
 static OmdlMeshMeta *omdl_metas = NULL;
 static uint32_t omdl_vertex_count = 0;
+static size_t omdl_vertex_capacity = 0;
 static uint32_t omdl_index_count = 0;
 static uint32_t omdl_morph_count = 0;
 static uint32_t omdl_meshlet_count = 0;
@@ -143,6 +144,7 @@ static uint32_t omdl_mesh_count = 0;
 static void omdl_discard_cook_arrays(void) {
   free(omdl_vertices);
   omdl_vertices = NULL;
+  omdl_vertex_capacity = 0;
   free(omdl_indices);
   omdl_indices = NULL;
   free(omdl_morphs);
@@ -370,7 +372,8 @@ static uint64_t omdl_native_abi_tag(void) {
   const uint32_t endian_probe = UINT32_C(0x01020304);
   tag = omdl_cache_digest_bytes(tag, &endian_probe, sizeof endian_probe);
   /* Raise this whenever the same source cooks into different vertices. */
-  const uint32_t recipe = 3; /* 2: UV sets, transforms, tangents; 3: picture names */
+  const uint32_t recipe =
+      3; /* 2: UV sets, transforms, tangents; 3: picture names */
   return omdl_cache_digest_bytes(tag, &recipe, sizeof recipe);
 }
 
@@ -559,7 +562,8 @@ bool load_gltf_textures(cgltf_data *data, const char *base_path) {
       unsigned char *buffer_data =
           (unsigned char *)view->buffer->data + view->offset;
       /* Named after its content too, so an edited model gets a new picture. */
-      const uint64_t digest = omdl_cache_digest_bytes(0, buffer_data, view->size);
+      const uint64_t digest =
+          omdl_cache_digest_bytes(0, buffer_data, view->size);
       snprintf(virtual_filename, sizeof(virtual_filename),
                "%s/.cache/obsidian/textures/%s_embedded_%zu_%08x.png", home,
                safe_name, i, (unsigned)(digest ^ digest >> 32));
@@ -575,8 +579,10 @@ bool load_gltf_textures(cgltf_data *data, const char *base_path) {
                  (long)getpid());
         f = fopen(partial, "wb");
         if (f) {
-          const bool whole = fwrite(buffer_data, 1, view->size, f) == view->size;
-          if (fclose(f) != 0 || !whole || rename(partial, virtual_filename) != 0)
+          const bool whole =
+              fwrite(buffer_data, 1, view->size, f) == view->size;
+          if (fclose(f) != 0 || !whole ||
+              rename(partial, virtual_filename) != 0)
             (void)remove(partial);
         }
       }
@@ -674,7 +680,6 @@ static void apply_material(Mesh *mesh, const cgltf_material *material,
       mesh->alpha_mode = 0;
       break;
     }
-
   }
 
   mesh->is_unlit = is_unlit;
@@ -709,8 +714,7 @@ static void apply_material(Mesh *mesh, const cgltf_material *material,
       mesh->ior = material->ior.ior;
     }
     if (material->has_transmission) {
-      mesh->transmissionFactor =
-          material->transmission.transmission_factor;
+      mesh->transmissionFactor = material->transmission.transmission_factor;
       if (material->transmission.transmission_texture.texture) {
         for (size_t t = 0; t < data->textures_count; t++) {
           if (&data->textures[t] ==
@@ -787,8 +791,7 @@ static void apply_material(Mesh *mesh, const cgltf_material *material,
     /* Emissive factor and KHR_materials_emissive_strength */
     memcpy(mesh->emissiveFactor, material->emissive_factor, sizeof(vec3));
     if (material->has_emissive_strength)
-      mesh->emissiveStrength =
-          material->emissive_strength.emissive_strength;
+      mesh->emissiveStrength = material->emissive_strength.emissive_strength;
   }
   if (material) {
     mesh->aoStrength = obs_gltf_occlusion_strength(material);
@@ -932,6 +935,14 @@ static Mesh create_mesh_from_primitive(cgltf_primitive *prim, cgltf_data *data,
   }
 
   size_t vertex_count = pos_accessor->count;
+  if (vertex_count > UINT32_MAX || omdl_vertex_count > omdl_vertex_capacity ||
+      vertex_count > omdl_vertex_capacity - omdl_vertex_count) {
+    s_staged_mesh_failed = true;
+    return mesh;
+  }
+  uint32_t final_vertex_count = (uint32_t)vertex_count;
+  Vertex *final_vertices =
+      final_vertex_count ? &omdl_vertices[omdl_vertex_count] : NULL;
 
   // Handle indices
   cgltf_accessor *indices_accessor = prim->indices;
@@ -954,11 +965,9 @@ static Mesh create_mesh_from_primitive(cgltf_primitive *prim, cgltf_data *data,
   mesh.visible = true;
   apply_material(&mesh, prim->material, data);
 
-  uint32_t final_vertex_count = (uint32_t)vertex_count;
   uint32_t final_index_count = (uint32_t)index_count;
   uint32_t final_morph_count = (uint32_t)prim->targets_count;
 
-  Vertex *final_vertices = malloc(final_vertex_count * sizeof(Vertex));
   uint32_t *final_indices = NULL;
   MorphDelta *final_morphs = NULL;
 
@@ -1025,7 +1034,8 @@ static Mesh create_mesh_from_primitive(cgltf_primitive *prim, cgltf_data *data,
       prim->material->normal_texture.texture)
     obs_gltf_make_tangents(final_vertices->pos, final_vertices->normal,
                            final_vertices->texCoord, final_vertices->tangent,
-                           sizeof(Vertex), final_vertex_count, indices, index_count);
+                           sizeof(Vertex), final_vertex_count, indices,
+                           index_count);
 
   final_morphs = extract_morph_targets(prim, final_vertex_count);
   if (index_count > 0 && indices != NULL) {
@@ -1046,7 +1056,8 @@ static Mesh create_mesh_from_primitive(cgltf_primitive *prim, cgltf_data *data,
     uint32_t *remap = malloc(final_vertex_count * sizeof(*remap));
     MorphDelta *moved =
         final_morphs ? calloc((size_t)final_vertex_count * final_morph_count,
-                              sizeof(*moved)) : NULL;
+                              sizeof(*moved))
+                     : NULL;
     if (remap && (!final_morphs || moved)) {
       meshopt_optimizeVertexFetchRemap(remap, indices, index_count,
                                        final_vertex_count);
@@ -1275,11 +1286,8 @@ static Mesh create_mesh_from_primitive(cgltf_primitive *prim, cgltf_data *data,
   omdl_metas[omdl_mesh_count++] = meta;
 
   if (final_vertex_count > 0) {
-    omdl_vertices =
-        realloc(omdl_vertices,
-                (omdl_vertex_count + final_vertex_count) * sizeof(Vertex));
-    memcpy(&omdl_vertices[omdl_vertex_count], final_vertices,
-           final_vertex_count * sizeof(Vertex));
+    /* final_vertices already occupies its exact slice in the pre-sized array.
+     */
     omdl_vertex_count += final_vertex_count;
   }
   if (final_index_count > 0) {
@@ -1337,8 +1345,6 @@ static Mesh create_mesh_from_primitive(cgltf_primitive *prim, cgltf_data *data,
     omdl_meshlet_triangle_count += final_ml_triangle_count;
   }
 
-  if (final_vertices)
-    free(final_vertices);
   if (final_indices)
     free(final_indices);
   if (final_morphs)
@@ -1445,6 +1451,31 @@ static void process_node(cgltf_node *node, cgltf_data *data, Meshes *meshes,
   }
 }
 
+static bool count_node_vertices(const cgltf_node *node, size_t *total) {
+  if (node->mesh) {
+    for (size_t i = 0; i < node->mesh->primitives_count; ++i) {
+      const cgltf_primitive *primitive = &node->mesh->primitives[i];
+      const cgltf_accessor *position = NULL;
+      for (size_t a = 0; a < primitive->attributes_count; ++a) {
+        const cgltf_attribute *attribute = &primitive->attributes[a];
+        if (attribute->type == cgltf_attribute_type_position)
+          position = attribute->data;
+      }
+      if (position) {
+        if (*total > UINT32_MAX ||
+            position->count > (size_t)UINT32_MAX - *total)
+          return false;
+        *total += position->count;
+      }
+    }
+  }
+
+  for (size_t i = 0; i < node->children_count; ++i)
+    if (!count_node_vertices(node->children[i], total))
+      return false;
+  return true;
+}
+
 void load_gltf_meshes(cgltf_data *data, Meshes *meshes) {
   if (!data || !meshes) {
     fprintf(stderr, "Invalid parameters to load_gltf_meshes\n");
@@ -1458,6 +1489,30 @@ void load_gltf_meshes(cgltf_data *data, Meshes *meshes) {
 
   node_mapping_count = 0;
   cgltf_scene *scene_root = data->scene ? data->scene : &data->scenes[0];
+
+  if (!is_omdl_cache_hit) {
+    /* Size the final contiguous vertex array once for the exact scene walk.
+     * Primitive cooking can then write directly into its final cache slice. */
+    size_t vertex_capacity = 0;
+    for (size_t i = 0; i < scene_root->nodes_count; ++i) {
+      if (!count_node_vertices(scene_root->nodes[i], &vertex_capacity)) {
+        s_staged_mesh_failed = true;
+        return;
+      }
+    }
+    if (vertex_capacity > SIZE_MAX / sizeof(*omdl_vertices)) {
+      s_staged_mesh_failed = true;
+      return;
+    }
+    if (vertex_capacity) {
+      omdl_vertices = malloc(vertex_capacity * sizeof(*omdl_vertices));
+      if (!omdl_vertices) {
+        s_staged_mesh_failed = true;
+        return;
+      }
+    }
+    omdl_vertex_capacity = vertex_capacity;
+  }
 
   printf("Processing scene with %zu root nodes\n", scene_root->nodes_count);
 
@@ -1883,6 +1938,7 @@ bool load_gltf(const char *filepath, Scene *scene) {
                     "binary...\033[0m\n");
 
     omdl_vertex_count = 0;
+    omdl_vertex_capacity = 0;
     omdl_index_count = 0;
     omdl_morph_count = 0;
     omdl_mesh_count = 0;
@@ -2329,6 +2385,8 @@ bool load_gltf(const char *filepath, Scene *scene) {
 
     if (omdl_vertices)
       free(omdl_vertices);
+    omdl_vertices = NULL;
+    omdl_vertex_capacity = 0;
     if (omdl_indices)
       free(omdl_indices);
     if (omdl_morphs)
@@ -2665,13 +2723,16 @@ void animate_scene(Scene *scene, float time) {
       continue;
     const ObsClipPlayback *play = &instance->playback;
     OmdlAnimation *anim =
-        !osg->anim_count ? NULL
-                         : &osg->anims[play->own_time && play->clip < osg->anim_count
-                                           ? play->clip : 0];
+        !osg->anim_count
+            ? NULL
+            : &osg->anims[play->own_time && play->clip < osg->anim_count
+                              ? play->clip
+                              : 0];
     /* The clip being left behind, while a crossfade lasts. */
     OmdlAnimation *leaving =
         play->own_time && play->fade > 0.0f && play->from < osg->anim_count
-            ? &osg->anims[play->from] : NULL;
+            ? &osg->anims[play->from]
+            : NULL;
     ObsAnimationChannelIndex *channel_index = &osg->animation_channel_index;
     bool use_channel_index = false;
     if (anim && anim->channel_count &&
@@ -2683,10 +2744,10 @@ void animate_scene(Scene *scene, float time) {
     // SYNC WITH EDITOR: Drive animation strictly via the timeline's playhead!
     float anim_time = play->own_time ? play->time : g_anim_editor.time;
     if (anim && anim_time > anim->duration)
-      anim_time = (sceneAnimationLooping || play->own_time) &&
-                          anim->duration > 0.0f
-                      ? fmodf(anim_time, anim->duration)
-                      : anim->duration;
+      anim_time =
+          (sceneAnimationLooping || play->own_time) && anim->duration > 0.0f
+              ? fmodf(anim_time, anim->duration)
+              : anim->duration;
 
     // Phase 1: Evaluate Channels and Build Local Matrices
     for (uint32_t n = 0; n < osg->node_count; n++) {
@@ -3119,7 +3180,8 @@ static void collect_variants(const cgltf_node *node, const cgltf_data *data,
   for (size_t p = 0; node->mesh && p < node->mesh->primitives_count; ++p) {
     const cgltf_primitive *prim = &node->mesh->primitives[p];
     char name[256];
-    snprintf(name, sizeof(name), "%s_prim_%zu", node->name ? node->name : "node", p);
+    snprintf(name, sizeof(name), "%s_prim_%zu",
+             node->name ? node->name : "node", p);
     for (size_t m = 0; m < instance->mesh_count; ++m) {
       const Mesh *mesh = &scene->meshes.items[instance->mesh_start_index + m];
       if (!mesh->name || strcmp(mesh->name, name))
@@ -3165,7 +3227,8 @@ ObsGltfVariants *obs_gltf_variants_open(const char *path, const Scene *scene,
     v->assigned = calloc(v->count * v->mesh_count, sizeof(*v->assigned));
     if (v->names && v->materials && v->assigned) {
       for (uint32_t i = 0; i < v->count; ++i)
-        snprintf(v->names[i], sizeof(v->names[i]), "%s", data->variants[i].name);
+        snprintf(v->names[i], sizeof(v->names[i]), "%s",
+                 data->variants[i].name);
       const cgltf_scene *root = data->scene ? data->scene : data->scenes;
       for (size_t i = 0; root && i < root->nodes_count; ++i)
         collect_variants(root->nodes[i], data, scene, instance, v);
@@ -3228,8 +3291,8 @@ bool obs_gltf_variants_apply(const ObsGltfVariants *v, Scene *scene,
     to->transmissionIndex = from->transmissionIndex;
     to->thicknessIndex = from->thicknessIndex;
     to->textureIndex = from->textureIndex;
-    to->texture = from->textureIndex >= 0 ? texture_pool_get(from->textureIndex)
-                                          : NULL;
+    to->texture =
+        from->textureIndex >= 0 ? texture_pool_get(from->textureIndex) : NULL;
   }
   markMeshesSSBODirty(&context);
   return true;

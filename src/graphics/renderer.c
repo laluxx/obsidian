@@ -1,4 +1,5 @@
 #include "renderer.h"
+#include "baked.h"
 #include "camera.h"
 #include "common.h"
 #include "context.h"
@@ -12,7 +13,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include "baked.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
@@ -312,11 +312,13 @@ static void cache_close(FILE *f, const char *partial, const char *path) {
 /* Every size of a picture down to one texel, one after the other; NULL without
  * memory. Averages of normals are left short unless `unit` asks otherwise: how
  * short tells the shader how rough the lost detail was. */
-static uint8_t *make_mip_chain(const uint8_t *rgba, uint32_t width, uint32_t height,
-                               bool unit, uint32_t *mips, size_t *bytes) {
+static uint8_t *make_mip_chain(const uint8_t *rgba, uint32_t width,
+                               uint32_t height, bool unit, uint32_t *mips,
+                               size_t *bytes) {
   *mips = 1;
   *bytes = (size_t)width * height * 4;
-  for (uint32_t w = width, h = height; (w > 1 || h > 1) && *mips < 16; ++*mips) {
+  for (uint32_t w = width, h = height; (w > 1 || h > 1) && *mips < 16;
+       ++*mips) {
     w = w > 1 ? w / 2 : 1;
     h = h > 1 ? h / 2 : 1;
     *bytes += (size_t)w * h * 4;
@@ -336,7 +338,8 @@ static uint8_t *make_mip_chain(const uint8_t *rgba, uint32_t width, uint32_t hei
       for (uint32_t x = 0; x < nw; ++x, q += 8, out += 4)
         for (int c = 0; c < 4; ++c)
           out[c] = (uint8_t)((q[c] + q[right + c] + q[down + c] +
-                              q[down + right + c] + 2) >> 2);
+                              q[down + right + c] + 2) >>
+                             2);
     }
     for (size_t k = 0; unit && k < (size_t)nw * nh; ++k) {
       uint8_t *t = next + k * 4;
@@ -354,8 +357,9 @@ static uint8_t *make_mip_chain(const uint8_t *rgba, uint32_t width, uint32_t hei
 
 /* Compressed blocks for every size in a chain: DXT5 with transparency, and the
  * same colours in half the space (DXT1) without. */
-static uint8_t *compress_chain(const uint8_t *chain, uint32_t width, uint32_t height,
-                               uint32_t mips, bool alpha, size_t *bytes) {
+static uint8_t *compress_chain(const uint8_t *chain, uint32_t width,
+                               uint32_t height, uint32_t mips, bool alpha,
+                               size_t *bytes) {
   const size_t block_size = alpha ? 16 : 8;
   *bytes = 0;
   for (uint32_t i = 0, w = width, h = height; i < mips; ++i) {
@@ -370,8 +374,11 @@ static uint8_t *compress_chain(const uint8_t *chain, uint32_t width, uint32_t he
         uint8_t block[64];
         for (uint32_t k = 0; k < 16; ++k) {
           const uint32_t x = bx * 4 + k % 4, y = by * 4 + k / 4;
-          memcpy(&block[k * 4],
-                 &chain[((size_t)(y < h ? y : h - 1) * w + (x < w ? x : w - 1)) * 4], 4);
+          memcpy(
+              &block[k * 4],
+              &chain[((size_t)(y < h ? y : h - 1) * w + (x < w ? x : w - 1)) *
+                     4],
+              4);
         }
         stb_compress_dxt_block(out, block, alpha, STB_DXT_NORMAL);
       }
@@ -507,14 +514,14 @@ static void *cooker_worker_thread(void *arg) {
         if (pixels) {
           uint32_t mips = 1;
           size_t chain_bytes, dxt_size = 0;
-          uint8_t *chain = make_mip_chain(pixels, (uint32_t)w, (uint32_t)h, false,
-                                          &mips, &chain_bytes);
+          uint8_t *chain = make_mip_chain(pixels, (uint32_t)w, (uint32_t)h,
+                                          false, &mips, &chain_bytes);
           bool alpha = false;
           for (size_t i = 0; !alpha && i < (size_t)w * h; ++i)
             alpha = pixels[i * 4 + 3] != 255;
           uint8_t *dxt_data =
-              chain ? compress_chain(chain, (uint32_t)w, (uint32_t)h, mips, alpha,
-                                     &dxt_size)
+              chain ? compress_chain(chain, (uint32_t)w, (uint32_t)h, mips,
+                                     alpha, &dxt_size)
                     : NULL;
           free(chain);
 
@@ -527,7 +534,9 @@ static void *cooker_worker_thread(void *arg) {
               get_texture_cache_path(out_dds_path, false);
 
           char partial[600];
-          FILE *fdds = dxt_data ? cache_open(out_dds_cache, partial, sizeof(partial)) : NULL;
+          FILE *fdds = dxt_data
+                           ? cache_open(out_dds_cache, partial, sizeof(partial))
+                           : NULL;
           if (fdds) {
             uint32_t magic = DDS_MAGIC;
             DDS_HEADER header = {0};
@@ -535,7 +544,8 @@ static void *cooker_worker_thread(void *arg) {
             header.dwFlags = 0x1007 | 0x80000 | 0x20000;
             header.dwHeight = h;
             header.dwWidth = w;
-            header.dwPitchOrLinearSize = ((w + 3) / 4) * ((h + 3) / 4) * (alpha ? 16 : 8);
+            header.dwPitchOrLinearSize =
+                ((w + 3) / 4) * ((h + 3) / 4) * (alpha ? 16 : 8);
             header.dwMipMapCount = mips;
             header.ddspf.dwSize = 32;
             header.ddspf.dwFlags = 0x4;
@@ -748,11 +758,6 @@ static uint32_t frame_index = 0;
 bool scene_topology_dirty = true;
 static bool indirect_buffer_dirty[MAX_FRAMES_IN_FLIGHT] = {true, true};
 static vec3 last_camera_pos = {-1e7f, -1e7f, -1e7f};
-static float *mesh_distances = NULL;
-static size_t mesh_distances_capacity = 0;
-
-uint32_t opaqueMeshCount = 0;
-uint32_t transparentMeshCount = 0;
 
 uint32_t active_sdf_count = 0;
 
@@ -1716,9 +1721,6 @@ static bool primitive_build_meshlets(Vertex *verts, uint32_t v_count,
     ml->vertex_count = 0;
     ml->triangle_count = 0;
 
-    memset(local_used, 0, v_count);
-    memset(local_idx, 0, v_count * sizeof(uint32_t));
-
     while (tri_cursor < tri_count && ml->triangle_count < 124) {
       uint32_t i0 = indices[tri_cursor * 3 + 0];
       uint32_t i1 = indices[tri_cursor * 3 + 1];
@@ -1779,7 +1781,10 @@ static bool primitive_build_meshlets(Vertex *verts, uint32_t v_count,
     mb->center[2] = cz;
     mb->radius = radius;
     mb->cone_cutoff = 1.0f;
-    memset(&ms_arr[ml_count], 0, sizeof(MeshletSkinData));
+    /* Only what this one took: clearing all of it each time would make large
+     * models take quadratic time. */
+    for (uint32_t vi = 0; vi < ml->vertex_count; vi++)
+      local_used[mlv_arr[mlv_total + vi]] = 0;
     mlv_total += ml->vertex_count;
     mlt_total += ml->triangle_count * 3;
     ml_count++;
@@ -1926,6 +1931,104 @@ static void primitive_commit(Mesh *m, const char *name, Vertex *verts,
   inspector_select_mesh(new_idx);
   markMeshesSSBODirty(&context);
   scene_topology_dirty = true;
+}
+
+bool obs_renderer_upload(Mesh *mesh, const Vertex *vertices, uint32_t vertex_count,
+                         const uint32_t *indices, uint32_t index_count) {
+  if (!mesh || !vertices || !indices || !vertex_count || !index_count)
+    return false;
+  const uint32_t first = megaBufferAllocate(&context, (Vertex *)vertices, vertex_count);
+  const uint32_t first_index =
+      first == UINT32_MAX ? UINT32_MAX
+                          : megaIndexBufferAllocate(&context, (uint32_t *)indices,
+                                                    index_count);
+  if (first_index == UINT32_MAX ||
+      !obs_renderer_rebuild_meshlets(mesh, vertices, vertex_count, indices,
+                                     index_count))
+    return false;
+  mesh->megaBaseVertex = first;
+  mesh->megaBaseIndex = first_index;
+  mesh->vertexCount = vertex_count;
+  mesh->indexCount = index_count;
+  return true;
+}
+
+void obs_triangles_flat(vec2 const *points, size_t count, mat4 model,
+                        const vec4 color) {
+  const uint32_t first = vertex_count;
+  vec3 normal;
+  glm_mat4_mulv3(model, (vec3){0.0f, 0.0f, 1.0f}, 0.0f, normal);
+  glm_vec3_normalize(normal);
+  for (size_t i = 0; i < count; ++i) {
+    vec3 at;
+    glm_mat4_mulv3(model, (vec3){points[i][0], points[i][1], 0.0f}, 1.0f, at);
+    vertex_with_normal(at, (Color){color[0], color[1], color[2], color[3]},
+                       normal);
+  }
+  mat4 identity;
+  glm_mat4_identity(identity);
+  if (vertex_count > first)
+    emit_draw(first, vertex_count - first, identity);
+}
+
+int obs_mesh_flat(const char *name, vec2 const *points, size_t count,
+                  mat4 model, const vec4 color, int existing) {
+  if (!name || !*name || !count || count > UINT32_MAX / sizeof(Vertex) ||
+      existing >= (int)scene->meshes.count ||
+      (existing < 0 && scene->tree.count > SCENE_TREE_MAX_NODES - 2))
+    return -1;
+  Vertex *verts = calloc(count, sizeof(*verts));
+  uint32_t *indices = malloc(count * sizeof(*indices));
+  char *title = strdup(name);
+  int index = -1;
+  if (!verts || !indices || !title)
+    goto done;
+  for (size_t i = 0; i < count; ++i) {
+    verts[i] = (Vertex){.pos = {points[i][0], points[i][1], 0.0f},
+                        .normal = {0.0f, 0.0f, 1.0f},
+                        .texCoord = {points[i][0], -points[i][1]},
+                        .color = {1.0f, 1.0f, 1.0f, 1.0f},
+                        .tangent = {1.0f, 0.0f, 0.0f, 1.0f}};
+    indices[i] = (uint32_t)i;
+  }
+  if (existing < 0) {
+    Mesh m;
+    primitive_init_mesh(&m, name, (vec3){0.0f, 0.0f, 0.0f},
+                        (Color){color[0], color[1], color[2], color[3]});
+    glm_mat4_copy(model, m.model);
+    glm_mat4_copy(model, m.local_transform);
+    m.is_text = true;
+    primitive_commit(&m, name, verts, (uint32_t)count, indices, (uint32_t)count);
+    index = (int)scene->meshes.count - 1;
+    goto done;
+  }
+  /* The arenas only grow, so what was there before stays unused in them. */
+  Mesh *m = &scene->meshes.items[existing];
+  if (!obs_renderer_upload(m, verts, (uint32_t)count, indices, (uint32_t)count))
+    goto done;
+  glm_vec3_copy(verts[0].pos, m->aabbMin);
+  glm_vec3_copy(verts[0].pos, m->aabbMax);
+  for (size_t i = 1; i < count; ++i) {
+    glm_vec3_minv(m->aabbMin, verts[i].pos, m->aabbMin);
+    glm_vec3_maxv(m->aabbMax, verts[i].pos, m->aabbMax);
+  }
+  free(m->name);
+  m->name = title;
+  title = NULL;
+  const int32_t node = scene_tree_find_mesh(&scene->tree, existing);
+  if (node >= 0)
+    snprintf(scene->tree.nodes[node].name, sizeof(scene->tree.nodes[node].name),
+             "%s", name);
+  flushUploadStagingBuffer(&context);
+  markMeshesSSBODirty(&context);
+  scene_topology_dirty = true;
+  scene_bump_mesh_revision(scene);
+  index = existing;
+done:
+  free(verts);
+  free(indices);
+  free(title);
+  return index;
 }
 
 bool obs_renderer_restore_static_mesh(Scene *owner, const char *name,
@@ -2656,111 +2759,6 @@ Vertex *get_dynamic_vertices(void) {
     return NULL;
   Vertex *dynVerts = (Vertex *)context.dynamicStagingMapped;
   return &dynVerts[frame_index * OBS_DYNAMIC_VERTEX_STRIDE(&context)];
-}
-
-static void mesh_heap_sift_down(uint32_t *indices, size_t count, size_t root,
-                                const float *distances) {
-  while (root < count / 2) {
-    size_t child = root * 2 + 1;
-    if (child + 1 < count &&
-        distances[indices[child + 1]] < distances[indices[child]])
-      ++child;
-    if (distances[indices[root]] <= distances[indices[child]])
-      break;
-    uint32_t tmp = indices[root];
-    indices[root] = indices[child];
-    indices[child] = tmp;
-    root = child;
-  }
-}
-
-static void mesh_shell_sort(uint32_t *indices, size_t count,
-                            const float *distances) {
-  static const size_t gaps[] = {701, 301, 132, 57, 23, 10, 4, 1};
-  for (size_t g = 0; g < sizeof(gaps) / sizeof(gaps[0]); ++g) {
-    const size_t gap = gaps[g];
-    for (size_t i = gap; i < count; ++i) {
-      const uint32_t temp_index = indices[i];
-      const float temp_distance = distances[temp_index];
-      size_t j = i;
-      while (j >= gap && distances[indices[j - gap]] < temp_distance) {
-        indices[j] = indices[j - gap];
-        j -= gap;
-      }
-      indices[j] = temp_index;
-    }
-  }
-}
-
-static void mesh_heap_sort_far_to_near(uint32_t *indices, size_t count,
-                                       const float *distances) {
-  // A min-heap emits the nearest item at the back, leaving descending order.
-  for (size_t start = count / 2; start > 0;)
-    mesh_heap_sift_down(indices, count, --start, distances);
-
-  for (size_t end = count; end > 1;) {
-    --end;
-    uint32_t tmp = indices[0];
-    indices[0] = indices[end];
-    indices[end] = tmp;
-    mesh_heap_sift_down(indices, end, 0, distances);
-  }
-}
-
-enum { MESH_HEAPSORT_THRESHOLD = 2048 };
-
-void sort_meshes_by_alpha(Meshes *meshes, vec3 cameraPos) {
-  if (!meshes->draw_indices || meshes->count == 0)
-    return;
-
-  size_t write_idx = 0;
-  for (size_t i = 0; i < meshes->count; i++) {
-    uint32_t mesh_idx = meshes->draw_indices[i];
-    if (meshes->items[mesh_idx].alpha_mode != 2) {
-      if (i != write_idx) {
-        uint32_t tmp = meshes->draw_indices[write_idx];
-        meshes->draw_indices[write_idx] = meshes->draw_indices[i];
-        meshes->draw_indices[i] = tmp;
-      }
-      write_idx++;
-    }
-  }
-  opaqueMeshCount = (uint32_t)write_idx;
-  transparentMeshCount = (uint32_t)(meshes->count - write_idx);
-
-  size_t blend_count = meshes->count - write_idx;
-  if (blend_count <= 1)
-    return;
-
-  if (meshes->capacity > mesh_distances_capacity) {
-    float *distances =
-        realloc(mesh_distances, meshes->capacity * sizeof(*distances));
-    if (!distances)
-      return;
-    mesh_distances = distances;
-    mesh_distances_capacity = meshes->capacity;
-  }
-
-  uint32_t *blend = &meshes->draw_indices[write_idx];
-
-  // AAA Optimization: Pre-calculate distance exactly once per transparent mesh!
-  // Slashes massive redundant matrix array accesses inside the sorting loops.
-  for (size_t i = 0; i < blend_count; i++) {
-    uint32_t mesh_idx = blend[i];
-    Mesh *m = &meshes->items[mesh_idx];
-    mesh_distances[mesh_idx] = glm_vec3_distance2(
-        cameraPos, (vec3){m->model[3][0], m->model[3][1], m->model[3][2]});
-  }
-
-  // Preserve the existing path for modest blends; use heapsort for the
-  // benchmarked large cases without adding scratch storage.
-  if (blend_count < MESH_HEAPSORT_THRESHOLD)
-    mesh_shell_sort(blend, blend_count, mesh_distances);
-  else
-    mesh_heap_sort_far_to_near(blend, blend_count, mesh_distances);
-
-  opaqueMeshCount = write_idx;
-  transparentMeshCount = meshes->count - write_idx;
 }
 
 // WITH TEXTURES AND UNLIT
@@ -3886,8 +3884,9 @@ static bool finalize_texture(VulkanContext *ctx, Texture2D *texture,
   return true;
 }
 
-static bool upload_with_mips(VulkanContext *ctx, const uint8_t *rgba, uint32_t width,
-                             uint32_t height, bool unit, Texture2D *texture) {
+static bool upload_with_mips(VulkanContext *ctx, const uint8_t *rgba,
+                             uint32_t width, uint32_t height, bool unit,
+                             Texture2D *texture) {
   uint32_t mips;
   size_t bytes;
   uint8_t *chain = make_mip_chain(rgba, width, height, unit, &mips, &bytes);
@@ -3907,7 +3906,8 @@ static bool upload_with_mips(VulkanContext *ctx, const uint8_t *rgba, uint32_t w
   const VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
   VkBuffer staging = VK_NULL_HANDLE;
   VkDeviceMemory memory = VK_NULL_HANDLE;
-  const VkBufferCreateInfo info = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+  const VkBufferCreateInfo info = {.sType =
+                                       VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
                                    .size = bytes,
                                    .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
   void *mapped = NULL;
@@ -3922,9 +3922,10 @@ static bool upload_with_mips(VulkanContext *ctx, const uint8_t *rgba, uint32_t w
             findMemoryType(ctx->physicalDevice, need.memoryTypeBits,
                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)};
-    ok = vkAllocateMemory(ctx->device, &allocate, NULL, &memory) == VK_SUCCESS &&
-         vkBindBufferMemory(ctx->device, staging, memory, 0) == VK_SUCCESS &&
-         vkMapMemory(ctx->device, memory, 0, bytes, 0, &mapped) == VK_SUCCESS;
+    ok =
+        vkAllocateMemory(ctx->device, &allocate, NULL, &memory) == VK_SUCCESS &&
+        vkBindBufferMemory(ctx->device, staging, memory, 0) == VK_SUCCESS &&
+        vkMapMemory(ctx->device, memory, 0, bytes, 0, &mapped) == VK_SUCCESS;
   }
   if (ok) {
     memcpy(mapped, chain, bytes);
@@ -3973,12 +3974,14 @@ static bool upload_with_mips(VulkanContext *ctx, const uint8_t *rgba, uint32_t w
 static bool load_texture_from_pixels(VulkanContext *ctx, stbi_uc *pixels, int w,
                                      int h, Texture2D *texture) {
   return pixels && w > 0 && h > 0 &&
-         upload_with_mips(ctx, pixels, (uint32_t)w, (uint32_t)h, false, texture);
+         upload_with_mips(ctx, pixels, (uint32_t)w, (uint32_t)h, false,
+                          texture);
 }
 
 int32_t texture_pool_add_tile(VulkanContext *ctx, const uint8_t *rgba,
                               uint32_t size, bool normal) {
-  if (!ctx || !rgba || !size || (size & (size - 1)) || textureCount >= MAX_TEXTURES)
+  if (!ctx || !rgba || !size || (size & (size - 1)) ||
+      textureCount >= MAX_TEXTURES)
     return -1;
   Texture2D *texture = &texturePool[textureCount];
   if (!upload_with_mips(ctx, rgba, size, size, normal, texture))
@@ -4192,7 +4195,8 @@ static bool load_texture_dds(VulkanContext *ctx, const char *filepath,
   /* A short file would make the copy below read past its staging buffer. */
   size_t needed = 0;
   uint32_t levels = 0;
-  for (uint32_t w = header.dwWidth, h = header.dwHeight; w && h && levels < mipMapCount;) {
+  for (uint32_t w = header.dwWidth, h = header.dwHeight;
+       w && h && levels < mipMapCount;) {
     needed += (size_t)((w + 3) / 4) * ((h + 3) / 4) * blockSize;
     ++levels;
     if (w == 1 && h == 1)
@@ -4212,6 +4216,10 @@ static bool load_texture_dds(VulkanContext *ctx, const char *filepath,
     fclose(f);
     return false;
   }
+
+  /* Submit earlier transfers and retire completed staging before allocating
+   * another DDS buffer. This advances the async queue without waiting. */
+  pump_async_uploads(ctx);
 
   VkBuffer stagingBuf;
   VkDeviceMemory stagingMem;
@@ -4295,7 +4303,8 @@ static bool load_texture_dds(VulkanContext *ctx, const char *filepath,
   return false;
 }
 
-/* Caches written before the cook knew about mipmaps flicker; cook them again. */
+/* Caches written before the cook knew about mipmaps flicker; cook them again.
+ */
 static bool cached_with_mips(const char *path) {
   uint32_t magic;
   DDS_HEADER header;
@@ -4304,12 +4313,14 @@ static bool cached_with_mips(const char *path) {
                     fread(&header, sizeof(header), 1, f) == 1;
   if (f)
     fclose(f);
-  return read && (header.dwMipMapCount > 1 || (header.dwWidth <= 4 && header.dwHeight <= 4));
+  return read && (header.dwMipMapCount > 1 ||
+                  (header.dwWidth <= 4 && header.dwHeight <= 4));
 }
 
 bool obs_texture_is_cooked(const char *filename) {
   char dds_path[512];
-  if (snprintf(dds_path, sizeof(dds_path), "%s", filename) >= (int)sizeof(dds_path))
+  if (snprintf(dds_path, sizeof(dds_path), "%s", filename) >=
+      (int)sizeof(dds_path))
     return false;
   char *ext = strrchr(dds_path, '.');
   if (!ext)
@@ -4337,7 +4348,8 @@ bool load_texture_ex(VulkanContext *ctx, const char *filename,
   }
 
   const char *dds_cache = get_texture_cache_path(dds_path, false);
-  if (ext && cached_with_mips(dds_cache) && load_texture_dds(ctx, dds_cache, texture)) {
+  if (ext && cached_with_mips(dds_cache) &&
+      load_texture_dds(ctx, dds_cache, texture)) {
     fprintf(stdout, "\033[32m[TEXTURE] Cache Hit (JIT DDS): %s\033[0m\n",
             dds_cache);
     texture->status = TEXTURE_STATUS_READY;

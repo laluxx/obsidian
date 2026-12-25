@@ -1,347 +1,233 @@
-/// tree_view — editor subsystem
+/// tree_view — indented rows that fold, for scenes, files and bones
 #include "tree_view.h"
-#include "live_editor.h"
-#include <string.h>
-#include <math.h>
-#include <stdio.h>
+#include "editor_internal.h"
+#include "widgets.h"
 
-/// Implementation
+/// State
 
-void tree_view_state_init(TreeViewState* s) {
-    memset(s, 0, sizeof(TreeViewState));
-    s->selected_index = -1;
-    s->scroll_t       = 1.0f;
+#define INDENT 16.0f
+#define PAD_TOP 6.0f
+#define MAX_DEPTH 63 /* deeper rows still show, without their own guides */
+#define MAX_SHOWN 256
+
+float tree_view_row_height(void) {
+  return editor.font->ascent - editor.font->descent + 11.0f;
 }
 
-void tree_view_update_scroll(TreeViewState* s, float dt) {
-    if (!s || s->scroll_t >= 1.0f) return;
-    float next_scroll = s->scroll_y;
-    float next_scroll_time = s->scroll_t;
-    if (!obs_monad_live_editor_tree_scroll_animation_step(
-            s->scroll_start, s->scroll_target, s->scroll_y, s->scroll_t, dt,
-            &next_scroll, &next_scroll_time)) {
-        fprintf(stderr, "Monad tree scroll animation policy failed\n");
-        return;
-    }
-    s->scroll_y = next_scroll;
-    s->scroll_t = next_scroll_time;
+void tree_view_state_init(TreeViewState *state) {
+  *state = (TreeViewState){.selected_index = -1, .pressed_index = -1};
+  obs_scroll_reset(&state->scroll);
 }
 
-void tree_view_render(
-    TreeViewState*               state,
-    const TreeViewItem*          items,
-    int                          count,
-    float                        cx,
-    float                        cy,
-    float                        cw,
-    float                        ch,
-    float                        tab_y,
-    Font*                        font,
-    double                       mx,
-    double                       my,
-    bool                         mdown,
-    bool                         clicked,
-    const TreeViewSearchOverlay* search,
-    const TreeViewCallbacks*     cb)
-{
-    (void)ch;
-    if (!font || count == 0) return;
+void tree_view_reveal(TreeViewState *state, int row, float view_height) {
+  const float lh = tree_view_row_height();
+  float target = state->scroll.target;
+  if (!obs_monad_live_editor_tree_selection_scroll_target(
+          (float)row * lh, lh, view_height, target, &target)) {
+    /* The language is still loading: the same rule. */
+    const float top = (float)row * lh;
+    if (top < target || top > target + view_height - lh)
+      target = fmaxf(0.0f, top - view_height * 0.5f);
+  }
+  obs_scroll_to(&state->scroll, target);
+}
 
-    float lh     = font->ascent - font->descent + 5.0f + 6.0f;
-    float list_y = tab_y - 14.0f + state->scroll_y;
+/// Guides
 
-    // ── Build selected-path ancestor table ───────────────────────────────
-    int selected_ancestors[64];
-    for (int i = 0; i < 64; i++) selected_ancestors[i] = -1;
+static int depth_of(const TreeViewItem *item) {
+  return item->depth < MAX_DEPTH ? item->depth : MAX_DEPTH;
+}
 
-    if (state->selected_index >= 0 && state->selected_index < count) {
-        int trace_idx = state->selected_index;
-        while (trace_idx >= 0) {
-            int d = items[trace_idx].depth;
-            if (d < 64) selected_ancestors[d] = trace_idx;
-            if (d == 0) break;
-            int parent = -1;
-            for (int p = trace_idx - 1; p >= 0; p--) {
-                if (items[p].depth < d) { parent = p; break; }
-            }
-            trace_idx = parent;
-        }
+/* Bit d of a row's mask says that a later row still hangs from the guide at
+ * depth d. One walk from the end finds it for every row in view. */
+static void find_guides(const TreeViewItem *items, int count, int first,
+                        int last, uint64_t *guides) {
+  uint64_t open = 0;
+  for (int i = count - 1; i >= first; --i) {
+    const int depth = depth_of(&items[i]);
+    if (i <= last)
+      guides[i - first] = open;
+    open &= (1ull << depth) - 1; /* nothing deeper passes this row */
+    if (depth > 0)
+      open |= 1ull << (depth - 1);
+  }
+}
+
+/* The selected row and the ones it sits in, by depth. */
+static void find_path(const TreeViewItem *items, int count, int selected,
+                      int path[MAX_DEPTH + 2]) {
+  for (int d = 0; d < MAX_DEPTH + 2; ++d)
+    path[d] = -1;
+  if (selected < 0 || selected >= count)
+    return;
+  int depth = MAX_DEPTH + 1;
+  for (int i = selected; i >= 0 && depth > 0; --i)
+    if (depth_of(&items[i]) < depth) {
+      depth = depth_of(&items[i]);
+      path[depth] = i;
     }
+}
 
-    bool searching = (search && search->active);
+static void draw_guides(int row, int depth, uint64_t guide, const int *path,
+                        float x, float top, float lh, float beam) {
+  for (int d = 0; d < depth; ++d) {
+    const float line_x = x + (float)d * INDENT + 9.0f;
+    const bool own = d == depth - 1; /* the guide this row hangs from */
+    const bool goes_on = guide & 1ull << d;
+    if (!own && !goes_on)
+      continue;
+    const float mid = top - floorf(lh * 0.5f);
+    const Color dim = CT.fs_tree_dimmed;
+    quad2D((vec2){line_x, goes_on ? top - lh : mid},
+           (vec2){1.0f, goes_on ? lh : top - mid}, dim);
+    if (own)
+      quad2D((vec2){line_x, mid}, (vec2){7.0f, 1.0f}, dim);
+    /* Lit from the folder down to what is selected in it. While searching
+     * the light travels to the next match, down to `beam`. */
+    const int from = path[d], to = path[d + 1];
+    if (from < 0 || to < 0 || row <= from || row > to)
+      continue;
+    const Color lit = beam > -1e8f ? CT.accent : CT.fs_tree;
+    const float low = fmaxf(row == to ? mid : top - lh, beam);
+    if (low < top)
+      quad2D((vec2){line_x, low}, (vec2){1.0f, top - low}, lit);
+    if (own && row == to && beam <= mid)
+      quad2D((vec2){line_x, mid}, (vec2){7.0f, 1.0f}, lit);
+  }
+}
 
-    int current_ancestors[64];
-    for (int i = 0; i < 64; i++) current_ancestors[i] = -1;
+/// Input
 
-    float beam_index = -1.0f;
-    if (searching && search->current_match_index >= 0 &&
-        !obs_monad_live_editor_tree_search_beam_row(
-            (float)search->prev_match_index,
-            (float)search->current_match_index, search->anim_t, &beam_index)) {
-        fprintf(stderr, "Monad tree-search beam interpolation policy failed\n");
+static ObsMonadTreeRowAction row_action(const TreeViewItem *item, float row_x,
+                                        float eye_x, float eye_w) {
+  const bool folds = item->type != TREE_ITEM_FILE;
+  ObsMonadTreeRowAction action;
+  if (obs_monad_live_editor_tree_row_action(ed_ui_mdown, ed_ui_mclicked,
+                                            item->has_visibility, ed_ui_mx,
+                                            row_x, eye_x, eye_w, folds, &action))
+    return action;
+  /* The language is still loading: the same rule. */
+  if (!ed_ui_mclicked)
+    return OBS_MONAD_TREE_ROW_DRAG;
+  if (item->has_visibility && ed_ui_mx >= eye_x)
+    return OBS_MONAD_TREE_ROW_TOGGLE_VISIBILITY;
+  return folds && ed_ui_mx < row_x + 18.0f ? OBS_MONAD_TREE_ROW_EXPAND
+                                           : OBS_MONAD_TREE_ROW_SELECT;
+}
+
+static void row_input(TreeViewState *state, int index, const TreeViewItem *item,
+                      float row_x, float eye_x, float eye_w,
+                      const TreeViewCallbacks *cb) {
+  if (!cb)
+    return;
+  if (ed_ui_mclicked)
+    state->pressed_index = index;
+  /* A drag starts on the row that was pressed, not on any it passes. */
+  const bool dragging = ed_ui_mdown && !ed_ui_mclicked && cb->on_drag &&
+                        state->pressed_index == index;
+  if (!ed_ui_mclicked && !dragging)
+    return;
+  switch (row_action(item, row_x, eye_x, eye_w)) {
+  case OBS_MONAD_TREE_ROW_DRAG:
+    if (cb->on_drag)
+      cb->on_drag(index, item);
+    break;
+  case OBS_MONAD_TREE_ROW_TOGGLE_VISIBILITY:
+    if (cb->on_toggle_visibility)
+      cb->on_toggle_visibility(index, item);
+    break;
+  case OBS_MONAD_TREE_ROW_EXPAND:
+    if (cb->on_toggle_expand)
+      cb->on_toggle_expand(index, item);
+    break;
+  case OBS_MONAD_TREE_ROW_SELECT:
+    if (cb->on_select)
+      cb->on_select(index, item);
+    break;
+  default:
+    break;
+  }
+}
+
+/// Drawing
+
+void tree_view_render(TreeViewState *state, const TreeViewItem *items,
+                      int count, float x, float y, float w, float h,
+                      const TreeViewSearchOverlay *search,
+                      const TreeViewCallbacks *cb) {
+  if (!editor.font || count <= 0 || w <= 0.0f || h <= 0.0f)
+    return;
+  const float lh = tree_view_row_height();
+  if (!ed_ui_mdown)
+    state->pressed_index = -1;
+  ed_scroll_begin(&state->scroll, x, y, w, h, (float)count * lh + 2 * PAD_TOP,
+                  lh);
+  const float origin = y + h - PAD_TOP + state->scroll.y; /* top of row 0 */
+  int first = (int)floorf((origin - (y + h)) / lh);
+  int last = (int)floorf((origin - y) / lh);
+  first = first < 0 ? 0 : first;
+  last = last >= count ? count - 1 : last;
+  if (last - first >= MAX_SHOWN)
+    last = first + MAX_SHOWN - 1;
+
+  uint64_t guides[MAX_SHOWN];
+  int path[MAX_DEPTH + 2];
+  find_guides(items, count, first, last, guides);
+  find_path(items, count, state->selected_index, path);
+
+  float beam = -1e9f;
+  if (search && search->active && search->current_match_index >= 0) {
+    float beam_row = (float)search->current_match_index;
+    (void)obs_monad_live_editor_tree_search_beam_row(
+        (float)search->prev_match_index, (float)search->current_match_index,
+        search->anim_t, &beam_row);
+    beam = origin - (beam_row + 0.5f) * lh;
+  }
+
+  const bool pointer_here = ui_hovered(x, y, w - ED_SCROLLBAR - 4.0f, h) &&
+                            (!ed_ui_active_id || ed_file_drag_active);
+  int acted = -1;
+  for (int i = first; i <= last; ++i) {
+    const TreeViewItem *item = &items[i];
+    const int depth = depth_of(item);
+    const float top = roundf(origin - (float)i * lh), low = top - lh;
+    const float row_x = x + (float)depth * INDENT;
+    const float eye_x = x + w - lh - ED_SCROLLBAR - 4.0f;
+    const bool over = pointer_here && ed_ui_my < top && ed_ui_my >= low;
+    const bool selected = item->selected || state->selected_index == i;
+    if (selected || over)
+      ed_box(x, low + 1.0f, w - ED_SCROLLBAR - 4.0f, lh - 2.0f, 5.0f,
+             selected ? ed_alpha(CT.accent, over ? 0.34f : 0.26f)
+                      : ed_alpha(CT.text, 0.06f));
+    draw_guides(i, depth, guides[i - first], path, x, top, lh, beam);
+
+    const float icon_y = low + (lh - OBS_ICON_SIZE) * 0.5f;
+    const bool hidden = item->has_visibility && !item->effective_visible;
+    if (item->type != TREE_ITEM_FILE)
+      obs_icon_draw(item->expanded ? OBS_ICON_CHEVRON_DOWN
+                                   : OBS_ICON_CHEVRON_RIGHT,
+                    row_x, icon_y, OBS_ICON_SIZE,
+                    over ? CT.text : ed_alpha(CT.text_dim, 0.6f));
+    obs_icon_draw(item->icon, row_x + 19.0f, icon_y, OBS_ICON_SIZE,
+                  ed_alpha(item->icon_tint, hidden ? 0.35f : 1.0f));
+    const float label_x = row_x + 43.0f;
+    const float label_end = item->has_visibility ? eye_x : x + w - 14.0f;
+    (void)ed_text_fit(item->name, label_x, ed_baseline(low, lh),
+                      label_end - label_x - 4.0f,
+                      hidden      ? ed_alpha(CT.text_dim, 0.45f)
+                      : selected || over ? CT.text
+                                         : CT.text_dim);
+    /* The eye shows on the row in hand and where something is hidden. */
+    if (item->has_visibility && (over || !item->is_visible)) {
+      const bool on_eye = over && ed_ui_mx >= eye_x;
+      obs_icon_center(item->is_visible ? OBS_ICON_EYE : OBS_ICON_EYE_OFF, eye_x,
+                      low, lh, lh, on_eye ? CT.text : ed_alpha(CT.text_dim, 0.7f));
     }
-
-    for (int i = 0; i < count; i++) {
-        const TreeViewItem* item = &items[i];
-        if (list_y - lh < cy) break;
-
-        int   D      = item->depth;
-        if (D < 64) current_ancestors[D] = i;
-
-        float indent = D * 16.0f;
-        float row_x  = cx + indent;
-
-        bool hovered  = (mx >= cx && mx <= cx + cw &&
-                         my >= list_y - lh && my <= list_y);
-        bool selected = (state->selected_index == i) || item->selected;
-
-        float sel_x = cx + D * 16.0f + 14.0f;
-        float sel_w = cw - (sel_x - cx) - lh - 4.0f;
-
-        // is_visible: don't draw above the title bar
-        bool is_visible = (list_y <= tab_y + 4.0f);
-
-        bool row_hovered = hovered;
-        if (item->has_visibility && mx >= cx + cw - lh) {
-            row_hovered = false;
-        }
-
-        if (is_visible) {
-            if (selected) {
-                if (item->orange_selection) {
-                    Color orange = {1.0f, 0.38f, 0.04f, 1.0f};
-                    Color orange_fill = {1.0f, 0.38f, 0.04f, 0.20f};
-                    exQuad2D((vec2){sel_x, list_y - lh}, (vec2){sel_w, lh},
-                             (vec4){4,4,4,4}, 1.5f, orange, orange_fill);
-                } else {
-                    exQuad2D((vec2){sel_x, list_y - lh}, (vec2){sel_w, lh},
-                             (vec4){4,4,4,4}, 0.0f, CT.fs_hovered, CT.fs_hovered);
-                }
-            } else if (row_hovered) {
-                exQuad2D((vec2){sel_x, list_y - lh}, (vec2){sel_w, lh},
-                         (vec4){4,4,4,4}, 0.0f, CT.fs_selected, CT.fs_selected);
-            }
-        }
-
-        // ── Input ────────────────────────────────────────────────────────
-        const bool drag_event = mdown && !clicked && cb && cb->on_drag;
-        if (hovered && is_visible && cb && (clicked || drag_event)) {
-            float vis_size = lh;
-            float vis_x = cx + cw - vis_size;
-            const bool expandable =
-                item->type == TREE_ITEM_DIR || item->type == TREE_ITEM_GROUP;
-            ObsMonadTreeRowAction action;
-            if (!obs_monad_live_editor_tree_row_action(
-                    mdown, clicked, item->has_visibility, mx, row_x, vis_x,
-                    vis_size, expandable, &action)) {
-                fprintf(stderr, "Monad tree row event policy failed\n");
-            } else if (action == OBS_MONAD_TREE_ROW_DRAG) {
-                if (cb->on_drag)
-                    cb->on_drag(i, item);
-            } else if (action == OBS_MONAD_TREE_ROW_TOGGLE_VISIBILITY) {
-                if (cb->on_toggle_visibility)
-                    cb->on_toggle_visibility(i, item);
-            } else if (action == OBS_MONAD_TREE_ROW_EXPAND) {
-                if (cb->on_toggle_expand)
-                    cb->on_toggle_expand(i, item);
-            } else if (action == OBS_MONAD_TREE_ROW_SELECT) {
-                if (cb->on_select)
-                    cb->on_select(i, item);
-            }
-        }
-
-        // ── Search beam anim_y ───────────────────────────────────────────
-        // Exactly matches the original: lerp prev→current match index,
-        // shift down half a line so the beam intersects the spur geometry.
-        float anim_y = -9999.0f;
-        if (beam_index >= 0.0f) {
-            anim_y = tab_y - 14.0f + state->scroll_y
-                     - (beam_index * lh) - (lh * 0.5f);
-        }
-
-        // ── Godot-style tree lines + accent beam overlay ─────────────────
-        for (int d = 0; d < D; d++) {
-            float line_x = cx + d * 16.0f + 8.0f;
-
-            bool parent_continues = false;
-            for (int j = i + 1; j < count; j++) {
-                if (items[j].depth <= d) break;
-                if (items[j].depth == d + 1) { parent_continues = true; break; }
-            }
-
-            Color upper_col = CT.fs_tree_dimmed;
-            Color lower_col = CT.fs_tree_dimmed;
-            Color spur_col  = CT.fs_tree_dimmed;
-
-            bool in_selected_folder = (current_ancestors[d] == selected_ancestors[d]);
-            int  target             = selected_ancestors[d + 1];
-
-            // Bright selected-path lines — suppressed during search
-            // (the accent beam overlay takes over instead)
-            if (in_selected_folder && target != -1 && !searching) {
-                bool is_final_folder = (target == state->selected_index);
-
-                if (i < target) {
-                    upper_col = CT.fs_tree;
-                    lower_col = CT.fs_tree;
-                    if (is_final_folder) spur_col = (Color){0, 0, 0, 0};
-                } else if (i == target) {
-                    upper_col = CT.fs_tree;
-                    spur_col  = CT.fs_tree;
-                    if (is_final_folder) lower_col = (Color){0, 0, 0, 0};
-                } else {
-                    if (is_final_folder) {
-                        upper_col = (Color){0, 0, 0, 0};
-                        lower_col = (Color){0, 0, 0, 0};
-                        spur_col  = (Color){0, 0, 0, 0};
-                    }
-                }
-            }
-
-            if (is_visible) {
-                // Base dimmed/bright tree lines
-                if (d == D - 1) {
-                    if (spur_col.a > 0.0f)
-                        quad2D((vec2){line_x, list_y - lh * 0.5f},
-                               (vec2){10.0f, 1.0f}, spur_col);
-                    if (upper_col.a > 0.0f)
-                        quad2D((vec2){line_x, list_y - lh * 0.5f},
-                               (vec2){1.0f, lh * 0.5f}, upper_col);
-                    if (parent_continues && lower_col.a > 0.0f)
-                        quad2D((vec2){line_x, list_y - lh},
-                               (vec2){1.0f, lh * 0.5f}, lower_col);
-                } else {
-                    if (parent_continues) {
-                        if (upper_col.a > 0.0f)
-                            quad2D((vec2){line_x, list_y - lh * 0.5f},
-                                   (vec2){1.0f, lh * 0.5f}, upper_col);
-                        if (lower_col.a > 0.0f)
-                            quad2D((vec2){line_x, list_y - lh},
-                                   (vec2){1.0f, lh * 0.5f}, lower_col);
-                    }
-                }
-
-                // ── Accent beam overlay (search mode) ────────────────────
-                // Exact port of the original OVERLAY ACTIVE SEARCH BEAM block.
-                // Draws CT.accent over the tree lines from the beam position
-                // upward, animating as the match index changes.
-                if (searching && in_selected_folder && target != -1) {
-                    float y_top = list_y;
-                    float y_mid = list_y - lh * 0.5f;
-                    float y_bot = list_y - lh;
-
-                    if (d == D - 1) {
-                        if (i < target) {
-                            float cy_bot = fmaxf(y_mid, anim_y);
-                            if (y_top > cy_bot)
-                                quad2D((vec2){line_x, cy_bot},
-                                       (vec2){1.0f, y_top - cy_bot}, CT.accent);
-                            if (parent_continues) {
-                                float c_bot = fmaxf(y_bot, anim_y);
-                                if (y_mid > c_bot)
-                                    quad2D((vec2){line_x, c_bot},
-                                           (vec2){1.0f, y_mid - c_bot}, CT.accent);
-                            }
-                        } else if (i == target) {
-                            float cy_bot = fmaxf(y_mid, anim_y);
-                            if (y_top > cy_bot)
-                                quad2D((vec2){line_x, cy_bot},
-                                       (vec2){1.0f, y_top - cy_bot}, CT.accent);
-                            if (y_mid >= anim_y)
-                                quad2D((vec2){line_x, y_mid},
-                                       (vec2){10.0f, 1.0f}, CT.accent);
-                        }
-                    } else {
-                        if (parent_continues && i < target) {
-                            float cy_bot_u = fmaxf(y_mid, anim_y);
-                            if (y_top > cy_bot_u)
-                                quad2D((vec2){line_x, cy_bot_u},
-                                       (vec2){1.0f, y_top - cy_bot_u}, CT.accent);
-                            float cy_bot_l = fmaxf(y_bot, anim_y);
-                            if (y_mid > cy_bot_l)
-                                quad2D((vec2){line_x, cy_bot_l},
-                                       (vec2){1.0f, y_mid - cy_bot_l}, CT.accent);
-                        }
-                    }
-                }
-            }
-        }
-
-        // ── Icons + label ────────────────────────────────────────────────
-        if (is_visible) {
-            float icon_y    = list_y - lh * 0.5f - 8.0f;
-            float current_x = row_x;
-
-            if (item->type == TREE_ITEM_DIR || item->type == TREE_ITEM_GROUP) {
-                int32_t arrow_idx = item->expanded
-                    ? item->icon_expanded : item->icon_collapsed;
-                Texture2D* arrow = texture_pool_get(arrow_idx);
-                if (arrow)
-                    texture2D((vec2){current_x, icon_y}, (vec2){16, 16},
-                              arrow, (Color){1.0f, 1.0f, 1.0f, 1.0f});
-                current_x += 18.0f;
-
-                Texture2D* folder = texture_pool_get(item->icon_leaf);
-                if (folder)
-                    texture2D((vec2){current_x, icon_y}, (vec2){16, 16},
-                              folder, item->icon_tint);
-                current_x += 20.0f;
-            } else {
-                current_x += 18.0f;
-                if (item->show_dot) {
-                    float dot_y = list_y - lh * 0.5f - 3.0f;
-                    quad2D((vec2){current_x, dot_y}, (vec2){6.0f, 6.0f},
-                           item->dot_color);
-                    current_x += 14.0f;
-                } else {
-                    Texture2D* file_icon = texture_pool_get(item->icon_leaf);
-                    if (file_icon)
-                        texture2D((vec2){current_x, icon_y}, (vec2){16, 16},
-                                  file_icon, item->icon_tint);
-                    current_x += 20.0f;
-                }
-            }
-
-            Color label_col = selected ? CT.text : CT.text_dim;
-
-            char display_name[128];
-            strncpy(display_name, item->name, sizeof(display_name) - 1);
-            display_name[sizeof(display_name) - 1] = '\0';
-
-            float vis_size = lh;
-            float max_w = (item->has_visibility ? (cx + cw - vis_size) : (cx + cw)) - current_x - 8.0f;
-            if (measure_text_width(font, display_name, 1.0f) > max_w) {
-                int len = strlen(display_name);
-                float dots_w = measure_text_width(font, "..", 1.0f);
-                while (len > 0 && measure_text_width(font, display_name, 1.0f) > max_w - dots_w) {
-                    display_name[--len] = '\0';
-                }
-                strcat(display_name, "...");
-            }
-
-            text(font, display_name, current_x,
-                 list_y - lh * 0.5f - 2.0f, label_col);
-
-            if (item->has_visibility) {
-                float vis_x = cx + cw - vis_size;
-                bool vis_hovered = (mx >= vis_x && mx <= vis_x + vis_size && my >= list_y - lh && my <= list_y);
-                if (vis_hovered) {
-                    Color bg_col = mdown ? CT.button_pressed : CT.button;
-                    exQuad2D((vec2){vis_x, list_y - lh}, (vec2){vis_size, vis_size}, (vec4){4.0f, 4.0f, 4.0f, 4.0f}, 0.0f, bg_col, bg_col);
-                }
-                int32_t vis_icon = item->is_visible ? item->icon_visible : item->icon_hidden;
-                Texture2D* tex = texture_pool_get(vis_icon);
-                if (tex) {
-                    Color vis_tint = item->effective_visible ? CT.text : CT.shadow;
-                    float ix = vis_x + (vis_size - 16.0f) * 0.5f;
-                    float iy = list_y - lh + (vis_size - 16.0f) * 0.5f;
-                    texture2D((vec2){ix, iy}, (vec2){16, 16}, tex, vis_tint);
-                }
-            }
-        }
-
-        list_y -= lh;
-
-        if (list_y < cy - lh) break;
-    }
+    if (over)
+      acted = i;
+  }
+  ed_scroll_end();
+  if (acted >= 0) /* last: it may change the rows themselves */
+    row_input(state, acted, &items[acted], x + (float)depth_of(&items[acted]) * INDENT,
+              x + w - lh - ED_SCROLLBAR - 4.0f, lh, cb);
 }

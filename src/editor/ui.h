@@ -1,6 +1,7 @@
 #pragma once
 #include "renderer.h"
 #include "font.h"
+#include "icons.h"
 #include <stdbool.h>
 
 /// Constants
@@ -45,7 +46,6 @@ typedef struct {
 
     // Close button
     bool  close_hovered;
-    int   close_icon_idx;   // texture-pool index; loaded by ui_window_init()
 
     // Title shown in the header bar
     char title[64];
@@ -124,6 +124,8 @@ void ui_draw_text(UIWindow* w, Font* font, const char* str, float x, float y, Co
 
 void ui_draw_texture(UIWindow* w, float x, float y, float width, float height,
                      Texture2D* tex, Color tint);
+
+void ui_draw_icon(UIWindow* w, ObsIcon icon, float x, float y, float size, Color tint);
 
 /// Input routing
 

@@ -106,10 +106,6 @@ void ui_window_init(UIWindow* w, const char* title) {
     w->closing = false;
     w->visible = false;
     w->drag    = UI_DRAG_NONE;
-
-    extern VulkanContext context;
-    w->close_icon_idx = texture_pool_add_svg(&context,
-                            "./assets/icons/Close.svg", 24, 24);
 }
 
 void ui_window_open(UIWindow* w,
@@ -266,11 +262,13 @@ void ui_window_render_chrome(UIWindow* w, Font* font) {
                    UI_PANEL_RADIUS, UI_PANEL_RADIUS };
 
     // ── Drop shadow ───────────────────────────────────────────────────────────
-    Color shadow = ui_fade((Color){ 0.0f, 0.0f, 0.0f, UI_SHADOW_ALPHA }, alpha);
-    ui_draw_quad(w,
-        px + UI_SHADOW_OFFSET, py - UI_SHADOW_OFFSET,
-        pw, ph,
-        radii, 0.0f, shadow, shadow);
+    for (int i = 3; i > 0; --i) {
+        const float grow = (float)i * 4.0f;
+        const float r = UI_PANEL_RADIUS + grow;
+        const Color soft = ui_fade((Color){ 0.0f, 0.0f, 0.0f, 0.12f }, alpha);
+        ui_draw_quad(w, px - grow, py - grow - 5.0f, pw + 2.0f * grow,
+                     ph + 2.0f * grow, (vec4){r, r, r, r}, 0.0f, soft, soft);
+    }
 
     // ── Background ────────────────────────────────────────────────────────────
     ui_draw_quad(w, px, py, pw, ph,
@@ -285,8 +283,8 @@ void ui_window_render_chrome(UIWindow* w, Font* font) {
         ui_fade(CT.bg_alt, alpha), ui_fade(CT.bg_alt, alpha));
 
     // ── Border ────────────────────────────────────────────────────────────────
-    Color border = ui_fade((Color){ CT.bg_alt.r, CT.bg_alt.g, CT.bg_alt.b, 0.6f }, alpha);
-    ui_draw_quad(w, px, py, pw, ph, radii, 1.5f, border, (Color){ 0,0,0,0 });
+    Color border = ui_fade((Color){ CT.border.r, CT.border.g, CT.border.b, 0.6f }, alpha);
+    ui_draw_quad(w, px, py, pw, ph, radii, 1.0f, border, (Color){ 0,0,0,0 });
 
     // ── Title text ────────────────────────────────────────────────────────────
     if (font) {
@@ -298,27 +296,14 @@ void ui_window_render_chrome(UIWindow* w, Font* font) {
     // ── Close button ─────────────────────────────────────────────────────────
     float close_cx = px + pw - UI_PANEL_PAD - 6.0f;
     float close_cy = bar_y + UI_TITLE_H * 0.5f;
-    Color close_col = ui_fade(w->close_hovered ? CT.error : CT.border, alpha);
-
-    Texture2D* close_tex = texture_pool_get(w->close_icon_idx);
-    if (close_tex && close_tex->loaded) {
-        float hw = UI_CLOSE_SIZE * 0.5f;
-        ui_draw_texture(w,
-            close_cx - hw, close_cy - hw,
-            UI_CLOSE_SIZE, UI_CLOSE_SIZE,
-            close_tex, close_col);
-    } else {
-        // Fallback cross if the SVG is missing from disk.
-        float hw = 5.0f;
-        ui_draw_line(w,
-            close_cx - hw, close_cy - hw,
-            close_cx + hw, close_cy + hw,
-            close_col);
-        ui_draw_line(w,
-            close_cx - hw, close_cy + hw,
-            close_cx + hw, close_cy - hw,
-            close_col);
-    }
+    const float box = 24.0f;
+    if (w->close_hovered)
+        ui_draw_quad(w, close_cx - box * 0.5f, close_cy - box * 0.5f, box, box,
+                     (vec4){6, 6, 6, 6}, 0.0f, ui_fade(CT.bg_deep, alpha),
+                     ui_fade(CT.bg_deep, alpha));
+    ui_draw_icon(w, OBS_ICON_CLOSE, close_cx - OBS_ICON_SIZE * 0.5f,
+                 close_cy - OBS_ICON_SIZE * 0.5f, OBS_ICON_SIZE,
+                 w->close_hovered ? CT.text : CT.text_dim);
 }
 
 void ui_window_end_render(UIWindow* w) {
@@ -379,6 +364,11 @@ void ui_draw_text(UIWindow* w, Font* font, const char* str,
     float sx = UI_TX(w, x);
     float sy = UI_TY(w, y);
     text(font, str, sx, sy, ui_fade(col, w->_alpha));
+}
+
+void ui_draw_icon(UIWindow* w, ObsIcon icon, float x, float y, float size, Color tint) {
+    obs_icon_draw(icon, UI_TX(w, x), UI_TY(w, y), UI_TS(w, size),
+                  ui_fade(tint, w->_alpha));
 }
 
 void ui_draw_texture(UIWindow* w,

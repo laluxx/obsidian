@@ -1,3 +1,4 @@
+#include "widgets.h"
 #include "animation_editor.h"
 #include "live_editor.h"
 #include "theme.h"
@@ -10,38 +11,10 @@ AnimEditorState g_anim_editor = {0};
 
 static KeyChordMap s_ae_keymap;
 
-// Lazy-loaded icon handles
-static int32_t s_icon_play = -1;
-static int32_t s_icon_pause = -1;
-static int32_t s_icon_stop = -1;
-static int32_t s_icon_key_bez =
-    -1; // KeyBezierSelected.svg  (unselected keyframe)
-static int32_t s_icon_key_sel =
-    -1; // KeySelected.svg        (selected keyframe)
-static int32_t s_icon_close = -1;
-
 extern KeyChordMap keymap;
 extern void set_active_text_input(void (*cb)(uint32_t));
 
 ///  Helpers
-
-static void ae_load_icons(void) {
-  if (s_icon_play >= 0)
-    return;
-  extern VulkanContext context;
-  s_icon_play =
-      texture_pool_add_svg(&context, "./assets/icons/Play.svg", 16, 16);
-  s_icon_pause =
-      texture_pool_add_svg(&context, "./assets/icons/Pause.svg", 16, 16);
-  s_icon_stop =
-      texture_pool_add_svg(&context, "./assets/icons/Stop.svg", 16, 16);
-  s_icon_key_bez = texture_pool_add_svg(
-      &context, "./assets/icons/KeyBezierSelected.svg", 16, 16);
-  s_icon_key_sel =
-      texture_pool_add_svg(&context, "./assets/icons/KeySelected.svg", 16, 16);
-  s_icon_close =
-      texture_pool_add_svg(&context, "./assets/icons/Close.svg", 16, 16);
-}
 
 // Map a time value to an X pixel coordinate within the timeline content area.
 // cx      = left edge of timeline (after the header column)
@@ -131,8 +104,6 @@ void anim_editor_cleanup(void) {
 bool anim_editor_open(int mesh_index) {
   if (mesh_index < 0 || mesh_index >= (int)scene->meshes.count)
     return false;
-
-  ae_load_icons();
 
   AnimEditorState *ae = &g_anim_editor;
 
@@ -383,8 +354,6 @@ void anim_editor_draw_titlebar(float x, float y, float w, float h, float mx,
   if (!font || !ae->visible)
     return;
 
-  ae_load_icons();
-
   float cx = x + ANIM_EDITOR_PAD_X;
   float cy = y + h * 0.5f;
   float icon_size = 16.0f;
@@ -408,10 +377,8 @@ void anim_editor_draw_titlebar(float x, float y, float w, float h, float mx,
                (vec2){icon_size + 8.0f, icon_size + 8.0f},
                (vec4){4.0f, 4.0f, 4.0f, 4.0f}, 0.0f, CT.button, CT.button);
 
-    Texture2D *tex = texture_pool_get(s_icon_stop);
-    if (tex)
-      texture2D((vec2){bx, icon_y}, (vec2){icon_size, icon_size}, tex,
-                hov ? CT.text : CT.text_dim);
+    obs_icon_draw(OBS_ICON_STOP, bx - 1.0f, icon_y - 1.0f, OBS_ICON_SIZE,
+                  hov ? CT.text : CT.text_dim);
     cx += icon_size + 8.0f;
   }
 
@@ -425,11 +392,9 @@ void anim_editor_draw_titlebar(float x, float y, float w, float h, float mx,
                (vec2){icon_size + 8.0f, icon_size + 8.0f},
                (vec4){4.0f, 4.0f, 4.0f, 4.0f}, 0.0f, CT.button, CT.button);
 
-    int32_t icon = ae->playing ? s_icon_pause : s_icon_play;
-    Texture2D *tex = texture_pool_get(icon);
     Color col = ae->playing ? CT.success : (hov ? CT.text : CT.text_dim);
-    if (tex)
-      texture2D((vec2){bx, icon_y}, (vec2){icon_size, icon_size}, tex, col);
+    obs_icon_draw(ae->playing ? OBS_ICON_PAUSE : OBS_ICON_PLAY, bx - 1.0f,
+                  icon_y - 1.0f, OBS_ICON_SIZE, col);
     cx += icon_size + 16.0f;
   }
 
@@ -442,13 +407,13 @@ void anim_editor_draw_titlebar(float x, float y, float w, float h, float mx,
 
   // ── Close button ─────────────────────────────────────────────────────
   float close_x = x + w - ANIM_EDITOR_PAD_X - icon_size;
-  float close_y = y + (h - icon_size) * 0.5f - 1.0f;
   bool close_hov = (mx >= close_x - 8.0f && mx <= close_x + icon_size + 8.0f &&
                     my >= y && my <= y + h);
-  Texture2D *tex_close = texture_pool_get(s_icon_close);
-  if (tex_close)
-    texture2D((vec2){close_x, close_y}, (vec2){icon_size, icon_size}, tex_close,
-              close_hov ? CT.error : CT.border);
+  if (close_hov)
+    ed_box(close_x - 5.0f, y + 3.0f, icon_size + 10.0f, h - 6.0f, ED_RADIUS,
+           CT.bg_deep);
+  obs_icon_center(OBS_ICON_CLOSE, close_x, y, icon_size, h,
+                  close_hov ? CT.text : CT.text_dim);
 }
 
 ///  Render — timeline content
@@ -634,15 +599,12 @@ void render_anim_editor_panel(Panel *panel, float px, float py, float pw,
                (Color){CT.border.r, CT.border.g, CT.border.b, 0.35f});
       }
 
-      int32_t icon_idx = kf->selected ? s_icon_key_sel : s_icon_key_bez;
-      Texture2D *tex = texture_pool_get(icon_idx);
-      if (tex && tex->loaded) {
-        float icon_size = 14.0f;
-        Color tint =
-            kf->selected ? CT.text : (is_selected ? CT.text : CT.text_dim);
-        texture2D((vec2){kx - icon_size * 0.5f, kf_center_y - icon_size * 0.5f},
-                  (vec2){icon_size, icon_size}, tex, tint);
-      }
+      obs_icon_draw(kf->selected ? OBS_ICON_KEY : OBS_ICON_KEY_BEZIER,
+                    kx - OBS_ICON_SIZE * 0.5f, kf_center_y - OBS_ICON_SIZE * 0.5f,
+                    OBS_ICON_SIZE,
+                    kf->selected ? CT.accent
+                    : is_selected ? CT.text
+                                  : CT.text_dim);
     }
   }
 

@@ -793,7 +793,7 @@ void internal_mouse_button_callback(GLFWwindow *window, int button, int action,
           const bool panel_center_active =
               obs_editor_frame_panel_recenter_get(normal_pivot);
           const bool restore_normal_center =
-              panel_center_active && !editor_panel_is_open(PANEL_RIGHT);
+              panel_center_active && !editor_pane_is_covered();
           if (restore_normal_center) {
             glm_vec3_copy(normal_pivot, orbitPivot);
             camera_set_look_at(&camera, orbitPivot);
@@ -1037,7 +1037,7 @@ void internal_scroll_callback(GLFWwindow *window, double xOffset,
       x *= (double)framebuffer_width / window_width;
     if (window_height > 0)
       y *= (double)framebuffer_height / window_height;
-    if (editor_scroll(x, y, yOffset)) {
+    if (editor_scroll(x, y, xOffset, yOffset)) {
       s_event_window = NULL;
       return;
     }

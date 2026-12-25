@@ -1,6 +1,8 @@
 /// render_capture — render one glTF scene from an explicit camera to raw RGBA
 /// Developer/regression harness: production renderer, no window or editor.
+#include "../../src/monad/live_editor.h"
 #include "../../src/monad/runtime.h"
+#include "../../src/monad/ui_api.h"
 #include "add_menu.h"
 #include "baked.h"
 #include "camera.h"
@@ -9,6 +11,8 @@
 #include "editor.h"
 #include "editor_frames.h"
 #include "gizmo.h"
+#include "shatter.h"
+#include "wall_text.h"
 #include "gltf_loader.h"
 #include "keychords.h"
 #include "museum.h"
@@ -25,9 +29,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static bool parse_vec3(const char *text, vec3 out) {
   return sscanf(text, "%f,%f,%f", &out[0], &out[1], &out[2]) == 3;
+}
+
+static int compare_double(const void *a, const void *b) {
+  const double x = *(const double *)a, y = *(const double *)b;
+  return (x > y) - (x < y);
 }
 
 static int compare_u64(const void *a, const void *b) {
@@ -42,16 +52,26 @@ static void draw_museum(void *data) {
 }
 
 /* Editing: the same editor the window shows, over whatever scene is loaded. */
+static double s_editor_ms[4096];
+static uint32_t s_editor_frames;
+
 static void draw_edit(void *data) {
   editor_update();
+  struct timespec from, to;
+  clock_gettime(CLOCK_MONOTONIC, &from);
   editor_render();
+  clock_gettime(CLOCK_MONOTONIC, &to);
+  if (s_editor_frames < 4096)
+    s_editor_ms[s_editor_frames++] = (double)(to.tv_sec - from.tv_sec) * 1e3 +
+                                     (double)(to.tv_nsec - from.tv_nsec) / 1e6;
   add_menu_render();
   gizmo_render(editor.inspector.selected_mesh_index);
+  wall_text_render();
   if (*(bool *)data)
     obs_museum_edit_update(1.0f / 60.0f);
 }
 
-static bool open_editor(void) {
+static bool open_editor(bool boot) {
   /* No display needed: this platform is only here for its clock. */
   glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_NULL);
   if (!glfwInit())
@@ -68,7 +88,10 @@ static bool open_editor(void) {
   physics_init();
   if (!editor.initialized || !obs_register_editor_commands())
     return false;
-  obs_monad_engine_boot_from_environment();
+  if (boot)
+    obs_monad_engine_boot_from_environment();
+  else
+    obs_defer_editor_boot();
   return true;
 }
 
@@ -90,8 +113,13 @@ int main(int argc, char **argv) {
   uint32_t press_count = 0;
   const char *chords[8], *select = NULL;
   double pointer[2]; /* clicks there once while editing */
-  bool point = false;
-  uint32_t chord_count = 0;
+  bool start_cube = false, boot = true;
+  bool point = false, wheel = false;
+  double turn[3]; /* a wheel step there, while editing */
+  const char *commands[8], *form = NULL, *typed = NULL;
+  double hold[2];
+  bool holding = false;
+  uint32_t chord_count = 0, command_count = 0;
   uint32_t samples_per_pixel = 1;
   const char *output = NULL, *ibl = NULL, *audio = NULL, *bake = NULL, *export_to = NULL;
   const char *scenes[8];
@@ -114,6 +142,14 @@ int main(int argc, char **argv) {
       blur &= !!strcmp(arg, "--no-dof");
       continue;
     }
+    if (!strcmp(arg, "--cube")) { /* what a new scene starts with */
+      start_cube = true;
+      continue;
+    }
+    if (!strcmp(arg, "--booting")) { /* as before the language has loaded */
+      boot = false;
+      continue;
+    }
     if (!strcmp(arg, "--no-shadows")) {
       shadowsEnabled = false;
       continue;
@@ -132,9 +168,20 @@ int main(int argc, char **argv) {
       press[press_count++] = value;
     else if (!strcmp(arg, "--chord") && chord_count < 8)
       chords[chord_count++] = value;
+    else if (!strcmp(arg, "--command") && command_count < 8)
+      commands[command_count++] = value;
+    else if (!strcmp(arg, "--hold") && sscanf(value, "%lf,%lf", &hold[0], &hold[1]) == 2)
+      holding = true;
+    else if (!strcmp(arg, "--type"))
+      typed = value;
+    else if (!strcmp(arg, "--eval"))
+      form = value;
     else if (!strcmp(arg, "--pointer") &&
              sscanf(value, "%lf,%lf", &pointer[0], &pointer[1]) == 2)
       point = true;
+    else if (!strcmp(arg, "--wheel") &&
+             sscanf(value, "%lf,%lf,%lf", &turn[0], &turn[1], &turn[2]) == 3)
+      wheel = true;
     else if (!strcmp(arg, "--select"))
       select = value;
     else if (!strcmp(arg, "--focus"))
@@ -164,12 +211,12 @@ int main(int argc, char **argv) {
       return EXIT_FAILURE;
     }
   }
-  if (!output || (!scene_count && !museum)) {
+  if (!output || (!scene_count && !museum && !start_cube)) {
     fprintf(stderr,
             "usage: %s --scene GLTF [--scene GLTF] --output RAW "
             "[--eye x,y,z] [--target x,y,z] [--size WxH] [--frames N] "
             "[--ibl HDR] [--msaa N] [--orbit] [--no-shadows] "
-            "[--museum [--walk] [--no-dof] [--press LABEL] [--press-all] [--click] [--edit [--chord KEYS] [--select MESH] [--pointer X,Y]] [--focus STEPS] [--audio F32LE]] [--bake FILE] [--export FOLDER]\n",
+            "[--museum [--walk] [--no-dof] [--press LABEL] [--press-all] [--click] [--edit [--cube] [--booting] [--chord KEYS] [--command NAME] [--eval FORM] [--hold X,Y] [--type TEXT] [--select MESH] [--pointer X,Y] [--wheel X,Y,STEPS]] [--focus STEPS] [--audio F32LE]] [--bake FILE] [--export FOLDER]\n",
             argv[0]);
     return EXIT_FAILURE;
   }
@@ -184,11 +231,14 @@ int main(int argc, char **argv) {
     if (!load_gltf(scenes[i], scene))
       return EXIT_FAILURE;
 
+  if (start_cube)
+    cube((vec3){0.0f, 0.0f, 0.0f}, 2.0f, (Color){1, 1, 1, 1});
+
   if (samples_per_pixel > 1 &&
       !obs_vk_set_antialiasing_request(&context, samples_per_pixel))
     return EXIT_FAILURE;
   init_free_type();
-  if (edit && !open_editor())
+  if (edit && !open_editor(boot))
     return EXIT_FAILURE;
   if (museum) /* no sound through the speakers; the mix is pulled below */
     setenv("OBSIDIAN_AUDIO", "off", 1);
@@ -243,9 +293,16 @@ int main(int argc, char **argv) {
           inspector_select_mesh((int)i);
           break;
         }
+      if (point) /* chords act where it is */
+        editor_mouse_move(pointer[0], pointer[1]);
+      if (editing)
+        camera_update(&camera);
       for (uint32_t c = 0; c < chord_count; ++c)
         if (!press_chord(chords[c]))
           return EXIT_FAILURE;
+      for (uint32_t c = 0; c < command_count; ++c)
+        if (!obs_monad_ui_command(commands[c]))
+          fprintf(stderr, "error: no command is named %s\n", commands[c]);
     }
     if (museum && !editing) {
       const ObsMuseumInput input = {.move = {0.0f, walk ? 1.0f : 0.0f},
@@ -268,6 +325,7 @@ int main(int argc, char **argv) {
         obs_museum_press((int)(frame / 2) - 1);
       animate_scene(scene, 0.0f);
       physics_step(1.0f / 60.0f);
+      obs_shatter_update();
       obs_museum_update(&input, 1.0f / 60.0f);
       memset(mix, 0, sizeof(mix));
       obs_spatial_render(mix, 800);
@@ -281,6 +339,28 @@ int main(int argc, char **argv) {
       if (sound)
         fwrite(mix, sizeof(mix), 1, sound);
     }
+    if (editing && holding) { /* a right click there, then the keyboard */
+      editor_mouse_move(hold[0], hold[1]);
+      if (frame == frames / 2 + 8)
+        editor_mouse_button(GLFW_MOUSE_BUTTON_RIGHT, GLFW_PRESS, 0);
+      if (frame == frames / 2 + 12)
+        for (const char *c = typed; c && *c; ++c)
+          editor_process_text_codepoint((uint32_t)*c);
+    }
+    if (editing && !holding && typed && frame == frames / 2 + 12)
+      for (const char *c = typed; *c; ++c)
+        editor_process_text_codepoint((uint32_t)*c);
+    if (form && editing && frame == frames / 2 + 5) {
+      struct timespec from, to;
+      const char *why = NULL;
+      clock_gettime(CLOCK_MONOTONIC, &from);
+      const bool ok = obs_monad_live_editor_evaluate(form, "<capture>", &why);
+      clock_gettime(CLOCK_MONOTONIC, &to);
+      printf("evaluated in %.1f ms: %s\n",
+             (double)(to.tv_sec - from.tv_sec) * 1e3 +
+                 (double)(to.tv_nsec - from.tv_nsec) / 1e6,
+             ok ? "yes" : why);
+    }
     if (orbit)
       camera_orbit_around_point(&camera, target, 0.01f, 0.0f);
     if (edit)
@@ -288,13 +368,23 @@ int main(int argc, char **argv) {
     if (editing)
       camera_update(&camera);
     if (editing && point) {
-      const double h = context.drawExtent.height;
       editor_mouse_move(pointer[0], pointer[1]);
+      if (frame == frames / 2 + 24 && !select)
+        inspector_deselect();
       if (frame == frames / 2 + 25 || frame == frames / 2 + 26)
         editor_mouse_button(GLFW_MOUSE_BUTTON_LEFT, frame == frames / 2 + 25, 0);
-      if (frame == frames / 2 + 25 && !editor_wants_mouse())
-        (void)gizmo_pick_mesh(pointer[0], h - pointer[1]);
+      if (frame == frames / 2 + 25 && !editor_wants_mouse()) {
+        gizmo_mouse_button(GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0, pointer[0],
+                           pointer[1]);
+        gizmo_mouse_button(GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0, pointer[0],
+                           pointer[1]);
+        printf("click selected mesh %d of %zu\n",
+               editor.inspector.selected_mesh_index, scene->meshes.count);
+      }
     }
+    if (editing && wheel && frame + 30 == frames)
+      printf("wheel taken by the interface: %s\n",
+             editor_scroll(turn[0], turn[1], 0.0, turn[2]) ? "yes" : "no");
     ObsHeadlessDrawCallback draw =
         editing ? draw_edit : museum ? draw_museum : NULL;
     ok = frame + 1 == frames ? obs_headless_render_raw(output, draw, &museum)
@@ -303,6 +393,11 @@ int main(int argc, char **argv) {
     while (timed && obs_gpu_frame_profile_take(&sample))
       if (sample_count <= frames)
         memcpy(samples[sample_count++], sample.stage_ns, sizeof(*samples));
+  }
+  if (s_editor_frames) {
+    qsort(s_editor_ms, s_editor_frames, sizeof(double), compare_double);
+    printf("interface median %.3f ms of processor time\n",
+           s_editor_ms[s_editor_frames / 2]);
   }
   uint64_t *column = calloc(sample_count + 1, sizeof(*column));
   for (int stage = 0; column && stage < OBS_GPU_PROFILE_STAGE_COUNT; ++stage) {

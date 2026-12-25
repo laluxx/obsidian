@@ -45,6 +45,7 @@ typedef struct {
   VkPipelineLayout layout;
   bool depth; /* false renders colour only, without a depth attachment */
   bool blend; /* source alpha over destination */
+  bool lines; /* triangles as their edges */
   VkFormat color;                /* 0 is the scene format */
   VkSampleCountFlagBits samples; /* 0 is the scene sample count */
   const char *name;

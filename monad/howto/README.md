@@ -95,6 +95,8 @@ replacement body.
 |---|---|---|
 | `physics-ready?` | `() -> Bool` | Jolt PhysicsSystem availability. |
 | `mesh-collider-type`, `mesh-mass`, `mesh-friction`, `mesh-restitution` | `(mesh) -> Int/Float` | Read scene-owned collider configuration. |
+| `mesh-toughness`, `mesh-toughness!` | `(mesh) -> Float` / `(mesh joules)` | Energy of a blow that breaks it; `0` is invincible, the default. |
+| `mesh-shatter!`, `mesh-mend!` | `(mesh) -> Bool` | Break it now, or make it whole again. |
 | `mesh-physics-body?` | `(mesh) -> Bool` | True when the mesh currently has a Jolt body. |
 | `mesh-physics-configure!` | `(mesh collider mass friction restitution)` | Rebuild box/sphere/no collider; `0` mass is static, positive mass dynamic. |
 | `mesh-physics-friction!`, `mesh-physics-restitution!` | `(mesh value)` | Change the stored coefficient and its live body when present; value in `[0,1]`. |

@@ -6,7 +6,12 @@
 #extension GL_EXT_nonuniform_qualifier : enable
 
 layout(location = 0) in vec2 inUV;
+#ifdef OBS_PICK
+layout(location = 0) out uvec2 outPick; // a name instead of a colour, see pick.c
+vec4 outColor;
+#else
 layout(location = 0) out vec4 outColor;
+#endif
 
 #include "scene_color.glsl"
 
@@ -227,6 +232,7 @@ struct MapResult {
     float metallic;
     float roughness;
     vec3 emissive;
+    int  index; // the primitive that shows most
 };
 
 // Fast distance-only evaluation for the raymarcher and normal calculation
@@ -265,6 +271,7 @@ float map_dist(vec3 pos) {
 MapResult map_mat(vec3 pos) {
     MapResult res;
     res.d = 9999.0;
+    res.index = 0;
     if (pc.sdfCount == 0) return res;
     SdfBuffer sdfs = SdfBuffer(pc.sdfBufferAddr);
 
@@ -296,6 +303,7 @@ MapResult map_mat(vec3 pos) {
                 res.metallic = mix(p_metallic, res.metallic, h);
                 res.roughness = mix(p_roughness, res.roughness, h);
                 res.emissive = mix(p_emissive, res.emissive, h);
+                if (h < 0.5) res.index = i;
             } else if (prim.operation == 2) { // Smooth Subtract
                 float h = clamp(0.5 - 0.5 * (d + res.d) / max(prim.smoothness, 0.0001), 0.0, 1.0);
                 res.d = mix(res.d, -d, h) + prim.smoothness * h * (1.0 - h);
@@ -303,6 +311,7 @@ MapResult map_mat(vec3 pos) {
                 res.metallic = mix(res.metallic, p_metallic, h);
                 res.roughness = mix(res.roughness, p_roughness, h);
                 res.emissive = mix(res.emissive, p_emissive, h);
+                if (h > 0.5) res.index = i;
             } else { // Union
                 if (d < res.d) {
                     res.d = d;
@@ -310,6 +319,7 @@ MapResult map_mat(vec3 pos) {
                     res.metallic = p_metallic;
                     res.roughness = p_roughness;
                     res.emissive = p_emissive;
+                    res.index = i;
                 }
             }
         }
@@ -363,6 +373,11 @@ void main() {
     vec3 hitPos = rayOri + rayDir * t;
     vec4 clipPos = ubo.proj * ubo.view * vec4(hitPos, 1.0);
     gl_FragDepth = clipPos.z / clipPos.w; // Absolute flawless integration with standard 3D!
+#ifdef OBS_PICK
+    outPick = uvec2(uint(map_mat(hitPos).index + 1) | 0x80000000u,
+                    floatBitsToUint(gl_FragDepth));
+    return;
+#endif
 
     vec3 N = calcNormal(hitPos);
     vec3 V = normalize(ubo.cameraPos.xyz - hitPos);

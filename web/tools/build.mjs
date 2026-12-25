@@ -12,6 +12,7 @@ import esbuild from 'esbuild'
 import sharp from 'sharp'
 import { packBuilding, packModel, MODELS } from './models.mjs'
 import { seenFrom } from './visibility.mjs'
+import { engine } from './shaders.mjs'
 
 const run = promisify(execFile)
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -177,6 +178,33 @@ async function packSky(file) {
     .webp({ quality: 88, smartSubsample: true, effort: 6 }).toBuffer()
 }
 
+/* What the engine made of the same sky: light on matte and glossy surfaces, as
+ * cube maps, and the table its reflections use. */
+async function packReflections() {
+  const cache = await fs.readFile(path.join(os.homedir(), '.cache/obsidian/ibl/assets_hdr_meadow_2_4k_hdr.oibl'))
+  if (cache.readUInt32LE(0) !== 0x3342494f) throw new Error('the engine stored its sky in another format')
+  let at = 4 + 1024 * 1024 * 6 * 8 // past the sky itself
+  const take = n => new Float16Array(cache.buffer.slice(cache.byteOffset + at, cache.byteOffset + (at += n * 2)))
+  const texels = [take(32 * 32 * 6 * 4), ...[128, 64, 32, 16, 8].map(n => take(n * n * 6 * 4))]
+  const table = take(512 * 512 * 2), count = texels.reduce((n, t) => n + t.length / 4, 0), N = 64
+  const words = new Uint32Array(count), small = new Float16Array(N * N * 2)
+  let o = 0
+  for (const t of texels)
+    for (let i = 0; i < t.length; i += 4) { // three colours that share an exponent
+      const most = Math.max(t[i], t[i + 1], t[i + 2], 1e-6), e = Math.min(31, Math.max(0, Math.ceil(Math.log2(most * 512 / 511)) + 15))
+      const [r, g, b] = [0, 1, 2].map(c => Math.min(511, Math.round(Math.max(t[i + c], 0) / 2 ** (e - 24))))
+      words[o++] = (r | (g << 9) | (b << 18) | (e << 27)) >>> 0
+    }
+  for (let y = 0; y < N; ++y)
+    for (let x = 0; x < N; ++x)
+      for (let c = 0; c < 2; ++c) {
+        let sum = 0
+        for (let j = 0; j < 8; ++j) for (let i = 0; i < 8; ++i) sum += table[((y * 8 + j) * 512 + x * 8 + i) * 2 + c]
+        small[(y * N + x) * 2 + c] = sum / 64
+      }
+  return zlib.gzipSync(Buffer.concat([Buffer.from(words.buffer), Buffer.from(small.buffer)]), { level: 9 })
+}
+
 /// Everything
 
 const museum = JSON.parse(await fs.readFile(path.join(RAW, 'museum.json'), 'utf8'))
@@ -206,6 +234,7 @@ if (dev) {
 
   const hdr = path.join(ROOT, 'assets/hdr/meadow_2_4k.hdr')
   await ship('sky.webp', await cached('sky.webp', hash(await fs.readFile(hdr), 'sky2'), () => packSky(hdr)))
+  await ship('reflections.bin', await packReflections())
   const wav = path.join(RAW, 'sounds.wav')
   await ship('sounds.mp3', await cached('sounds.mp3', hash(await fs.readFile(wav)), async () => {
     const mp3 = path.join(WORK, 'sounds.mp3')
@@ -235,7 +264,7 @@ if (dev) {
     return most.map(v => Number(v.toFixed(4)))
   }
   const page = {
-    grid: museum.grid, boxes: museum.boxes, hours: museum.hours, field: museum.field, sounds,
+    look: museum.look, grass: museum.grass, grid: museum.grid, boxes: museum.boxes, hours: museum.hours, field: museum.field, sounds,
     parts: museum.meshes.filter(m => m.role !== 'static' && !m.role.startsWith('cap'))
       .map(m => ({ role: m.role, matrix: m.matrix, color: m.color, rough: m.rough, metal: m.metal,
         finish: m.finish, half: half(m), round: m.vertices > 24 })),
@@ -255,17 +284,19 @@ if (dev) {
   await fs.writeFile(stamp, JSON.stringify(manifest))
 }
 
+await run('make', ['-C', ROOT, 'web/build/lens.wasm'])
 const bundle = await esbuild.build({
   entryPoints: { main: path.join(WEB, 'src/main.js') },
   bundle: true, splitting: true, minify: true, format: 'esm', target: 'es2022', write: true,
   outdir: path.join(DIST, 'js'), entryNames: '[name].[hash]', chunkNames: '[name].[hash]',
+  plugins: [engine(ROOT)], loader: { '.wasm': 'binary' },
   define: { MANIFEST: JSON.stringify(manifest) }, metafile: true, legalComments: 'linked',
   external: ['fs', 'path', 'module', 'worker_threads', 'node:*'], logLevel: 'warning',
 })
 const main = Object.entries(bundle.metafile.outputs)
   .find(([, o]) => o.entryPoint?.endsWith('src/main.js'))[0]
 for (const [f, o] of Object.entries(bundle.metafile.outputs)) if (f.endsWith('.js')) log(path.basename(f), o.bytes)
-const preload = ['museum.json', 'building.glb', 'light.bin', 'bounce0.bin', 'field.bin', 'sky.webp']
+const preload = ['museum.json', 'building.glb', 'light.bin', 'bounce0.bin', 'field.bin', 'sky.webp', 'reflections.bin']
   .map(n => `<link rel="preload" href="${manifest[n][0]}" as="fetch" crossorigin>`).join('\n')
 const html = (await fs.readFile(path.join(WEB, 'src/index.html'), 'utf8'))
   .replace('<!--PRELOAD-->', preload).replace('MAIN_JS', `js/${path.basename(main)}`)

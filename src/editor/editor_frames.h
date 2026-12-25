@@ -57,6 +57,9 @@ bool obs_editor_frame_resize_window_toward(int direction, float pixels);
 bool obs_editor_frame_balance_windows(void);
 size_t obs_editor_frame_window_count(ObsEditorFrame *frame);
 bool obs_editor_frame_select_window_at(float x, float y);
+/* The same, unless a window was selected by key and the pointer has rested
+ * since. */
+bool obs_editor_frame_follow_pointer(float x, float y);
 bool obs_editor_frame_selected_viewport(float *x, float *y, float *width,
                                         float *height);
 void obs_editor_frame_panel_recenter_set(bool active, vec3 origin);

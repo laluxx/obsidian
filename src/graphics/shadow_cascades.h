@@ -8,7 +8,7 @@
 
 #define OBS_SHADOW_CASCADES 4
 /* Shadow atlas is a 2x2 grid of square cascade tiles. */
-#define OBS_SHADOW_TILE_SIZE 2048u
+#define OBS_SHADOW_TILE_SIZE 1024u
 #define OBS_SHADOW_ATLAS_SIZE (OBS_SHADOW_TILE_SIZE * 2u)
 
 typedef enum {
@@ -17,11 +17,11 @@ typedef enum {
 } ObsShadowQuality;
 
 typedef struct {
-  int quality;           /* ObsShadowQuality */
-  float sun_angle_deg;   /* apparent light diameter; drives penumbra width */
-  float max_distance;    /* world units covered from the camera */
-  float split_lambda;    /* 0 = uniform splits, 1 = logarithmic */
-  float strength;        /* 0 = no darkening, 1 = full shadow */
+  int quality;         /* ObsShadowQuality */
+  float sun_angle_deg; /* apparent light diameter; drives penumbra width */
+  float max_distance;  /* world units covered from the camera */
+  float split_lambda;  /* 0 = uniform splits, 1 = logarithmic */
+  float strength;      /* 0 = no darkening, 1 = full shadow */
 } ObsShadowSettings;
 
 /* Production defaults, shared by the windowed and headless renderers. */

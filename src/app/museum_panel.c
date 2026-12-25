@@ -3,6 +3,7 @@
 #include "museum_build.h"
 #include "museum_sound.h"
 
+#include "authored.h"
 #include "context.h"
 #include "renderer.h"
 #include "scene.h"
@@ -108,9 +109,11 @@ int obs_panel_pick(const float eye[3], const float aim[3], float clear) {
   float best_miss = 1.0f;
   for (int i = 0; i < panel.count; ++i) {
     const Button *b = &panel.buttons[i];
-    float to[3], along = 0.0f, square = 0.0f;
+    float to[3], along = 0.0f, square = 0.0f, center[3];
+    memcpy(center, b->center, sizeof(center));
+    obs_authored_follow(b->mesh, center, NULL, NULL);
     for (int a = 0; a < 3; ++a) {
-      to[a] = b->center[a] - eye[a];
+      to[a] = center[a] - eye[a];
       along += to[a] * aim[a];
       square += to[a] * to[a];
     }
@@ -181,6 +184,12 @@ const ObsPanelButton *obs_panel_button(int index) {
 void obs_panel_position(int index, float out[3]) {
   if (index >= 0 && index < panel.count)
     memcpy(out, panel.buttons[index].center, 3 * sizeof(float));
+}
+
+void obs_panel_rest(void) {
+  for (int i = 0; i < panel.count; ++i)
+    panel.buttons[i].down = false;
+  obs_panel_update(-1, 10.0f);
 }
 
 void obs_panel_clear(void) { memset(&panel, 0, sizeof(panel)); }
