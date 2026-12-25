@@ -26,7 +26,8 @@
 | =make bench-monad= | Vulkan GPU + MonadC          | Monad scalar-configured Sponza     |
 | =make bench-monad-validation= | Vulkan GPU + validation layer | One-run Sponza synchronization-validation smoke |
 | =make profile-check= | Vulkan GPU + MonadC | Profiler contracts, raw pixels, validation, and Sponza runs |
-| =./make profile=  | Vulkan GPU + MonadC          | Colored terminal benchmark dashboard |
+| =./make profile=  | Vulkan GPU + MonadC          | Colored engine benchmark dashboard |
+| =make profile= | C23 + Vulkan GPU + MonadC + Valgrind | CPU microbenchmarks, process/cache counters, gprofng/Callgrind function profiles, heap/stack Massif |
 | =./make bench= | C23 compiler; GPU/SDK for engine entries | Unified registered benchmark suite |
 | =make test-font-unicode= | Vulkan/FreeType/MonadC | GPU-backed glyph integration     |
 | =make test-headless-startup-render= | Vulkan-capable GPU | Monad AA transitions 2x/4x/8x/off + centered cube pixels |
@@ -68,6 +69,21 @@ the separate live-editor FFI wrappers or interactive physics how-to key
 dispatch work end-to-end. JoltC's =PhysicsSystem_Destroy= owns its configured
 filter interfaces; the test also covers their single-owner teardown path.
 
+** Breaking, picking and text
+
+| Target                       | GPU | Checks |
+|------------------------------+-----+--------|
+| =test-fracture=              | no  | Pieces are closed and weigh what the whole did |
+| =test-shatter-sound=         | no  | Sound follows matter, size, force and air |
+| =test-authored=, =test-view-fit= | no | Edits outlive scripts; what =f= frames in split windows |
+| =test-headless-shatter=      | yes | Blows, loads, invincible meshes, mending, limits |
+| =test-headless-museum-force= | yes | The hall used as a visitor would; edits kept after Escape |
+| =test-headless-pick=         | yes | Meshes, blobs, glass, wires, dropped OBJ files, things made since the last frame |
+
+=build/tests/shatter-sound FOLDER= also writes the sounds, as raw 32-bit floats.
+After a failing GPU test look at =journalctl -k | grep Xid=: a hung card shows up
+later as an unrelated failed allocation.
+
 * Run on the development workstation
 
 #+begin_src sh
@@ -87,6 +103,8 @@ OBSIDIAN_MONAD_TEST_RUNNER=/path/to/embedded-host-runner make test-all
 make bench-font BENCH_ITERATIONS=20000
 ./make bench sdf-undo --iterations 4000
 ./make bench transparent-sort --iterations 32
+make profile
+BENCH_MONAD_MANIFEST=tests/monad/bench-scene-warm.mon make profile
 OBSIDIAN_FONT_PROFILE=1 ./obsidian
 ./make profile engine --asset-root ../assets --runs 5
 #+end_src
@@ -713,8 +731,11 @@ high run-to-run noise. The synchronization variant was reverted. A duplicate
 identical mesh-shader output store was removed as dead code; no performance
 gain is claimed. The final 5 × 600-frame run is
 =build/bench/sponza-final/summary.json= (GPU frame p50 1.177 ms, shadow p50
-0.538 ms, frame CV 27.5%). No lower shadow resolution or cascade-quality
-tradeoff was accepted without an image-quality contract.
+0.538 ms, frame CV 27.5%). At that point, no lower shadow resolution or
+cascade-quality tradeoff was accepted without an image-quality contract. A
+later memory-profile follow-up reduced the shadow tile size after explicit
+operator direction; this is a documented memory/quality tradeoff, not an
+image-quality-validated result (see =docs/perf/README.org=).
 
 Moving normalized camera and cascade frustum-plane extraction from each task
 workgroup into a CPU-precomputed lighting UBO was also tested headlessly. The

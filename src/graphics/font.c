@@ -583,6 +583,8 @@ static void draw_text_scaled(Font* font, const char* text_str, float x, float y,
     const float descent_f = (float)font->descent;
 
     int32_t slot = (int32_t)font->texture.bindlessSlot;
+    const float *clip = renderer2D_clip_rect;
+    const bool clipped = clip[2] > 0.0f && clip[3] > 0.0f;
 
     while (*p) {
         if (*p == '\n') {
@@ -604,7 +606,10 @@ static void draw_text_scaled(Font* font, const char* text_str, float x, float y,
         float w    = ch->bw * scale;
         float h    = ch->bh * scale;
 
-        if (w > 0 && h > 0 && renderer2D_reserve(6)) {
+        const bool hidden = clipped &&
+            (xpos > clip[0] + clip[2] || xpos + w < clip[0] ||
+             ypos > clip[1] + clip[3] || ypos + h < clip[1]);
+        if (w > 0 && h > 0 && !hidden && renderer2D_reserve(6)) {
             float u1 = ch->tx;
             float v1 = ch->ty + ch->bh * inv_th;
             float u2 = ch->tx + ch->bw * inv_tw;
@@ -617,6 +622,9 @@ static void draw_text_scaled(Font* font, const char* text_str, float x, float y,
             v[3] = (Vertex2D){{xpos,     ypos + h}, color, {u1, v1}, slot};
             v[4] = (Vertex2D){{xpos + w, ypos    }, color, {u2, v2}, slot};
             v[5] = (Vertex2D){{xpos + w, ypos + h}, color, {u2, v1}, slot};
+            if (clipped)
+                for (int i = 0; i < 6; ++i)
+                    memcpy(v[i].clipRect, clip, sizeof(v[i].clipRect));
             vertexCount2D += 6;
             if (font->profile_enabled) ++font->metrics.emitted_glyphs;
         }
@@ -626,12 +634,10 @@ static void draw_text_scaled(Font* font, const char* text_str, float x, float y,
     if (start) font->metrics.text_cpu_ns += font_clock_ns() - start;
 }
 
+/* Glyphs are rasterised at their final size: one to one, on whole pixels, they
+ * stay sharp and take up exactly what measure_text_width() says. */
 void text(Font* font, const char* text_str, float x, float y, Color color) {
-    if (!font) return;
-    draw_text_scaled(font, text_str, x, y, color,
-                     (font->display_size > 0 && font->ascent > 0)
-                         ? font->display_size / (float)font->ascent
-                         : 1.0f);
+    draw_text_scaled(font, text_str, roundf(x), roundf(y), color, 1.0f);
 }
 
 void text3D(Font* font, const char* text_str, vec3 position, float size, Color color) {

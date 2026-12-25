@@ -1,5 +1,8 @@
 /// window — platform subsystem
 #define _POSIX_C_SOURCE 200809L
+#include "shatter.h"
+#include "wall_text.h"
+#include "startup_trace.h"
 #include "window.h"
 #include "../monad/runtime.h"
 #include "add_menu.h"
@@ -24,6 +27,8 @@
 #include "vertico.h"
 #include "vulkan_setup.h"
 #include <math.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,8 +42,8 @@ float last_frame = 0.0f;
 static int current_cursor_mode = GLFW_CURSOR_NORMAL;
 static bool s_editor_enabled = true;
 static bool s_play_available, s_playing;
-static bool s_boot_deferred, s_escape;
-static unsigned s_opening; /* frames since the editor was asked for; 0: not */
+static atomic_bool s_boot_deferred, s_escape;
+static atomic_bool s_booting;
 static void (*s_play_changed)(bool playing);
 static bool s_frame_profile_enabled;
 static uint32_t s_last_headless_frame_slot;
@@ -256,23 +261,30 @@ bool obs_play_escape_take(void) {
 }
 
 void obs_defer_editor_boot(void) { s_boot_deferred = true; }
-bool obs_editor_opening(void) { return s_opening > 0; }
-
 static void boot_editor(void) {
   s_boot_deferred = false;
   obs_monad_engine_boot_from_environment();
-  if (s_editor_enabled)
-    keymap_print_bindings(&keymap);
 }
+
+bool obs_editor_boot_wanted(void) {
+  return s_boot_deferred && obs_editor_enabled();
+}
+bool obs_editor_booting(void) {
+  /* Waiting to start looks the same from outside. */
+  return atomic_load(&s_booting) || obs_editor_boot_wanted();
+}
+void obs_editor_boot(void) {
+  if (!s_boot_deferred)
+    return;
+  atomic_store(&s_booting, true); /* before it stops being wanted */
+  boot_editor();
+  atomic_store(&s_booting, false);
+}
+
 
 void obs_set_playing(bool playing) {
   if (!s_play_available || playing == s_playing)
     return;
-  if (!playing && s_boot_deferred) { /* let the notice reach the screen first */
-    if (!s_opening)
-      s_opening = 1;
-    return;
-  }
   if (playing && s_editor_enabled) { /* nothing half done stays behind */
     (void)editor_transform_finish(false);
     (void)editor_cancel_sdf_property_gesture();
@@ -834,29 +846,53 @@ bool obs_register_editor_commands(void) {
   return ok;
 }
 
+/* libdecor loads GTK, a cursor theme and a font configuration, 140 ms, to draw
+ * a title bar. Only GNOME asks applications to draw their own. */
+static void skip_unneeded_decorations(void) {
+  const char *desktop = getenv("XDG_CURRENT_DESKTOP");
+  if (desktop && !strstr(desktop, "GNOME"))
+    glfwInitHint(GLFW_WAYLAND_LIBDECOR, GLFW_WAYLAND_DISABLE_LIBDECOR);
+}
+
+/* Opening the sound device waits for the sound server. */
+static void *open_audio(void *data) {
+  (void)data;
+  (void)audio_init();
+  return NULL;
+}
+
 GLFWwindow *initWindow(int width, int height, const char *title) {
+  skip_unneeded_decorations();
+  obs_startup_mark("start");
   if (!glfwInit()) {
     fprintf(stderr, "Failed to initialize GLFW\n");
     return NULL;
   }
 
+  obs_startup_mark("glfw init");
   context.currentFrame = 0;
 
   // The legacy single-window path: the primary window goes through the
   // same ObsWindow machinery everything else uses.
   context.primary = obs_window_create_glfw(width, height, title);
   context.window = context.primary->window;
+  obs_startup_mark("window");
 
   init_input();
   keymap_init(&keymap);
   init_free_type();
-  audio_init();
+  obs_startup_mark("fonts");
+  pthread_t audio;
+  const bool audio_opening = pthread_create(&audio, NULL, open_audio, NULL) == 0;
+  if (!audio_opening)
+    (void)audio_init();
 
   // Default cursor mode is normal (visible)
   current_cursor_mode = GLFW_CURSOR_NORMAL;
   glfwSetInputMode(context.window, GLFW_CURSOR, current_cursor_mode);
 
   createInstance(&context);
+  obs_startup_mark("instance");
 
   vec3 camera_pos = {7.348469f, 6.0f, 7.348469f};
   camera_init(&camera, camera_pos, -135.0f, -30.0f,
@@ -867,9 +903,11 @@ GLFWwindow *initWindow(int width, int height, const char *title) {
 
   pickPhysicalDevice(&context);
   createLogicalDevice(&context);
+  obs_startup_mark("device");
   obs_window_init_swapchain(context.primary, &context);
   createFrameSyncObjects(&context);
   createShadowResources(&context);
+  obs_startup_mark("swapchain, sync, shadows");
 
   createUniformBuffer(&context);
   createDescriptorSetLayout(&context);
@@ -887,6 +925,7 @@ GLFWwindow *initWindow(int width, int height, const char *title) {
 
   renderer_init(context.device, context.physicalDevice, context.commandPool,
                 context.graphicsQueue);
+  obs_startup_mark("descriptors, renderer");
 
   createMegaVertexBuffer(&context, 4096);
   // The prebuilt sequential-index range for dynamic meshes is 4 MiB.
@@ -896,9 +935,12 @@ GLFWwindow *initWindow(int width, int height, const char *title) {
 
   createLightingDescriptors(&context);
   createAllPipelineLayouts(&context);
+  obs_startup_mark("buffers, layouts");
   createGraphicsPipelines(&context);
+  obs_startup_mark("graphics pipelines");
   createComputeCullPipeline(&context);
   createComputeCompactPipeline(&context);
+  obs_startup_mark("compute pipelines");
 
   createUploadStagingBuffer(&context, 64ULL * 1024);
 
@@ -910,6 +952,7 @@ GLFWwindow *initWindow(int width, int height, const char *title) {
   clear_background((Color){0.0f, 0.0f, 0.0f, 1.0f});
 
   scene_init(scene);
+  obs_startup_mark("uploads, 2D, lines, scene");
 
   /* The editor keymap is a live Monad image; do not silently fall back to
    * stale native editor bindings if that image cannot be created. */
@@ -937,6 +980,7 @@ GLFWwindow *initWindow(int width, int height, const char *title) {
   ld->cameraPos[3] = 0.0f;
 
   texture_pool_init();
+  obs_startup_mark("monad runtime, texture pool");
 
   VkPhysicalDeviceProperties properties;
   vkGetPhysicalDeviceProperties(context.physicalDevice, &properties);
@@ -947,12 +991,17 @@ GLFWwindow *initWindow(int width, int height, const char *title) {
     initThemes();
     ease_init();
     editor_init();
+  obs_startup_mark("editor");
     gizmo_init();
     vertico_init();
     add_menu_init();
     physics_init();
+  obs_startup_mark("gizmo, vertico, menu, physics");
   }
 
+  if (audio_opening)
+    pthread_join(audio, NULL);
+  obs_startup_mark("audio");
   if (s_editor_enabled && !obs_register_editor_commands()) {
     fprintf(stderr, "Obsidian: could not register live editor commands\n");
     return NULL;
@@ -966,6 +1015,7 @@ GLFWwindow *initWindow(int width, int height, const char *title) {
                 "Reload Monad editor module", GLFW_PRESS);
   if (!s_boot_deferred)
     boot_editor();
+  obs_startup_mark("editor modules");
   return context.window;
 }
 
@@ -1308,11 +1358,6 @@ int windowShouldClose() {
 }
 
 void beginFrame() {
-  if (s_opening && ++s_opening > MAX_FRAMES_IN_FLIGHT + 2) {
-    s_opening = 0;
-    boot_editor();
-    obs_set_playing(false);
-  }
   /* Demo/application loop: event delivery and pending Monad reload happen
    * between frames, before GPU recording. Embedders using obs_begin_frame
    * directly retain explicit control of their own event loop. */
@@ -1353,6 +1398,8 @@ void beginFrame() {
                         (!s_play_available || s_playing);
   if (simulate)
     physics_step(delta_time);
+  if (simulate)
+    obs_shatter_update();
   if (s_frame_profile_enabled && simulate)
     s_last_frame_profile.physics_ns = obs_profile_now_ns() - profile_start;
 
@@ -1409,6 +1456,7 @@ void beginFrame() {
     editor_render();
     add_menu_render();
     gizmo_render(editor.inspector.selected_mesh_index);
+    wall_text_render();
     if (s_frame_profile_enabled)
       s_last_frame_profile.editor_ns = obs_profile_now_ns() - profile_start;
   }
@@ -1536,124 +1584,6 @@ void toggle_editor_mode() {
 }
 
 extern bool is_framing;
-extern CameraFrameTransition frame_transition;
-extern float frame_anim_time;
-extern const float FRAME_ANIM_DURATION;
-
-void editor_frame_selected(void) {
-  if (camera.active)
-    return; // Only frame in editor mode
-  extern int g_selected_sdf_index;
-
-  vec3 target_center = {0.0f, 0.0f, 0.0f};
-  float target_dist = 10.0f;
-
-  if (editor.inspector.selected_mesh_index >= 0 &&
-      editor.inspector.selected_mesh_index < (int)scene->meshes.count) {
-    Mesh *m = &scene->meshes.items[editor.inspector.selected_mesh_index];
-
-    vec3 local_center;
-    glm_vec3_add(m->aabbMin, m->aabbMax, local_center);
-    glm_vec3_scale(local_center, 0.5f, local_center);
-
-    vec4 lc4 = {local_center[0], local_center[1], local_center[2], 1.0f};
-    vec4 wc4;
-    glm_mat4_mulv(m->model, lc4, wc4);
-    glm_vec3_copy(wc4, target_center);
-
-    vec3 extents;
-    glm_vec3_sub(m->aabbMax, m->aabbMin, extents);
-    float scale =
-        glm_vec3_norm((vec3){m->model[0][0], m->model[0][1], m->model[0][2]});
-    target_dist = glm_vec3_norm(extents) * scale * 1.2f;
-    if (target_dist < 2.0f)
-      target_dist = 2.0f;
-  } else if (g_selected_sdf_index >= 0 &&
-             g_selected_sdf_index < (int)scene->sdf_count) {
-    const SdfPrimitive *primitive = &scene->sdfs[g_selected_sdf_index];
-    mat4 model;
-    glm_mat4_inv(primitive->inverseTransform, model);
-    vec3 local_extent;
-    if (primitive->type == SDF_TYPE_SPHERE) {
-      glm_vec3_copy(
-          (vec3){primitive->size[0], primitive->size[0], primitive->size[0]},
-          local_extent);
-    } else {
-      glm_vec3_copy(
-          (vec3){primitive->size[0], primitive->size[1], primitive->size[2]},
-          local_extent);
-    }
-    vec3 world_min = {1e30f, 1e30f, 1e30f};
-    vec3 world_max = {-1e30f, -1e30f, -1e30f};
-    for (int corner = 0; corner < 8; ++corner) {
-      vec4 local = {(corner & 1) ? local_extent[0] : -local_extent[0],
-                    (corner & 2) ? local_extent[1] : -local_extent[1],
-                    (corner & 4) ? local_extent[2] : -local_extent[2], 1.0f};
-      vec4 world;
-      glm_mat4_mulv(model, local, world);
-      for (int axis = 0; axis < 3; ++axis) {
-        world_min[axis] = fminf(world_min[axis], world[axis]);
-        world_max[axis] = fmaxf(world_max[axis], world[axis]);
-      }
-    }
-    glm_vec3_add(world_min, world_max, target_center);
-    glm_vec3_scale(target_center, 0.5f, target_center);
-    vec3 extent;
-    glm_vec3_sub(world_max, world_min, extent);
-    target_dist = glm_vec3_norm(extent) * 1.2f;
-    if (target_dist < 2.0f)
-      target_dist = 2.0f;
-  }
-
-  const bool panel_recenter = obs_monad_live_editor_frame_fit_right_panel() &&
-                              editor_panel_is_open(PANEL_RIGHT);
-  float viewport_x = 0.0f, viewport_y = 0.0f;
-  float viewport_width = (float)context.drawExtent.width;
-  float viewport_height = (float)context.drawExtent.height;
-  (void)viewport_x;
-  (void)viewport_y;
-  (void)obs_editor_frame_selected_viewport(&viewport_x, &viewport_y,
-                                           &viewport_width, &viewport_height);
-  const float panel_width =
-      panel_recenter ? editor_panel_visible_extent(PANEL_RIGHT) : 0.0f;
-  if (panel_width > 0.0f && viewport_height > 0.0f) {
-    vec3 unshifted_center;
-    glm_vec3_copy(target_center, unshifted_center);
-    camera_update(&camera);
-    vec3 camera_right;
-    glm_cross(camera.front, camera.up, camera_right);
-    if (glm_vec3_norm(camera_right) > 1.0e-6f) {
-      glm_vec3_normalize(camera_right);
-      const float distance =
-          fmaxf(target_dist, glm_vec3_distance(camera.position, target_center));
-      const float half_fov_tangent = tanf(glm_rad(camera.fov) * 0.5f);
-      const float world_per_pixel =
-          (2.0f * distance * half_fov_tangent) / viewport_height;
-      const float horizontal_shift = panel_width * 0.5f * world_per_pixel;
-      glm_vec3_muladds(camera_right, horizontal_shift, target_center);
-      obs_editor_frame_panel_recenter_set(true, unshifted_center);
-    } else {
-      obs_editor_frame_panel_recenter_clear();
-    }
-  } else {
-    obs_editor_frame_panel_recenter_clear();
-  }
-
-  CameraFrameTransition transition;
-  camera_frame_transition_begin(&camera, target_center, target_dist,
-                                &transition);
-  if (obs_editor_frame_current()) {
-    obs_editor_frame_start_camera_transition(&transition, FRAME_ANIM_DURATION);
-  } else {
-    frame_transition = transition;
-    is_framing = true;
-    frame_anim_time = 0.0f;
-  }
-
-  glm_vec3_copy(target_center, orbitPivot);
-  orbitDistance = target_dist;
-}
-
 extern CameraFrameTransition frame_transition;
 extern float frame_anim_time;
 extern const float FRAME_ANIM_DURATION;

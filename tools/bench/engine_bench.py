@@ -928,6 +928,18 @@ def report_terminal(summary: dict, summary_path: Path, color_enabled: bool) -> N
                 cells.append(f"{event} {count:,}")
         lines.append("  " + "  ·  ".join(cells) +
                      "  (whole-process totals; not frame-attributed)")
+    instrumented = summary.get("instrumented_profiles", [])
+    if instrumented:
+        lines.extend([
+            "", paint("  MEMORY ATTRIBUTION  · separate Massif process profile",
+                      bold, color_enabled),
+        ])
+        for profile in instrumented:
+            lines.append(
+                f"  {profile['tool']:10} {profile['status']:4} · "
+                f"{profile.get('report') or profile.get('raw_output') or profile.get('reason')}"
+            )
+        lines.append("  Massif includes engine, Vulkan, LLVM and other runtime allocations.")
     snapshots = summary.get("gpu_state_snapshots", [])
     if snapshots:
         lines.extend([
@@ -1084,6 +1096,122 @@ def perf_counters_usable() -> bool:
     return probe.returncode == 0
 
 
+def profile_path(path: Path, repo_root: Path) -> str:
+    return path.relative_to(repo_root).as_posix() if path.is_relative_to(repo_root) \
+        else str(path)
+
+
+def run_massif_profile(
+        mode_args: list[str], base_env: dict[str, str], output: Path,
+        timeout: float, repo_root: Path) -> dict:
+    """Run one short, separate-process Massif profile without timing pollution."""
+    result: dict[str, str] = {
+        "tool": "massif",
+        "status": "SKIP",
+        "scope": "engine startup plus one measured frame; not steady-state timing",
+    }
+    valgrind = shutil.which("valgrind")
+    if not valgrind:
+        result["reason"] = "valgrind is not installed"
+        return result
+
+    report_path = output / "profile-massif-engine.json"
+    raw_path = output / "profile-massif.out"
+    log_path = output / "profile-massif.log"
+    text_path = output / "profile-massif.txt"
+    report_path.unlink(missing_ok=True)
+    raw_path.unlink(missing_ok=True)
+    text_path.unlink(missing_ok=True)
+
+    command = [*mode_args]
+    if "--headless-benchmark" in command:
+        command.insert(2, str(report_path))
+    profile_env = base_env.copy()
+    profile_env.update({
+        "OBSIDIAN_BENCHMARK_FRAMES": "1",
+        "OBSIDIAN_BENCHMARK_WARMUP": "0",
+        "OBSIDIAN_BENCHMARK_REPORT": str(report_path),
+        "OBSIDIAN_BENCH_GPU_TIMESTAMPS": "0",
+        "OBSIDIAN_VK_DEBUG_LABELS": "0",
+        "OBSIDIAN_BENCH_WORK_COUNTERS": "0",
+    })
+    profile_env.pop("OBSIDIAN_BENCHMARK_PREPARE", None)
+    profile_env.pop("VK_INSTANCE_LAYERS", None)
+    profile_env.pop("VK_LAYER_VALIDATE_SYNC", None)
+    profile_env.pop("VK_LAYER_ENABLES", None)
+    tool_args = [
+        "--tool=massif",
+        "--stacks=yes",
+        "--depth=24",
+        "--time-unit=B",
+        f"--massif-out-file={raw_path}",
+    ]
+
+    command = [valgrind, "--error-exitcode=99", *tool_args, "--", *command]
+    result["command"] = " ".join(command)
+    result["raw_output"] = profile_path(raw_path, repo_root)
+    result["log"] = profile_path(log_path, repo_root)
+    try:
+        with log_path.open("w") as log:
+            process = subprocess.run(
+                command,
+                cwd=repo_root,
+                env=profile_env,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                timeout=timeout,
+                check=False,
+            )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        result["status"] = "FAIL"
+        result["reason"] = str(error)
+        return result
+    if process.returncode != 0 or not raw_path.is_file():
+        result["status"] = "FAIL"
+        result["reason"] = (
+            f"Valgrind exited {process.returncode} or did not write its profile; "
+            f"see {result['log']}"
+        )
+        return result
+
+    reporter = shutil.which("ms_print")
+    report_command = [
+        reporter or "ms_print",
+        "--x=96",
+        "--y=60",
+        "--threshold=0.1",
+        str(raw_path),
+    ]
+    if not reporter:
+        result["status"] = "PASS"
+        result["reason"] = "raw profile captured; text reporter is not installed"
+        return result
+    try:
+        with text_path.open("w") as report:
+            annotated = subprocess.run(
+                report_command,
+                cwd=repo_root,
+                stdout=report,
+                stderr=subprocess.STDOUT,
+                timeout=timeout,
+                check=False,
+            )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        result["status"] = "FAIL"
+        result["reason"] = f"profile report generation failed: {error}"
+        return result
+    if annotated.returncode != 0:
+        result["status"] = "FAIL"
+        result["reason"] = (
+            f"profile report command exited {annotated.returncode}; "
+            f"see {profile_path(text_path, repo_root)}"
+        )
+        return result
+    result["status"] = "PASS"
+    result["report"] = profile_path(text_path, repo_root)
+    return result
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--executable", type=Path, default=Path("./obsidian"))
@@ -1110,6 +1238,8 @@ def parse_args() -> argparse.Namespace:
                         help="enable Khronos synchronization validation and fail on validation errors")
     parser.add_argument("--work-counters", choices=("on", "off"), default="on",
                         help="record CPU-known draw/dispatch counts; off for overhead A/B")
+    parser.add_argument("--profile-memory", action="store_true",
+                        help="run a separate one-frame Massif heap/stack profile")
     parser.add_argument("--width", type=int, default=1280,
                         help="headless target width")
     parser.add_argument("--height", type=int, default=720,
@@ -1156,6 +1286,8 @@ def parse_args() -> argparse.Namespace:
         parser.error("timeout must be positive")
     if args.gpu_timestamps == "off" and args.require_gpu_stage:
         parser.error("--require-gpu-stage cannot be used with --gpu-timestamps off")
+    if args.profile_memory and not args.headless:
+        parser.error("Valgrind profiles require --headless")
     if args.max_regression_pct is not None and (
             not math.isfinite(args.max_regression_pct) or
             args.max_regression_pct < 0 or not args.compare_to):
@@ -1862,6 +1994,14 @@ def main() -> int:
         "raw_reports": [f"run-{i + 1:02d}.json" for i in range(args.runs)],
         "logs": [f"run-{i + 1:02d}.log" for i in range(args.runs)],
     }
+    instrumented_profiles = []
+    if args.profile_memory:
+        instrumented_profiles.append(run_massif_profile(
+            mode_args, env, output, args.timeout, repo_root))
+    summary["instrumented_profiles"] = instrumented_profiles
+    profile_failed = any(
+        profile["status"] == "FAIL" for profile in instrumented_profiles
+    )
     comparison_exit = 0
     if baseline_summary is not None:
         try:
@@ -1904,7 +2044,18 @@ def main() -> int:
                     },
                 })
     report_terminal(summary, summary_path, use_color(args.color))
-    return comparison_exit
+    for profile in instrumented_profiles:
+        report_path = profile.get("report")
+        if report_path:
+            print(f"\n  ── {profile['tool'].upper()} DETAIL · {report_path} ──")
+            try:
+                print((repo_root / report_path).read_text(errors="replace").rstrip())
+            except OSError as error:
+                print(f"  Could not read profile report: {error}")
+                profile_failed = True
+        elif profile["status"] == "FAIL":
+            print(f"\n  {profile['tool']} profile failed: {profile.get('reason')}")
+    return 1 if profile_failed else comparison_exit
 
 
 if __name__ == "__main__":

@@ -83,8 +83,8 @@ Asset caches are written under =~/.cache/obsidian/=.
 
 ** The museum
 
-=./obsidian --museum= opens a walkable gallery of the engine's features: seven
-halls, a timber deck and a grass meadow, with 42 exhibits (45 with the unlicensed
+=./obsidian --museum= opens a walkable gallery of the engine's features: eight
+halls, a timber deck and a grass meadow, with 46 exhibits (49 with the unlicensed
 car pack in =assets/new/=, which is not in git). Each exhibit has
 buttons: shoe materials, time of day, glass, animation clips, dominoes and more.
 The first start cooks textures and bakes interior light, about 20 seconds, and
@@ -97,7 +97,7 @@ any machine. It holds cooked data only, so =assets/= is still needed.
 | WASD, mouse          | Walk and look                                       |
 | Shift, C             | Run, crouch                                         |
 | Space                | Jump                                                |
-| Click                | Press the button in view, otherwise throw a ball    |
+| Click                | Press the button in view, pick up or put to use what is held, otherwise throw a ball |
 | Scroll               | Move the focus nearer or farther                    |
 | Right mouse + scroll | Open or close the lens                              |
 | F                    | Autofocus, or depth of field off                    |
@@ -106,7 +106,15 @@ any machine. It holds cooked data only, so =assets/= is still needed.
 The first Escape compiles the editor's Monad modules, which takes a few seconds.
 While editing, the toolbar holds play, move/rotate/scale, snapping and view
 toggles; the inspector's World tab holds sun, air, lens and post settings. The
-museum is edited in place, and Escape walks on from there.
+museum is edited in place, and Escape walks on from there. What was changed while
+editing stays: the museum's own scripts no longer write over it.
+
+The hall marked "force", west of the first one, is about breaking. Its arena has
+panes and targets to throw at (one of them gold, and invincible), a machine hands
+out bottles that can be picked up, carried and thrown, a press shows the force it
+takes to crush something, and weights go onto a glass shelf until it gives in.
+Around it are a gallery with a stair, a timber screen towards the lawn and a
+water court.
 
 Sound is synthesized: footsteps and impacts follow from each surface's colour,
 metalness, roughness, size and shape, and distance from temperature and humidity. With
@@ -190,8 +198,21 @@ option; its default is false. Scene-local variables use the GLEMAX-style
 =kill-local-variable=, =kill-all-local-variables=, and
 =buffer-local-variables= APIs. Values are in-memory editor state, not part of
 the serialized =.scn= format.
+=t= writes on whatever is under the pointer: type, see it on the wall as you go,
+=RET= keeps it. On text that is there already it edits that. Font, height and
+colour are =wall-text-font=, =wall-text-height= and =wall-text-red/green/blue= in
+=monad/obsidian/interface.mon=. =T= toggles light from the sky, which =t= used to.
+
+Meshes are invincible unless told otherwise. =Breaks at (J)= in the Breaking
+section of Properties is the energy of a blow that breaks one; 0 is never, and
+"Like its material" fills in what a thing of that size and matter takes. Too much
+weight or pressure breaks it as well. The pieces are cut from the real mesh and
+the sound follows from matter, size, blow and air. While editing a scene that can
+be played nothing moves, so pieces only fall apart on Play. Neither wall text nor
+a break is written to =.scn= files.
+
 =z= and =C-z= undo the current scene edit. =M-d= snaps the pointer to the
-selected mesh center, and =C-c d= duplicates the selected mesh. =g= grabs the mesh under the pointer;
+selected mesh center, and =C-c d= duplicates the selected mesh. =g= and =r= take whatever owns the pixel under the pointer, meshes and blobs alike, as it is drawn;
 =editor-reselect-grabbed-mesh-on-confirm=
 controls whether confirming a grab selects a different grabbed mesh, while
 cancellation restores the previous selection. With multiple hierarchy meshes

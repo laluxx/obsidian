@@ -1,15 +1,16 @@
-#include "baked.h"
 #include "vulkan_setup.h"
 #include "../monad/runtime.h"
 #include "antialiasing_policy.h"
+#include "baked.h"
 #include "camera.h"
 #include "context.h"
-#include "post.h"
 #include "editor_frames.h"
 #include "geometry_async.h"
 #include "geometry_upload_batch.h"
 #include "geometry_upload_flight.h"
 #include "grass.h"
+#include "pick.h"
+#include "post.h"
 #include "renderer.h"
 #include "resize_policy.h"
 #include "scene.h"
@@ -41,8 +42,8 @@
 #include "pbr.vert.spv.h"
 #include "prefilter.comp.spv.h"
 #include "prefilter.fp16.comp.spv.h"
-#include "shadow.vert.spv.h"
 #include "shadow.frag.spv.h"
+#include "shadow.vert.spv.h"
 #include "skybox.frag.spv.h"
 #include "skybox.vert.spv.h"
 
@@ -81,6 +82,7 @@ typedef struct {
   VkCommandBuffer command;
   VkBuffer buffer;
   VkDeviceMemory memory;
+  bool persistent_staging;
   VkFence fence;
   ObsGeometryFlight flight;
   uint64_t ticket;
@@ -97,10 +99,12 @@ static void obs_retire_unconfirmed_upload(bool device_idle) {
     vkDestroyFence(u->device, u->fence, NULL);
   if (u->command)
     vkFreeCommandBuffers(u->device, u->pool, 1, &u->command);
-  if (u->buffer)
-    vkDestroyBuffer(u->device, u->buffer, NULL);
-  if (u->memory)
-    vkFreeMemory(u->device, u->memory, NULL);
+  if (!u->persistent_staging) {
+    if (u->buffer)
+      vkDestroyBuffer(u->device, u->buffer, NULL);
+    if (u->memory)
+      vkFreeMemory(u->device, u->memory, NULL);
+  }
   /* Device-idle or a signaled fence is the only safe recovery evidence. */
   if (u->flight.state != OBS_FLIGHT_EMPTY)
     (void)obs_geometry_flight_recover_quiesced(&u->flight, u->ticket, true);
@@ -671,6 +675,8 @@ void createLogicalDevice(VulkanContext *ctx) {
   VkPhysicalDeviceFeatures features = {
       .wideLines = VK_TRUE,
       .multiDrawIndirect = VK_TRUE,
+      /* Indirect draws say which mesh they are by their first instance. */
+      .drawIndirectFirstInstance = supported_features.drawIndirectFirstInstance,
       .samplerAnisotropy = VK_TRUE,
       .fillModeNonSolid = VK_TRUE,
       .depthClamp = supported_features.depthClamp,
@@ -1417,8 +1423,8 @@ void createGraphicsPipelines(VulkanContext *ctx) {
   enum { PIPELINE_COUNT = sizeof(pci) / sizeof(pci[0]) };
   _Static_assert(PIPELINE_COUNT == 8, "update the pipeline assignments below");
   VkPipeline pipelines[PIPELINE_COUNT];
-  if (vkCreateGraphicsPipelines(ctx->device, pipelineCache, PIPELINE_COUNT, pci, NULL,
-                                pipelines) != VK_SUCCESS) {
+  if (vkCreateGraphicsPipelines(ctx->device, pipelineCache, PIPELINE_COUNT, pci,
+                                NULL, pipelines) != VK_SUCCESS) {
     fprintf(stderr, "Failed to create graphics pipelines\n");
     exit(EXIT_FAILURE);
   }
@@ -1771,6 +1777,10 @@ static void fill_gpu_addresses(VulkanContext *ctx) {
   pushConstants.sdfCount = active_sdf_count;
 }
 
+void renderer_fill_push_addresses(VulkanContext *ctx) {
+  fill_gpu_addresses(ctx);
+}
+
 static ObsShadowMotion shadowMotion;
 
 /* Casters needing alpha/transmission coverage run the shadow fragment stage. */
@@ -1813,8 +1823,8 @@ static void update_cascade_matrices(VulkanContext *ctx) {
     lighting->cascadeTexelWorld[i] = cascades.texel_world[i];
     lighting->cascadeDepthRange[i] = cascades.depth_range[i];
   }
-  lighting->shadowParams[0] =
-      tanf(glm_rad(glm_clamp(shadowSettings.sun_angle_deg, 0.0f, 45.0f)) * 0.5f);
+  lighting->shadowParams[0] = tanf(
+      glm_rad(glm_clamp(shadowSettings.sun_angle_deg, 0.0f, 45.0f)) * 0.5f);
   lighting->shadowParams[1] = 1.0f / (float)OBS_SHADOW_ATLAS_SIZE;
   lighting->shadowParams[2] =
       shadowSettings.quality == OBS_SHADOW_QUALITY_PCSS ? 1.0f : 0.0f;
@@ -1881,9 +1891,9 @@ static void bind_shadow_state(VkCommandBuffer cmd, VulkanContext *ctx) {
 static void draw_shadow_tile(VkCommandBuffer cmd, VulkanContext *ctx,
                              int cascade, bool moving) {
   const uint32_t tile = OBS_SHADOW_TILE_SIZE;
-  const VkRect2D area = {{(int32_t)((cascade % 2) * tile),
-                          (int32_t)((cascade / 2) * tile)},
-                         {tile, tile}};
+  const VkRect2D area = {
+      {(int32_t)((cascade % 2) * tile), (int32_t)((cascade / 2) * tile)},
+      {tile, tile}};
   const VkViewport viewport = {.x = (float)area.offset.x,
                                .y = (float)area.offset.y,
                                .width = (float)tile,
@@ -2016,7 +2026,8 @@ static void record_selection(VulkanContext *ctx, ObsWindow *w,
   pushConstants.cascadeIndex = -2; /* this camera, hidden parts included */
   const uint32_t views = ctx->renderViewCount ? ctx->renderViewCount : 1;
   for (uint32_t v = 0; v < views; ++v) {
-    const ObsRenderView *view = ctx->renderViewCount ? &ctx->renderViews[v] : NULL;
+    const ObsRenderView *view =
+        ctx->renderViewCount ? &ctx->renderViews[v] : NULL;
     const VkViewport viewport = {
         .x = view ? view->x : 0.0f,
         .y = view ? view->y : 0.0f,
@@ -2026,9 +2037,9 @@ static void record_selection(VulkanContext *ctx, ObsWindow *w,
     const VkRect2D scissor = render_view_scissor(view, ctx->drawExtent);
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            ctx->pipelineLayout, 0, 1,
-                            &ctx->descriptorSets[ctx->currentFrame][v], 0, NULL);
+    vkCmdBindDescriptorSets(
+        cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ctx->pipelineLayout, 0, 1,
+        &ctx->descriptorSets[ctx->currentFrame][v], 0, NULL);
     for (uint32_t i = 0; i < scene->meshes.count; ++i) {
       const Mesh *m = &scene->meshes.items[i];
       if (!m->outlined || !m->visible || !m->meshletCount ||
@@ -2357,22 +2368,20 @@ static void bind_shadow_descriptors(VulkanContext *ctx) {
 
 void createShadowResources(VulkanContext *ctx) {
   // One 2x2 atlas per frame slot: a square tile per cascade
-  VkImageCreateInfo imgCI = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-                             .imageType = VK_IMAGE_TYPE_2D,
-                             .format = VK_FORMAT_D32_SFLOAT,
-                             .extent = {OBS_SHADOW_ATLAS_SIZE,
-                                        OBS_SHADOW_ATLAS_SIZE, 1},
-                             .mipLevels = 1,
-                             .arrayLayers = 1,
-                             .samples = VK_SAMPLE_COUNT_1_BIT,
-                             .tiling = VK_IMAGE_TILING_OPTIMAL,
-                             .usage =
-                                 VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
-                                 VK_IMAGE_USAGE_SAMPLED_BIT |
-                                 VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                                 VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                             .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-                             .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+  VkImageCreateInfo imgCI = {
+      .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+      .imageType = VK_IMAGE_TYPE_2D,
+      .format = VK_FORMAT_D32_SFLOAT,
+      .extent = {OBS_SHADOW_ATLAS_SIZE, OBS_SHADOW_ATLAS_SIZE, 1},
+      .mipLevels = 1,
+      .arrayLayers = 1,
+      .samples = VK_SAMPLE_COUNT_1_BIT,
+      .tiling = VK_IMAGE_TILING_OPTIMAL,
+      .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+               VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+               VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+      .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+      .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
   /* One atlas per frame slot, plus the shared layer of resting casters. */
   for (uint32_t i = 0; i <= MAX_FRAMES_IN_FLIGHT; ++i) {
     const bool rest = i == MAX_FRAMES_IN_FLIGHT;
@@ -2380,8 +2389,7 @@ void createShadowResources(VulkanContext *ctx) {
     VkDeviceMemory *memory =
         rest ? &ctx->shadowRestMemory : &ctx->shadowMemory[i];
     VkImageView *view = rest ? &ctx->shadowRestView : &ctx->shadowView[i];
-    if (vkCreateImage(ctx->device, &imgCI, NULL, image) !=
-        VK_SUCCESS) {
+    if (vkCreateImage(ctx->device, &imgCI, NULL, image) != VK_SUCCESS) {
       fprintf(stderr, "Failed to create shadow atlas %u\n", i);
       exit(EXIT_FAILURE);
     }
@@ -2392,13 +2400,11 @@ void createShadowResources(VulkanContext *ctx) {
                                .memoryTypeIndex = findMemoryType(
                                    ctx->physicalDevice, req.memoryTypeBits,
                                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
-    if (vkAllocateMemory(ctx->device, &ai, NULL, memory) !=
-        VK_SUCCESS) {
+    if (vkAllocateMemory(ctx->device, &ai, NULL, memory) != VK_SUCCESS) {
       fprintf(stderr, "Failed to allocate shadow atlas memory %u\n", i);
       exit(EXIT_FAILURE);
     }
-    if (vkBindImageMemory(ctx->device, *image,
-                          *memory, 0) != VK_SUCCESS) {
+    if (vkBindImageMemory(ctx->device, *image, *memory, 0) != VK_SUCCESS) {
       fprintf(stderr, "Failed to bind shadow atlas memory %u\n", i);
       exit(EXIT_FAILURE);
     }
@@ -2408,8 +2414,7 @@ void createShadowResources(VulkanContext *ctx) {
         .viewType = VK_IMAGE_VIEW_TYPE_2D,
         .format = VK_FORMAT_D32_SFLOAT,
         .subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1}};
-    if (vkCreateImageView(ctx->device, &viewCI, NULL, view) !=
-        VK_SUCCESS) {
+    if (vkCreateImageView(ctx->device, &viewCI, NULL, view) != VK_SUCCESS) {
       fprintf(stderr, "Failed to create shadow atlas view %u\n", i);
       exit(EXIT_FAILURE);
     }
@@ -2914,7 +2919,8 @@ static Color scene_clear_color(Color color) {
     const float x = fminf(fmaxf(*channel[i], 0.0f), 0.9995f);
     const float a = 2.51f * (x - 1.0f), b = 0.59f * x - 0.03f, c = 0.06f * x;
     *channel[i] = fmaxf((-b - sqrtf(fmaxf(b * b - 4.0f * a * c, 0.0f))) /
-                            (2.0f * a) / 0.6f, 0.0f);
+                            (2.0f * a) / 0.6f,
+                        0.0f);
     brightest = fmaxf(brightest, *channel[i]);
   }
   for (int i = 0; i < 3; ++i)
@@ -3190,10 +3196,10 @@ void recordCommandBuffer(VulkanContext *ctx, ObsWindow *w,
   // 1. Import Resources
   const VkImage scene_image = obs_post_scene_image(w, frame_slot);
   const VkImageView scene_view = obs_post_scene_view(w, frame_slot);
-  RgResId sceneImg = rg_import_image(
-      ctx->renderGraph, "SceneColor", scene_image, scene_view,
-      OBS_SCENE_COLOR_FORMAT, w->swapChainExtent.width,
-      w->swapChainExtent.height, VK_IMAGE_LAYOUT_UNDEFINED);
+  RgResId sceneImg =
+      rg_import_image(ctx->renderGraph, "SceneColor", scene_image, scene_view,
+                      OBS_SCENE_COLOR_FORMAT, w->swapChainExtent.width,
+                      w->swapChainExtent.height, VK_IMAGE_LAYOUT_UNDEFINED);
   RgResId depthImg =
       rg_import_image(ctx->renderGraph, "Depth", depth_image, depth_image_view,
                       w->depthFormat, w->swapChainExtent.width,
@@ -3384,8 +3390,7 @@ void recordCommandBuffer(VulkanContext *ctx, ObsWindow *w,
         .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
         .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
         .extent = {w->swapChainExtent.width, w->swapChainExtent.height, 1}};
-    vkCmdCopyImage(cmd, scene_image,
-                   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+    vkCmdCopyImage(cmd, scene_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                    w->transmissionImage[ctx->currentFrame],
                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 
@@ -4292,6 +4297,7 @@ void cleanup(VulkanContext *ctx) {
     vkDestroyPipeline(ctx->device, sdfPipeline, NULL);
     sdfPipeline = VK_NULL_HANDLE;
   }
+  obs_pick_shutdown(ctx);
   obs_grass_shutdown(ctx);
   obs_post_shutdown(ctx);
   obs_sky_volume_shutdown(ctx);
@@ -4642,7 +4648,12 @@ bool megaBufferWriteRangeStaged(VulkanContext *ctx,
 }
 
 static VkDeviceSize geometry_growth_capacity(VkDeviceSize current,
-                                             VkDeviceSize required) {
+                                             VkDeviceSize required,
+                                             bool tight_capacity) {
+  /* The first full-scene preflight knows exact totals; later growth stays
+   * geometric so incremental uploads retain amortized allocation behavior. */
+  if (tight_capacity)
+    return required < 4096 ? 4096 : required;
   VkDeviceSize capacity = current < 4096 ? 4096 : current;
   while (capacity < required) {
     if (capacity > UINT64_MAX / 2)
@@ -4656,10 +4667,11 @@ static bool grow_device_buffer(VulkanContext *ctx, VkBuffer *buffer,
                                VkDeviceMemory *memory, VkDeviceSize *capacity,
                                VkDeviceSize required, VkDeviceSize preserve,
                                VkBufferUsageFlags usage, uint64_t *address,
-                               bool device_idle) {
+                               bool device_idle, bool tight_capacity) {
   if (required <= *capacity)
     return true;
-  VkDeviceSize next = geometry_growth_capacity(*capacity, required);
+  VkDeviceSize next =
+      geometry_growth_capacity(*capacity, required, tight_capacity);
   if (!next)
     return false;
   VkBuffer replacement = VK_NULL_HANDLE;
@@ -4893,7 +4905,7 @@ bool megaVertexBufferReserve(VulkanContext *ctx, uint64_t required_vertices) {
   return grow_device_buffer(
       ctx, &ctx->megaVertexBuffer, &ctx->megaVertexBufferMemory,
       &ctx->megaVertexBufferSize, required, preserve,
-      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &megaVertexBufferAddr, true);
+      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &megaVertexBufferAddr, true, false);
 }
 
 bool megaIndexBufferReserve(VulkanContext *ctx, uint64_t required_indices) {
@@ -4908,10 +4920,10 @@ bool megaIndexBufferReserve(VulkanContext *ctx, uint64_t required_indices) {
     return false;
   VkDeviceSize preserve =
       (VkDeviceSize)ctx->megaIndexBufferOffset * sizeof(uint32_t);
-  return grow_device_buffer(ctx, &ctx->megaIndexBuffer,
-                            &ctx->megaIndexBufferMemory,
-                            &ctx->megaIndexBufferSize, required, preserve,
-                            VK_BUFFER_USAGE_INDEX_BUFFER_BIT, NULL, true);
+  return grow_device_buffer(
+      ctx, &ctx->megaIndexBuffer, &ctx->megaIndexBufferMemory,
+      &ctx->megaIndexBufferSize, required, preserve,
+      VK_BUFFER_USAGE_INDEX_BUFFER_BIT, NULL, true, false);
 }
 
 /* Upload vertices into the mega buffer, return the BASE VERTEX INDEX for
@@ -4955,6 +4967,9 @@ void createUploadStagingBuffer(VulkanContext *ctx, VkDeviceSize size) {
 }
 
 void destroyUploadStagingBuffer(VulkanContext *ctx) {
+  if (s_unconfirmed_upload.active && s_unconfirmed_upload.persistent_staging &&
+      s_unconfirmed_upload.buffer == ctx->uploadStagingBuffer)
+    return;
   if (ctx->uploadStagingMapped) {
     vkUnmapMemory(ctx->device, ctx->uploadStagingMemory);
     ctx->uploadStagingMapped = NULL;
@@ -5107,11 +5122,24 @@ static bool geometry_required_bytes(uint32_t used, uint32_t requested,
   return true;
 }
 
-static bool resize_upload_staging(VulkanContext *ctx, VkDeviceSize required) {
+static bool geometry_required_padded_bytes(uint32_t used, uint32_t requested,
+                                           VkDeviceSize *out) {
+  uint64_t destination = used;
+  uint64_t copy = requested;
+  destination = (destination + 3) & ~UINT64_C(3);
+  copy = (copy + 3) & ~UINT64_C(3);
+  if (!out || destination >= UINT32_MAX || copy >= UINT32_MAX - destination)
+    return false;
+  *out = (VkDeviceSize)(destination + copy);
+  return true;
+}
+
+static bool resize_upload_staging(VulkanContext *ctx, VkDeviceSize required,
+                                  bool tight_capacity) {
   if (required <= ctx->uploadStagingSize)
     return true;
-  VkDeviceSize capacity =
-      geometry_growth_capacity(ctx->uploadStagingSize, required);
+  VkDeviceSize capacity = geometry_growth_capacity(ctx->uploadStagingSize,
+                                                   required, tight_capacity);
   if (!capacity)
     return false;
   if (ctx->uploadStagingOffset)
@@ -5163,7 +5191,8 @@ static bool resize_upload_staging(VulkanContext *ctx, VkDeviceSize required) {
 }
 
 static bool ensure_geometry_capacity(VulkanContext *ctx,
-                                     const MegaGeometryCounts *counts) {
+                                     const MegaGeometryCounts *counts,
+                                     bool tight_capacity) {
   if (!ctx || !counts || !geometry_legacy_allowed())
     return false;
   VkDeviceSize required[OBS_GEOM_POOL_COUNT];
@@ -5184,28 +5213,46 @@ static bool ensure_geometry_capacity(VulkanContext *ctx,
       !geometry_required_bytes(megaMeshletVertexOffset,
                                counts->meshlet_vertices, sizeof(uint32_t),
                                &required[OBS_GEOM_MESHLET_VERTEX]) ||
-      !geometry_required_bytes(megaMeshletTriangleOffset,
-                               counts->meshlet_triangles, sizeof(uint8_t),
-                               &required[OBS_GEOM_MESHLET_TRIANGLE]))
+      !geometry_required_padded_bytes(megaMeshletTriangleOffset,
+                                      counts->meshlet_triangles,
+                                      &required[OBS_GEOM_MESHLET_TRIANGLE]))
     return false;
 
-  uint64_t meshlet_bounds_total = 0;
-  for (unsigned i = OBS_GEOM_MESHLET; i <= OBS_GEOM_SKIN; i++) {
-    const uint64_t bytes =
-        (uint64_t)counts->meshlets *
-        (uint64_t)(i == OBS_GEOM_MESHLET  ? sizeof(Meshlet)
-                   : i == OBS_GEOM_BOUNDS ? sizeof(MeshletBounds)
-                                          : sizeof(MeshletSkinData));
-    if (bytes > UINT64_MAX - meshlet_bounds_total)
+  uint64_t meshlet_total = 0;
+  for (unsigned i = OBS_GEOM_MESHLET; i <= OBS_GEOM_MESHLET_TRIANGLE; i++) {
+    uint64_t bytes;
+    switch (i) {
+    case OBS_GEOM_MESHLET:
+      bytes = (uint64_t)counts->meshlets * sizeof(Meshlet);
+      break;
+    case OBS_GEOM_BOUNDS:
+      bytes = (uint64_t)counts->meshlets * sizeof(MeshletBounds);
+      break;
+    case OBS_GEOM_SKIN:
+      bytes = (uint64_t)counts->meshlets * sizeof(MeshletSkinData);
+      break;
+    case OBS_GEOM_MESHLET_VERTEX:
+      bytes = (uint64_t)counts->meshlet_vertices * sizeof(uint32_t);
+      break;
+    case OBS_GEOM_MESHLET_TRIANGLE:
+      bytes = counts->meshlet_triangles;
+      break;
+    default:
       return false;
-    meshlet_bounds_total += bytes;
+    }
+    if (bytes > UINT64_MAX - 3)
+      return false;
+    const uint64_t aligned_bytes = (bytes + 3) & ~UINT64_C(3);
+    if (aligned_bytes > UINT64_MAX - meshlet_total)
+      return false;
+    meshlet_total += aligned_bytes;
   }
-  uint64_t staging_required = meshlet_bounds_total;
+  uint64_t staging_required = meshlet_total;
   const uint64_t staged_pools[] = {
       (uint64_t)counts->vertices * sizeof(Vertex),
       (uint64_t)counts->indices * sizeof(uint32_t),
       (uint64_t)counts->meshlet_vertices * sizeof(uint32_t),
-      (uint64_t)counts->meshlet_triangles * sizeof(uint8_t),
+      ((uint64_t)counts->meshlet_triangles + 3) & ~UINT64_C(3),
   };
   for (size_t i = 0; i < sizeof(staged_pools) / sizeof(staged_pools[0]); i++)
     if (staged_pools[i] > staging_required)
@@ -5234,55 +5281,59 @@ static bool ensure_geometry_capacity(VulkanContext *ctx,
           ctx, &ctx->megaVertexBuffer, &ctx->megaVertexBufferMemory,
           &ctx->megaVertexBufferSize, required[OBS_GEOM_VERTEX],
           (VkDeviceSize)ctx->megaVertexBufferOffset * sizeof(Vertex),
-          VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &megaVertexBufferAddr, true) ||
+          VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &megaVertexBufferAddr, true,
+          tight_capacity) ||
       !grow_device_buffer(
           ctx, &ctx->megaIndexBuffer, &ctx->megaIndexBufferMemory,
           &ctx->megaIndexBufferSize, required[OBS_GEOM_INDEX],
           (VkDeviceSize)ctx->megaIndexBufferOffset * sizeof(uint32_t),
-          VK_BUFFER_USAGE_INDEX_BUFFER_BIT, NULL, true) ||
+          VK_BUFFER_USAGE_INDEX_BUFFER_BIT, NULL, true, tight_capacity) ||
       !grow_device_buffer(
           ctx, &ctx->megaMorphBuffer, &ctx->megaMorphBufferMemory,
           &ctx->megaMorphBufferSize, required[OBS_GEOM_MORPH],
           (VkDeviceSize)ctx->megaMorphBufferOffset * sizeof(MorphDelta),
-          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &megaMorphBufferAddr, true) ||
-      !grow_device_buffer(
-          ctx, &megaMeshletBuffer, &megaMeshletBufferMemory,
-          &megaMeshletBufferSize, required[OBS_GEOM_MESHLET],
-          (VkDeviceSize)megaMeshletBufferOffset * sizeof(Meshlet),
-          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &megaMeshletBufferAddr, true) ||
+          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &megaMorphBufferAddr, true,
+          tight_capacity) ||
+      !grow_device_buffer(ctx, &megaMeshletBuffer, &megaMeshletBufferMemory,
+                          &megaMeshletBufferSize, required[OBS_GEOM_MESHLET],
+                          (VkDeviceSize)megaMeshletBufferOffset *
+                              sizeof(Meshlet),
+                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                          &megaMeshletBufferAddr, true, tight_capacity) ||
       !grow_device_buffer(
           ctx, &megaMeshletBoundsBuffer, &megaMeshletBoundsBufferMemory,
           &megaMeshletBoundsBufferSize, required[OBS_GEOM_BOUNDS],
           (VkDeviceSize)megaMeshletBufferOffset * sizeof(MeshletBounds),
           VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &megaMeshletBoundsBufferAddr,
-          true) ||
+          true, tight_capacity) ||
       !grow_device_buffer(
           ctx, &megaMeshletSkinBuffer, &megaMeshletSkinBufferMemory,
           &megaMeshletSkinBufferSize, required[OBS_GEOM_SKIN],
           (VkDeviceSize)megaMeshletBufferOffset * sizeof(MeshletSkinData),
-          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &megaMeshletSkinBufferAddr,
-          true) ||
+          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &megaMeshletSkinBufferAddr, true,
+          tight_capacity) ||
       !grow_device_buffer(
           ctx, &megaMeshletVertexBuffer, &megaMeshletVertexMemory,
           &megaMeshletVertexBufferSize, required[OBS_GEOM_MESHLET_VERTEX],
           (VkDeviceSize)megaMeshletVertexOffset * sizeof(uint32_t),
-          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &megaMeshletVertexAddr, true) ||
+          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &megaMeshletVertexAddr, true,
+          tight_capacity) ||
       !grow_device_buffer(
           ctx, &megaMeshletTriangleBuffer, &megaMeshletTriangleMemory,
           &megaMeshletTriangleBufferSize, required[OBS_GEOM_MESHLET_TRIANGLE],
           megaMeshletTriangleOffset, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-          &megaMeshletTriangleAddr, true))
+          &megaMeshletTriangleAddr, true, tight_capacity))
     return false;
 
   if (required[OBS_GEOM_BOUNDS] > dynamicBoundsBufferSize) {
     VkDeviceSize expanded_capacity = dynamicBoundsBufferSize;
     for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
       VkDeviceSize frame_capacity = dynamicBoundsBufferSize;
-      if (!grow_device_buffer(ctx, &dynamicBoundsBuffer[i],
-                              &dynamicBoundsBufferMemory[i], &frame_capacity,
-                              required[OBS_GEOM_BOUNDS], 0,
-                              VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                              &dynamicBoundsBufferAddr[i], true))
+      if (!grow_device_buffer(
+              ctx, &dynamicBoundsBuffer[i], &dynamicBoundsBufferMemory[i],
+              &frame_capacity, required[OBS_GEOM_BOUNDS], 0,
+              VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &dynamicBoundsBufferAddr[i],
+              true, tight_capacity))
         return false;
       if (frame_capacity > expanded_capacity)
         expanded_capacity = frame_capacity;
@@ -5290,7 +5341,8 @@ static bool ensure_geometry_capacity(VulkanContext *ctx,
     dynamicBoundsBufferSize = expanded_capacity;
   }
   return !staging_growth ||
-         resize_upload_staging(ctx, (VkDeviceSize)staging_required);
+         resize_upload_staging(ctx, (VkDeviceSize)staging_required,
+                               tight_capacity);
 }
 
 /// Nonblocking Vulkan geometry backend — exclusive one-flight adapter
@@ -5448,7 +5500,7 @@ bool megaGeometryAsyncBeginCooked(VulkanContext *ctx, uint64_t scene_id,
   /* Drain deferred legacy geometry commands BEFORE claiming exclusive
    * ownership; they share the same destination pools and queue. */
   flushUploadStagingBuffer(ctx);
-  if (!ensure_geometry_capacity(ctx, counts))
+  if (!ensure_geometry_capacity(ctx, counts, false))
     return false;
   ObsGeometryBudget budget;
   if (!geometry_budget_for(ctx, counts, &budget))
@@ -5580,7 +5632,12 @@ bool megaGeometryAsyncRecoverDeviceIdle(VulkanContext *ctx, uint64_t ticket) {
 
 bool megaGeometryPreflight(VulkanContext *ctx,
                            const MegaGeometryCounts *counts) {
-  if (!ctx || !counts || !ensure_geometry_capacity(ctx, counts))
+  if (!ctx || !counts)
+    return false;
+  /* The bootstrap scene may already reserve index elements; vertex offset
+   * distinguishes the first real geometry batch from later appends. */
+  const bool tight_capacity = ctx->megaVertexBufferOffset == 0;
+  if (!ensure_geometry_capacity(ctx, counts, tight_capacity))
     return false;
   ObsGeometryBudget b;
   if (!geometry_legacy_allowed() || !geometry_budget_for(ctx, counts, &b))
@@ -5604,9 +5661,12 @@ bool megaGeometryPreflight(VulkanContext *ctx,
 static bool mega_geometry_submit_prepared(VulkanContext *ctx,
                                           const MegaGeometryCounts *counts,
                                           ObsGeometryUploadBatch *batch,
+                                          const ObsGeometrySourceSpan *sources,
                                           MegaGeometryBases *bases) {
   if (!ctx || !counts || !batch || !bases ||
-      batch->state != OBS_UPLOAD_PREPARED || !geometry_legacy_allowed())
+      batch->state != OBS_UPLOAD_PREPARED || !geometry_legacy_allowed() ||
+      (sources && batch->bytes) ||
+      (!sources && batch->plan.staging_bytes && !batch->bytes))
     return false;
   const ObsGeometryReservation reservation = batch->plan.reservation;
   const ObsGeometryReservation *r = &reservation;
@@ -5624,7 +5684,8 @@ static bool mega_geometry_submit_prepared(VulkanContext *ctx,
                                ? r->base[OBS_GEOM_MESHLET_TRIANGLE]
                                : UINT32_MAX,
   };
-  /* Do not touch Vulkan until every source stream has been read. */
+  /* The caller validates every borrowed stream before Vulkan setup. The only
+   * source read below packs it into staging before submission. */
   VkBuffer staging = VK_NULL_HANDLE;
   VkDeviceMemory memory = VK_NULL_HANDLE;
   VkCommandBuffer command = VK_NULL_HANDLE;
@@ -5632,9 +5693,11 @@ static bool mega_geometry_submit_prepared(VulkanContext *ctx,
   bool submitted = false;
   bool completed = false;
   bool ok = false;
+  bool staging_mapped = false;
+  bool persistent_staging = false;
   if (batch->plan.staging_bytes) {
-    /* Flush unrelated queued uploads before allocating a dedicated staging
-     * buffer, preventing their pending regions from being overwritten. */
+    /* Flush any queued regions before reusing the persistent staging buffer.
+     * Fall back to a one-shot buffer when the planned batch does not fit. */
     flushUploadStagingBuffer(ctx);
     VkBufferCreateInfo buffer_info = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
@@ -5642,28 +5705,52 @@ static bool mega_geometry_submit_prepared(VulkanContext *ctx,
         .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
     };
-    if (vkCreateBuffer(ctx->device, &buffer_info, NULL, &staging) != VK_SUCCESS)
-      goto cleanup;
-    VkMemoryRequirements requirements;
-    vkGetBufferMemoryRequirements(ctx->device, staging, &requirements);
-    const VkMemoryAllocateInfo allocation = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = requirements.size,
-        .memoryTypeIndex =
-            findMemoryType(ctx->physicalDevice, requirements.memoryTypeBits,
-                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                               VK_MEMORY_PROPERTY_HOST_COHERENT_BIT),
-    };
-    if (vkAllocateMemory(ctx->device, &allocation, NULL, &memory) != VK_SUCCESS)
-      goto cleanup;
-    if (vkBindBufferMemory(ctx->device, staging, memory, 0) != VK_SUCCESS)
-      goto cleanup;
     void *mapped = NULL;
-    if (vkMapMemory(ctx->device, memory, 0, buffer_info.size, 0, &mapped) !=
-        VK_SUCCESS)
-      goto cleanup;
-    memcpy(mapped, batch->bytes, batch->plan.staging_bytes);
-    vkUnmapMemory(ctx->device, memory);
+    if (ctx->uploadStagingBuffer != VK_NULL_HANDLE &&
+        ctx->uploadStagingMemory != VK_NULL_HANDLE &&
+        ctx->uploadStagingMapped &&
+        batch->plan.staging_bytes <= ctx->uploadStagingSize) {
+      staging = ctx->uploadStagingBuffer;
+      memory = ctx->uploadStagingMemory;
+      mapped = ctx->uploadStagingMapped;
+      persistent_staging = true;
+    } else {
+      if (vkCreateBuffer(ctx->device, &buffer_info, NULL, &staging) !=
+          VK_SUCCESS)
+        goto cleanup;
+      VkMemoryRequirements requirements;
+      vkGetBufferMemoryRequirements(ctx->device, staging, &requirements);
+      const VkMemoryAllocateInfo allocation = {
+          .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+          .allocationSize = requirements.size,
+          .memoryTypeIndex =
+              findMemoryType(ctx->physicalDevice, requirements.memoryTypeBits,
+                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT),
+      };
+      if (vkAllocateMemory(ctx->device, &allocation, NULL, &memory) !=
+          VK_SUCCESS)
+        goto cleanup;
+      if (vkBindBufferMemory(ctx->device, staging, memory, 0) != VK_SUCCESS)
+        goto cleanup;
+      if (vkMapMemory(ctx->device, memory, 0, buffer_info.size, 0, &mapped) !=
+          VK_SUCCESS)
+        goto cleanup;
+      staging_mapped = true;
+    }
+    if (sources) {
+      if (!obs_geometry_upload_pack_memory(sources, &batch->plan, mapped,
+                                           batch->plan.staging_bytes))
+        goto cleanup;
+    } else {
+      memcpy(mapped, batch->bytes, batch->plan.staging_bytes);
+    }
+    free(batch->bytes);
+    batch->bytes = NULL;
+    if (staging_mapped) {
+      vkUnmapMemory(ctx->device, memory);
+      staging_mapped = false;
+    }
 
     const VkCommandBufferAllocateInfo cmd_info = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
@@ -5785,15 +5872,19 @@ static bool mega_geometry_submit_prepared(VulkanContext *ctx,
   *bases = next;
   ok = true;
 cleanup:
+  if (staging_mapped)
+    vkUnmapMemory(ctx->device, memory);
   if (!submitted || completed) {
     if (fence)
       vkDestroyFence(ctx->device, fence, NULL);
     if (command)
       vkFreeCommandBuffers(ctx->device, ctx->commandPool, 1, &command);
-    if (staging)
-      vkDestroyBuffer(ctx->device, staging, NULL);
-    if (memory)
-      vkFreeMemory(ctx->device, memory, NULL);
+    if (!persistent_staging) {
+      if (staging)
+        vkDestroyBuffer(ctx->device, staging, NULL);
+      if (memory)
+        vkFreeMemory(ctx->device, memory, NULL);
+    }
     /* The move into the flight happened before vkQueueSubmit. On a
      * rejected submission a PREPARED flight can be cancelled; after a
      * queue-idle proof, an IN_FLIGHT flight can be recovered. */
@@ -5816,6 +5907,7 @@ cleanup:
         .command = command,
         .buffer = staging,
         .memory = memory,
+        .persistent_staging = persistent_staging,
         .fence = fence,
         .flight = flight,
         .ticket = ticket,
@@ -5840,7 +5932,7 @@ bool megaGeometryUploadCacheBatch(VulkanContext *ctx, FILE *file,
   ObsGeometryUploadBatch batch = {0};
   if (!obs_geometry_upload_prepare_file(file, &budget, &batch))
     return false;
-  return mega_geometry_submit_prepared(ctx, counts, &batch, bases);
+  return mega_geometry_submit_prepared(ctx, counts, &batch, NULL, bases);
 }
 
 bool megaGeometryUploadCookedBatch(VulkanContext *ctx,
@@ -5854,8 +5946,9 @@ bool megaGeometryUploadCookedBatch(VulkanContext *ctx,
   ObsGeometryBudget budget;
   if (!geometry_budget_for(ctx, counts, &budget))
     return false;
-  /* Plan first, then prove each borrowed source is the expected length.
-   * All eight are owned in the upload batch before Vulkan is touched. */
+  /* Validate all borrowed streams before Vulkan setup. The synchronous upload
+   * path packs directly into its mapped staging buffer, avoiding a second
+   * full-size CPU copy. */
   ObsGeometryUploadPlan plan = {0};
   if (!obs_geometry_upload_plan(&budget, &plan))
     return false;
@@ -5873,11 +5966,14 @@ bool megaGeometryUploadCookedBatch(VulkanContext *ctx,
         .data = data[i],
         .bytes = (size_t)plan.copies[i].source_bytes,
     };
+    if (spans[i].bytes && !spans[i].data)
+      return false;
   }
-  ObsGeometryUploadBatch batch = {0};
-  if (!obs_geometry_upload_prepare_memory(spans, &budget, &batch))
-    return false;
-  return mega_geometry_submit_prepared(ctx, counts, &batch, bases);
+  ObsGeometryUploadBatch batch = {
+      .plan = plan,
+      .state = OBS_UPLOAD_PREPARED,
+  };
+  return mega_geometry_submit_prepared(ctx, counts, &batch, spans, bases);
 }
 
 uint32_t megaBufferAllocate(VulkanContext *ctx, Vertex *vertices,
@@ -7689,9 +7785,8 @@ bool loadIBL(VulkanContext *ctx, const char *hdr_path) {
                        VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                        VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                    &envImg, &envMem);
-  VkImageView envCubeView =
-      create_ibl_view(ctx, envImg, ibl_format, VK_IMAGE_VIEW_TYPE_CUBE, 0,
-                      env_mips, 6);
+  VkImageView envCubeView = create_ibl_view(
+      ctx, envImg, ibl_format, VK_IMAGE_VIEW_TYPE_CUBE, 0, env_mips, 6);
   VkImageView envArrayView = create_ibl_view(
       ctx, envImg, ibl_format, VK_IMAGE_VIEW_TYPE_2D_ARRAY, 0, 1, 6);
 
@@ -7897,14 +7992,15 @@ bool loadIBL(VulkanContext *ctx, const char *hdr_path) {
     transition_image_compute(cmd, envImg, VK_IMAGE_LAYOUT_UNDEFINED, mip_layout,
                              i, 1, 6);
     const int32_t from = 1024 >> (i - 1), to = 1024 >> i;
-    vkCmdBlitImage(cmd, envImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, envImg,
-                   mip_layout, 1,
-                   &(VkImageBlit){
-                       .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i - 1, 0, 6},
-                       .srcOffsets = {{0, 0, 0}, {from, from, 1}},
-                       .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, 6},
-                       .dstOffsets = {{0, 0, 0}, {to, to, 1}}},
-                   VK_FILTER_LINEAR);
+    vkCmdBlitImage(
+        cmd, envImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, envImg, mip_layout,
+        1,
+        &(VkImageBlit){
+            .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i - 1, 0, 6},
+            .srcOffsets = {{0, 0, 0}, {from, from, 1}},
+            .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, 6},
+            .dstOffsets = {{0, 0, 0}, {to, to, 1}}},
+        VK_FILTER_LINEAR);
   }
   transition_image_compute(cmd, envImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0,

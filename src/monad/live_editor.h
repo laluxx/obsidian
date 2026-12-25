@@ -303,6 +303,24 @@ bool obs_monad_live_editor_hierarchy_visibility(bool any_visible,
                                                 bool *target_visible);
 bool obs_monad_live_editor_hierarchy_expansion(bool expanded,
                                                bool *target_expanded);
+/* Runs one form in the editor's own image: all of it takes effect, or none. */
+bool obs_monad_live_editor_evaluate(const char *form, const char *path,
+                                    const char **error);
+/* The files the editor was read from, in order. */
+size_t obs_monad_live_editor_sources(const char *paths[12]);
+/* Runs a definition again and then every procedure that uses it, from `draft`
+ * where that has a newer text, so the change shows wherever it is called.
+ * `line` is where the trouble is, or 0. */
+typedef struct ObsSourceIndex ObsSourceIndex;
+bool obs_monad_live_editor_redefine(const ObsSourceIndex *index,
+                                    const char *form,
+                                    const char *(*draft)(const char *name),
+                                    size_t *count, size_t *line,
+                                    const char **error);
+/* Signature letters: s string, f number, i whole, b truth, a anything, and
+ * after > the answer, as in "sf>b". Only while the API is being registered. */
+bool obs_monad_live_editor_publish(const char *name, const char *signature,
+                                   void *function, void *context);
 bool obs_monad_live_editor_inspector_mode(const char *subject,
                                           ObsMonadInspectorMode *mode);
 bool obs_monad_live_editor_inspector_current_mode(ObsMonadInspectorMode *mode);

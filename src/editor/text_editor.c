@@ -1,3 +1,5 @@
+#include "editor_internal.h"
+#include "widgets.h"
 #include "text_editor.h"
 #include "context.h"
 #include "editor.h"
@@ -19,28 +21,11 @@ TextEditorState g_text_editor = {0};
 /* Kill ring — single entry for now (yank / C-y) */
 static char *s_kill_ring = NULL;
 static size_t s_kill_ring_len = 0;
-static bool s_te_selecting = false;
+static TextEditorState *s_te = &g_text_editor; /* the one with the keyboard */
+static bool s_te_keys;                         /* whether any has it */
 
 /* Undo stack — lightweight linear history */
 #define UNDO_MAX 512
-
-typedef enum {
-  UNDO_INSERT,
-  UNDO_DELETE,
-} UndoKind;
-
-typedef struct {
-  UndoKind kind;
-  size_t char_pos;
-  char *text; /* heap-allocated snapshot of changed chars */
-  size_t text_len;
-} UndoRecord;
-
-static UndoRecord s_undo_stack[UNDO_MAX];
-static int s_undo_top = 0; /* next free slot */
-static int s_undo_save_point = 0;
-static UndoRecord s_redo_stack[UNDO_MAX];
-static int s_redo_top;
 
 extern KeyChordMap keymap; /* main keymap from keychords.c */
 extern void set_active_text_input(void (*cb)(uint32_t));
@@ -49,16 +34,20 @@ static KeyChordMap s_te_keymap;
 
 /// Forward declarations
 
-static float te_compute_target_height(void);
-static bool te_push_undo(UndoKind kind, size_t char_pos, const char *text,
+static float te_compute_target_height(const TextEditorState *te);
+static bool te_push_undo(bool deleted, size_t char_pos, const char *text,
                          size_t len);
-static bool te_push_undo_owned(UndoKind kind, size_t char_pos, char *text,
+static bool te_push_undo_owned(bool deleted, size_t char_pos, char *text,
                                size_t len);
 static void te_redo_clear(void);
 static bool te_kill_ring_put_range(size_t char_pos, size_t char_count);
 static bool te_is_word_char(uint32_t cp);
 
 static void te_scroll_to_cursor(void);
+static void text_run(void);
+static void text_quit(void);
+static void text_definition(void);
+static void text_definition_back(void);
 
 /// Buffer helpers
 
@@ -103,7 +92,7 @@ static void buf_insert(TextBuffer *b, const char *str, size_t byte_len) {
       char_count++;
     }
   }
-  if (!te_push_undo(UNDO_INSERT, b->pt, str, byte_len))
+  if (!te_push_undo(false, b->pt, str, byte_len))
     return;
   b->rope = rope_insert_chars(b->rope, b->pt, str, byte_len);
   b->pt += char_count;
@@ -134,7 +123,7 @@ static void buf_delete(TextBuffer *b, size_t char_pos, size_t char_count) {
     return;
   }
   deleted_text[byte_count] = '\0';
-  if (!te_push_undo_owned(UNDO_DELETE, char_pos, deleted_text, byte_count)) {
+  if (!te_push_undo_owned(true, char_pos, deleted_text, byte_count)) {
     free(deleted_text);
     return;
   }
@@ -181,7 +170,7 @@ static size_t buf_line_end(const TextBuffer *b, size_t char_pos) {
 
 /// Undo
 
-static bool te_push_undo(UndoKind kind, size_t char_pos, const char *text,
+static bool te_push_undo(bool deleted, size_t char_pos, const char *text,
                          size_t len) {
   if (len == SIZE_MAX)
     return false;
@@ -190,42 +179,50 @@ static bool te_push_undo(UndoKind kind, size_t char_pos, const char *text,
     return false;
   memcpy(snapshot, text, len);
   snapshot[len] = '\0';
-  if (!te_push_undo_owned(kind, char_pos, snapshot, len)) {
+  if (!te_push_undo_owned(deleted, char_pos, snapshot, len)) {
     free(snapshot);
     return false;
   }
   return true;
 }
 
-static bool te_push_undo_owned(UndoKind kind, size_t char_pos, char *text,
+static bool te_push_undo_owned(bool deleted, size_t char_pos, char *text,
                                size_t len) {
   if (!text)
     return false;
-  if (s_redo_top) {
-    if (s_undo_save_point > s_undo_top)
-      s_undo_save_point = -1;
+  if (!s_te->undo) {
+    s_te->undo = calloc(2 * UNDO_MAX, sizeof(TextChange));
+    if (!s_te->undo)
+      return false;
+    s_te->redo = s_te->undo + UNDO_MAX;
+  }
+  ++s_te->changes;
+  s_te->bad_line = s_te->glow = s_te->glow_end = 0;
+  if (s_te->redo_top) {
+    if (s_te->undo_saved > s_te->undo_top)
+      s_te->undo_saved = -1;
     te_redo_clear();
   }
-  if (s_undo_top >= UNDO_MAX) {
+  if (s_te->undo_top >= UNDO_MAX) {
     /* Evict oldest record */
-    free(s_undo_stack[0].text);
-    memmove(&s_undo_stack[0], &s_undo_stack[1],
-            (UNDO_MAX - 1) * sizeof(UndoRecord));
-    s_undo_top = UNDO_MAX - 1;
-    if (s_undo_save_point > 0)
-      s_undo_save_point--;
+    free(s_te->undo[0].text);
+    memmove(&s_te->undo[0], &s_te->undo[1],
+            (UNDO_MAX - 1) * sizeof(TextChange));
+    s_te->undo_top = UNDO_MAX - 1;
+    if (s_te->undo_saved > 0)
+      s_te->undo_saved--;
     else
-      s_undo_save_point = -1;
+      s_te->undo_saved = -1;
   }
-  UndoRecord *rec = &s_undo_stack[s_undo_top++];
-  rec->kind = kind;
+  TextChange *rec = &s_te->undo[s_te->undo_top++];
+  rec->deleted = deleted;
   rec->char_pos = char_pos;
   rec->text = text;
   rec->text_len = len;
   return true;
 }
 
-static size_t te_undo_record_char_count(const UndoRecord *rec) {
+static size_t te_undo_record_char_count(const TextChange *rec) {
   size_t count = 0;
   const char *p = rec->text;
   const char *end = p + rec->text_len;
@@ -239,9 +236,9 @@ static size_t te_undo_record_char_count(const UndoRecord *rec) {
   return count;
 }
 
-static void te_apply_undo_record(TextBuffer *b, const UndoRecord *rec) {
+static void te_apply_undo_record(TextBuffer *b, const TextChange *rec) {
   size_t char_count = te_undo_record_char_count(rec);
-  if (rec->kind == UNDO_INSERT) {
+  if (!rec->deleted) {
     b->rope = rope_delete_chars(b->rope, rec->char_pos, char_count);
     b->pt = rec->char_pos;
   } else {
@@ -251,9 +248,9 @@ static void te_apply_undo_record(TextBuffer *b, const UndoRecord *rec) {
   }
 }
 
-static void te_apply_redo_record(TextBuffer *b, const UndoRecord *rec) {
+static void te_apply_redo_record(TextBuffer *b, const TextChange *rec) {
   size_t char_count = te_undo_record_char_count(rec);
-  if (rec->kind == UNDO_INSERT) {
+  if (!rec->deleted) {
     b->rope =
         rope_insert_chars(b->rope, rec->char_pos, rec->text, rec->text_len);
     b->pt = rec->char_pos + char_count;
@@ -264,45 +261,47 @@ static void te_apply_redo_record(TextBuffer *b, const UndoRecord *rec) {
 }
 
 void te_undo(void) {
-  if (s_undo_top == 0)
+  if (s_te->undo_top == 0)
     return;
-  TextBuffer *b = &g_text_editor.buf;
+  TextBuffer *b = &s_te->buf;
   if (b->read_only)
     return;
 
-  UndoRecord rec = s_undo_stack[--s_undo_top];
+  TextChange rec = s_te->undo[--s_te->undo_top];
   te_apply_undo_record(b, &rec);
-  s_redo_stack[s_redo_top++] = rec;
-  b->modified = (s_undo_top != s_undo_save_point);
+  ++s_te->changes;
+  s_te->redo[s_te->redo_top++] = rec;
+  b->modified = (s_te->undo_top != s_te->undo_saved);
   buf_clamp_pt(b);
   te_scroll_to_cursor();
 }
 
 void te_redo(void) {
-  if (!s_redo_top)
+  if (!s_te->redo_top)
     return;
-  TextBuffer *b = &g_text_editor.buf;
+  TextBuffer *b = &s_te->buf;
   if (b->read_only)
     return;
 
-  UndoRecord rec = s_redo_stack[--s_redo_top];
+  TextChange rec = s_te->redo[--s_te->redo_top];
   te_apply_redo_record(b, &rec);
-  s_undo_stack[s_undo_top++] = rec;
-  b->modified = (s_undo_top != s_undo_save_point);
+  ++s_te->changes;
+  s_te->undo[s_te->undo_top++] = rec;
+  b->modified = (s_te->undo_top != s_te->undo_saved);
   buf_clamp_pt(b);
   te_scroll_to_cursor();
 }
 
 static void te_redo_clear(void) {
-  for (int i = 0; i < s_redo_top; ++i)
-    free(s_redo_stack[i].text);
-  s_redo_top = 0;
+  for (int i = 0; i < s_te->redo_top; ++i)
+    free(s_te->redo[i].text);
+  s_te->redo_top = 0;
 }
 
 /// Kill ring
 
 static bool te_kill_ring_put_range(size_t char_pos, size_t char_count) {
-  rope_t *rope = g_text_editor.buf.rope;
+  rope_t *rope = s_te->buf.rope;
   size_t char_len = rope_char_length(rope);
   if (!char_count || char_pos > char_len || char_count > char_len - char_pos)
     return false;
@@ -334,13 +333,13 @@ static bool te_kill_ring_put_range(size_t char_pos, size_t char_count) {
  * Clamped to TEXT_EDITOR_MAX_HEIGHT_FRAC of the viewport so the panel
  * never grows taller than 60% of the screen.
  */
-static float te_compute_target_height(void) {
+static float te_compute_target_height(const TextEditorState *te) {
   Font *font = editor.font;
   if (!font)
     return 200.0f;
 
   float lh = (float)(font->ascent + font->descent);
-  size_t lines = rope_line_count(g_text_editor.buf.rope);
+  size_t lines = rope_line_count(te->buf.rope);
   float content = (float)lines * lh + TEXT_EDITOR_PAD_Y * 2.0f;
   float total = content + TEXT_EDITOR_TITLE_H;
 
@@ -353,14 +352,10 @@ static float te_compute_target_height(void) {
 /// Scroll
 
 static void te_scroll_to_cursor(void) {
-  TextEditorState *te = &g_text_editor;
+  TextEditorState *te = s_te;
   Font *font = editor.font;
   if (!font)
     return;
-
-  /* Secure geometry before evaluating math, catching initial un-rendered frames
-   */
-  te->panel_h = editor.panels[PANEL_BOTTOM].size;
 
   float lh = (float)(font->ascent + font->descent);
   size_t line = rope_char_to_line(te->buf.rope, te->buf.pt);
@@ -369,8 +364,7 @@ static void te_scroll_to_cursor(void) {
   float cursor_top_y = (float)line * lh;
   float cursor_bottom_y = cursor_top_y + lh;
 
-  /* Match exact rendering height (ch) which subtracts PAD_Y only once */
-  float visible_h = te->panel_h - TEXT_EDITOR_TITLE_H - TEXT_EDITOR_PAD_Y;
+  float visible_h = te->text_h;
   if (visible_h < lh)
     visible_h = lh;
 
@@ -400,8 +394,9 @@ static void te_scroll_to_cursor(void) {
 /// Lifecycle
 
 void text_editor_init(void) {
-  TextEditorState *te = &g_text_editor;
+  TextEditorState *te = s_te;
   memset(te, 0, sizeof *te);
+  s_te = te;
   buf_init(&te->buf);
 
   te->visible = false;
@@ -437,6 +432,12 @@ void text_editor_init(void) {
   REGISTER_TEXT_ACTION("text-yank", yank);
   REGISTER_TEXT_ACTION("text-undo", te_undo);
   REGISTER_TEXT_ACTION("text-redo", te_redo);
+  REGISTER_TEXT_ACTION("text-newline", text_newline);
+  REGISTER_TEXT_ACTION("text-indent", text_indent);
+  REGISTER_TEXT_ACTION("text-run", text_run);
+  REGISTER_TEXT_ACTION("text-quit", text_quit);
+  REGISTER_TEXT_ACTION("text-definition", text_definition);
+  REGISTER_TEXT_ACTION("text-definition-back", text_definition_back);
   REGISTER_TEXT_ACTION("text-recenter", recenter);
   REGISTER_TEXT_ACTION("text-scroll-up", scroll_up_command);
   REGISTER_TEXT_ACTION("text-scroll-down", scroll_down_command);
@@ -446,13 +447,128 @@ void text_editor_init(void) {
 }
 
 void text_editor_cleanup(void) {
-  buf_free(&g_text_editor.buf);
+  text_area_free(&g_text_editor);
   free(s_kill_ring);
   s_kill_ring = NULL;
-  for (int i = 0; i < s_undo_top; i++)
-    free(s_undo_stack[i].text);
-  s_undo_top = 0;
-  te_redo_clear();
+}
+
+/// Areas
+
+float text_area_line_height(void) {
+  return editor.font ? (float)(editor.font->ascent + editor.font->descent)
+                     : 24.0f;
+}
+
+static void forget(TextEditorState *te) {
+  for (int i = 0; i < te->undo_top; ++i)
+    free(te->undo[i].text);
+  for (int i = 0; i < te->redo_top; ++i)
+    free(te->redo[i].text);
+  te->undo_top = te->redo_top = te->undo_saved = 0;
+}
+
+void text_area_set(TextEditorState *te, const char *string, size_t length) {
+  const TextBuffer old = te->buf;
+  buf_free(&te->buf);
+  buf_init(&te->buf);
+  memcpy(te->buf.filepath, old.filepath, sizeof(old.filepath));
+  memcpy(te->buf.filename, old.filename, sizeof(old.filename));
+  te->buf.rope = rope_new_from_str(string, length);
+  te->scroll_x = te->scroll_y = te->scroll_target = 0.0f;
+  te->scroll_t = 1.0f;
+  te->selecting = false;
+  te->bad_line = te->glow = te->glow_end = 0;
+  forget(te);
+  ++te->changes;
+}
+
+char *text_area_copy(const TextEditorState *te, size_t *length) {
+  size_t unused;
+  return te->buf.rope ? rope_to_string(te->buf.rope, length ? length : &unused)
+                      : NULL;
+}
+
+void text_area_free(TextEditorState *te) {
+  text_area_blur(te);
+  buf_free(&te->buf);
+  forget(te);
+  free(te->undo);
+  te->undo = te->redo = NULL;
+}
+
+static void swap_keys(void) {
+  const KeyChordMap other = keymap;
+  keymap = s_te_keymap;
+  s_te_keymap = other;
+  s_te_keys = !s_te_keys;
+  set_active_text_input(s_te_keys ? self_insert_char : NULL);
+}
+
+bool text_area_focused(const TextEditorState *te) {
+  return s_te_keys && s_te == te;
+}
+
+void text_area_focus(TextEditorState *te) {
+  s_te = te;
+  te->last_key_time = glfwGetTime();
+  if (!s_te_keys)
+    swap_keys();
+}
+
+void text_area_blur(TextEditorState *te) {
+  if (s_te != te)
+    return;
+  /* The file below, if there is one, gets its keyboard back. */
+  s_te = &g_text_editor;
+  if (s_te_keys && (te == &g_text_editor || !g_text_editor.visible))
+    swap_keys();
+}
+
+void text_area_go(TextEditorState *te, size_t point) {
+  TextEditorState *other = s_te;
+  s_te = te;
+  te->buf.pt = point;
+  buf_clamp_pt(&te->buf);
+  te->buf.mark_active = false;
+  te_scroll_to_cursor();
+  s_te = other;
+}
+
+/* Everything that is not a bracket, a quote or a space. */
+static bool in_symbol(uint32_t c) {
+  return c > ' ' && !strchr("()[]\"';`,", c < 128 ? (int)c : 'a');
+}
+
+void text_area_symbol(const TextEditorState *te, char *out, size_t capacity) {
+  const TextBuffer *b = &te->buf;
+  const size_t length = buf_len(b);
+  size_t from = b->pt, n = 0;
+  while (from > 0 && in_symbol(rope_char_at(b->rope, from - 1)))
+    --from;
+  for (uint32_t c; from < length && n + 1 < capacity &&
+                   in_symbol(c = rope_char_at(b->rope, from)) && c < 128;
+       ++from)
+    out[n++] = (char)c;
+  out[n] = '\0';
+}
+
+static void text_run(void) {
+  if (s_te->run)
+    s_te->run();
+}
+static void text_quit(void) {
+  if (s_te->buf.mark_active)
+    s_te->buf.mark_active = false;
+  else if (s_te->quit)
+    s_te->quit();
+}
+static void text_definition(void) {
+  if (s_te->definition)
+    s_te->definition(false);
+}
+static void text_definition_back(void) {
+  if (s_te->definition)
+    s_te->definition(true);
 }
 
 /// Open / close
@@ -465,44 +581,22 @@ bool text_editor_open(const char *filepath) {
     return false;
 
   fseek(f, 0, SEEK_END);
-  long fsize = ftell(f);
+  const long fsize = ftell(f);
   rewind(f);
-
-  char *raw = malloc(fsize + 1);
-  if (!raw) {
-    fclose(f);
-    return false;
-  }
-  fread(raw, 1, fsize, f);
-  raw[fsize] = '\0';
+  char *raw = fsize >= 0 ? malloc((size_t)fsize + 1) : NULL;
+  const size_t got = raw ? fread(raw, 1, (size_t)fsize, f) : 0;
   fclose(f);
-
-  /* Replace buffer */
-  buf_free(&te->buf);
-  buf_init(&te->buf);
-  te->buf.rope = rope_new_from_str(raw, (size_t)fsize);
+  if (!raw)
+    return false;
+  text_area_set(te, raw, got);
   free(raw);
 
-  strncpy(te->buf.filepath, filepath, sizeof te->buf.filepath - 1);
-  /* Basename */
+  snprintf(te->buf.filepath, sizeof te->buf.filepath, "%s", filepath);
   const char *base = strrchr(filepath, '/');
-  base = base ? base + 1 : filepath;
-  strncpy(te->buf.filename, base, sizeof te->buf.filename - 1);
-  te->buf.modified = false;
-
-  /* Reset view */
-  te->buf.pt = 0;
-  te->scroll_y = 0.0f;
-  te->scroll_target = 0.0f;
-  te->scroll_t = 1.0f;
-
-  /* Clear undo */
-  for (int i = 0; i < s_undo_top; i++)
-    free(s_undo_stack[i].text);
-  s_undo_top = 0;
-  te_redo_clear();
-  s_undo_save_point = 0;
-
+  snprintf(te->buf.filename, sizeof te->buf.filename, "%s",
+           base ? base + 1 : filepath);
+  const char *kind = strrchr(te->buf.filename, '.');
+  te->lisp = kind && (!strcmp(kind, ".mon") || !strcmp(kind, ".mo"));
   te->visible = true;
 
   /* Titlebar is rendered dynamically now */
@@ -511,26 +605,16 @@ bool text_editor_open(const char *filepath) {
   p->render_content = render_text_editor_panel;
 
   /* Resize the panel to fit the buffer, clamped to dynamic max */
-  float sh = (float)context.drawExtent.height;
-  float max_allowed = sh - 32.0f; /* TITLE_H approximation */
-  float needed = te_compute_target_height();
-  if (needed > max_allowed)
-    needed = max_allowed;
-  if (needed < p->min_size)
-    needed = p->min_size;
-  p->size = needed;
+  const float most = (float)context.drawExtent.height - TEXT_EDITOR_TITLE_H;
+  p->size = fmaxf(fminf(te_compute_target_height(te), most), p->min_size);
+  te->text_h = p->size - TEXT_EDITOR_TITLE_H - TEXT_EDITOR_PAD_Y;
 
-  /* Swap keymaps */
-  KeyChordMap tmp = keymap;
-  keymap = s_te_keymap;
-  s_te_keymap = tmp;
-  set_active_text_input(self_insert_char);
-
+  text_area_focus(te);
   return true;
 }
 
 void text_editor_close(void) {
-  TextEditorState *te = &g_text_editor;
+  TextEditorState *te = s_te;
   if (!te->visible)
     return;
 
@@ -540,225 +624,232 @@ void text_editor_close(void) {
   /* Reset the panel title back to the default */
   editor.panels[PANEL_BOTTOM].title = "Text Editor";
 
-  /* Swap keymaps back */
-  KeyChordMap tmp = keymap;
-  keymap = s_te_keymap;
-  s_te_keymap = tmp;
-  set_active_text_input(NULL);
+  text_area_blur(te);
 }
 
 /// Per-frame
 
-void text_editor_update(float dt, double mx, double my) {
-  TextEditorState *te = &g_text_editor;
-  if (!te->visible)
-    return;
+static size_t char_at(const TextEditorState *te, float x, float y);
 
-  if (s_te_selecting) {
-    size_t idx = te_get_char_at_mouse(mx, my);
-    if (idx != (size_t)-1 && idx <= buf_len(&te->buf) && te->buf.pt != idx) {
-      te->buf.pt = idx;
+void text_area_update(TextEditorState *te, float dt) {
+  if (te->selecting) {
+    const float x = (float)ed_ui_mx, y = (float)ed_ui_my;
+    const size_t at = char_at(te, x, y);
+    if (te->buf.pt != at) {
+      te->buf.pt = at;
       te->last_key_time = glfwGetTime();
+      TextEditorState *other = s_te;
+      s_te = te;
       te_scroll_to_cursor();
+      s_te = other;
     }
   }
-
-  /* Titlebar is rendered dynamically now */
-
-  /* Smooth scroll */
   if (te->scroll_t < 1.0f) {
-    float next_scroll = te->scroll_y;
-    float next_scroll_time = te->scroll_t;
-    if (!obs_monad_live_editor_tree_scroll_animation_step(
-            te->scroll_start, te->scroll_target, te->scroll_y, te->scroll_t, dt,
-            &next_scroll, &next_scroll_time)) {
-      fprintf(stderr, "Monad text-editor scroll animation policy failed\n");
-    } else {
-      te->scroll_y = next_scroll;
-      te->scroll_t = next_scroll_time;
-    }
+    float next_scroll = te->scroll_target;
+    float next_scroll_time = 1.0f;
+    (void)obs_monad_live_editor_tree_scroll_animation_step(
+        te->scroll_start, te->scroll_target, te->scroll_y, te->scroll_t, dt,
+        &next_scroll, &next_scroll_time);
+    te->scroll_y = next_scroll;
+    te->scroll_t = next_scroll_time;
   }
+}
+
+void text_editor_update(float dt, double mx, double my) {
+  (void)mx, (void)my;
+  if (g_text_editor.visible)
+    text_area_update(&g_text_editor, dt);
 }
 
 /// Render
 
-static void te_draw_buffer(Font *font, float cx, float cy, float cw, float ch) {
-  TextEditorState *te = &g_text_editor;
-  if (!te->visible || ch < 1.0f)
-    return;
-
-  float lh = (float)(font->ascent + font->descent);
-  float line_top = cy + ch;
-
-  rope_t *rope = te->buf.rope;
-  size_t total = buf_len(&te->buf);
-  double tnow = glfwGetTime();
-  bool cursor_visible = ((tnow - te->last_key_time) < 0.5) ||
-                        (fmod(tnow - te->last_key_time, 1.0) < 0.5);
-
-  size_t region_lo = 0, region_hi = 0;
-  bool has_region = te->buf.mark_active;
-  if (has_region) {
-    region_lo = te->buf.pt < te->buf.mark ? te->buf.pt : te->buf.mark;
-    region_hi = te->buf.pt > te->buf.mark ? te->buf.pt : te->buf.mark;
-  }
-
-  size_t char_idx = 0;
-  size_t line_idx = 0;
-  float draw_x = cx;
-
-  float base_y = line_top - (float)font->ascent;
-  base_y += te->scroll_y;
-
-  rope_iter_t iter;
-  rope_iter_init(&iter, rope, 0);
-  uint32_t cp;
-
-  float space_w = character_width(font, ' ');
-  if (space_w <= 0.0f)
-    space_w = (float)font->ascent;
-
-  /* 1. FAST FORWARD: Skip lines completely above the view */
-  size_t start_line = 0;
-  if (te->scroll_y > 0.0f) {
-    start_line = (size_t)(te->scroll_y / lh);
-    if (start_line > 0)
-      start_line--; /* Step back to catch partially visible lines */
-  }
-
-  while (line_idx < start_line && rope_iter_next_char(&iter, &cp)) {
-    char_idx++;
-    if (cp == '\n')
-      line_idx++;
-  }
-
-  float panel_top = line_top + TEXT_EDITOR_PAD_Y + TEXT_EDITOR_TITLE_H;
-
-  while (rope_iter_next_char(&iter, &cp)) {
-    float cur_line_y = base_y - (float)line_idx * lh;
-
-    /* 2. EARLY EXIT: Stop processing if we passed the bottom of the view */
-    if (cur_line_y + (float)font->ascent < cy - lh) {
-      break;
-    }
-
-    /* 3. PANEL TOP CLIPPING: Skip lines where the highest pixel breaches the
-     * absolute top of the panel */
-    if (cur_line_y + (float)font->ascent > panel_top) {
-      char_idx++;
-      if (cp == '\n') {
-        line_idx++;
-        draw_x = cx;
-      }
-      continue;
-    }
-
-    bool is_cursor = (char_idx == te->buf.pt);
-    bool in_region =
-        has_region && char_idx >= region_lo && char_idx < region_hi;
-
-    float char_width =
-        (cp == '\t') ? space_w * 4.0f : character_width(font, cp);
-    float acw = (cp == '\n') ? space_w : char_width;
-
-    float box_y = cur_line_y - (float)font->descent * 2.0f;
-    float box_h = lh;
-
-    if (cp == '\n') {
-      if (in_region) {
-        float ext_width = (cx + cw) - draw_x;
-        if (ext_width > 0) {
-          Color region_bg = {CT.accent.r, CT.accent.g, CT.accent.b, 0.25f};
-          exQuad2D(
-              (vec2){draw_x, cur_line_y - lh + ((float)font->descent * 3.4f)},
-              (vec2){ext_width, lh}, (vec4){1, 1, 1, 1}, 0.0f, region_bg,
-              region_bg);
-        }
-      }
-
-      if (is_cursor && cursor_visible) {
-        exQuad2D((vec2){draw_x, box_y}, (vec2){acw, box_h}, (vec4){2, 2, 2, 2},
-                 0.0f, CT.accent, CT.accent);
-      }
-      line_idx++;
-      draw_x = cx;
-      char_idx++;
-      continue;
-    }
-
-    if (in_region) {
-      Color region_bg = {CT.accent.r, CT.accent.g, CT.accent.b, 0.25f};
-      exQuad2D((vec2){draw_x, box_y}, (vec2){acw, box_h}, (vec4){1, 1, 1, 1},
-               0.0f, region_bg, region_bg);
-    }
-
-    if (is_cursor && cursor_visible) {
-      exQuad2D((vec2){draw_x, box_y}, (vec2){acw, box_h}, (vec4){2, 2, 2, 2},
-               0.0f, CT.accent, CT.accent);
-    }
-
-    Color col = (is_cursor && cursor_visible) ? CT.bg : CT.text;
-    character(font, cp, draw_x, cur_line_y, col);
-    draw_x += acw;
-    char_idx++;
-  }
-  rope_iter_destroy(&iter);
-
-  /* Cursor at end of buffer */
-  if (te->buf.pt == total && cursor_visible) {
-    size_t final_line =
-        rope_line_count(rope) > 0 ? rope_line_count(rope) - 1 : 0;
-    float cur_line_y = base_y - (float)final_line * lh;
-    if (cur_line_y + (float)font->ascent >= cy - lh &&
-        cur_line_y + (float)font->ascent <= panel_top) {
-      float box_y = cur_line_y - (float)font->descent * 2.0f;
-      exQuad2D((vec2){draw_x, box_y}, (vec2){space_w, lh}, (vec4){2, 2, 2, 2},
-               0.0f, CT.accent, CT.accent);
-    }
-  }
+static void quad(float x, float y, float w, float h, Color color) {
+  quad2D((vec2){x, y}, (vec2){w, h}, color);
 }
 
-static int32_t s_te_icon_file = -1;
-static int32_t s_te_icon_close = -1;
-static int32_t s_te_icon_save = -1;
+/* A lisp needs very little: what is quoted, what is a remark, what comes right
+ * after a bracket, and what is being defined. */
+typedef struct {
+  bool string, escaped, remark, head, naming;
+  size_t token_end;
+  Color color;
+} Lexer;
+
+/* Not every theme colours code; then it is mixed from what every theme has. */
+static Color set_or(Color color, Color other, float mix) {
+  return color.a > 0.0f ? color : ed_mix(CT.text, other, mix);
+}
+
+static Color lex(Lexer *l, const rope_t *rope, size_t at, uint32_t c,
+                 size_t length) {
+  const Color remark = CT.comment.a > 0.0f ? CT.comment : CT.text_dim;
+  const Color string = set_or(CT.string, CT.success, 0.6f);
+  if (l->remark || l->string) {
+    const Color color = l->remark ? remark : string;
+    if (c == '\n')
+      l->remark = false;
+    if (l->string && !l->escaped && c == '"')
+      l->string = false;
+    l->escaped = l->string && !l->escaped && c == '\\';
+    return color;
+  }
+  if (at < l->token_end)
+    return l->color;
+  if (c == ';' || c == '"') {
+    l->remark = c == ';';
+    l->string = c == '"';
+    return l->remark ? remark : string;
+  }
+  if (!in_symbol(c)) {
+    if (c == '(')
+      l->head = true;
+    return c > ' ' ? CT.text_dim : CT.text;
+  }
+  char word[32];
+  size_t n = 0;
+  l->token_end = at;
+  for (uint32_t next = c; in_symbol(next);
+       next = l->token_end < length ? rope_char_at(rope, l->token_end) : 0) {
+    if (n + 1 < sizeof(word))
+      word[n++] = (char)next;
+    ++l->token_end;
+  }
+  word[n] = '\0';
+  static const char *const forms[] = {
+      "define", "if",   "let",  "let*", "letrec", "lambda", "begin",  "cond",
+      "set!",   "data", "case", "and",  "or",     "when",   "unless", "match",
+      "interactive"};
+  bool form = false;
+  for (size_t i = 0; l->head && i < sizeof(forms) / sizeof(forms[0]); ++i)
+    form |= strcmp(word, forms[i]) == 0;
+  const bool number =
+      (c >= '0' && c <= '9') || (c == '-' && word[1] >= '0' && word[1] <= '9');
+  l->color = form          ? set_or(CT.keyword, CT.accent, 0.8f)
+             : l->naming   ? set_or(CT.function, CT.warning, 0.7f)
+             : number      ? set_or(CT.number, CT.z, 0.6f)
+             : l->head     ? ed_mix(CT.text, CT.accent, 0.35f)
+                           : CT.text;
+  l->naming = form && strcmp(word, "define") == 0;
+  l->head = false;
+  return l->color;
+}
+
+/* The bracket that belongs to the one at point, or -1. */
+static size_t partner(const TextBuffer *b, size_t *here) {
+  const size_t length = buf_len(b);
+  const bool open = b->pt < length && rope_char_at(b->rope, b->pt) == '(';
+  if (!open && (!b->pt || rope_char_at(b->rope, b->pt - 1) != ')'))
+    return (size_t)-1;
+  *here = open ? b->pt : b->pt - 1;
+  int depth = 0;
+  bool string = false;
+  for (size_t at = *here, steps = 0; steps < 8192; ++steps) {
+    const uint32_t c = rope_char_at(b->rope, at);
+    if (c == '"')
+      string = !string;
+    else if (!string && (c == '(' || c == ')'))
+      depth += (c == '(') == open ? 1 : -1;
+    if (!depth)
+      return at;
+    if (open ? ++at >= length : at-- == 0)
+      break;
+  }
+  return (size_t)-1;
+}
+
+void text_area_draw(TextEditorState *te, float x, float y, float w, float h) {
+  te->text_x = x, te->text_y = y, te->text_w = w, te->text_h = h;
+  Font *font = editor.font;
+  if (!font || !te->buf.rope || h < 1.0f)
+    return;
+  const float lh = text_area_line_height();
+  const TextBuffer *b = &te->buf;
+  const size_t length = buf_len(b);
+  const float space = character_width(font, ' ');
+
+  /* Sideways it only goes as far as the cursor needs. */
+  const float cursor = (float)buf_column_at(b, b->pt) * space;
+  te->scroll_x = fmaxf(0.0f, fminf(te->scroll_x, cursor));
+  if (cursor + 2.0f * space > te->scroll_x + w)
+    te->scroll_x = cursor + 2.0f * space - w;
+
+  const bool focused = text_area_focused(te);
+  const double since = glfwGetTime() - te->last_key_time;
+  const bool lit = focused && (since < 0.5 || fmod(since, 1.0) < 0.5);
+  const size_t lo = b->mark_active ? (b->pt < b->mark ? b->pt : b->mark) : 0;
+  const size_t hi = b->mark_active ? (b->pt > b->mark ? b->pt : b->mark) : 0;
+  size_t here = (size_t)-1;
+  const size_t there =
+      te->lisp && focused ? partner(b, &here) : (size_t)-1;
+  if (there == (size_t)-1)
+    here = there;
+
+  ed_clip_push(x - 2.0f, y, w + 4.0f, h);
+  const float left = x - te->scroll_x, top = y + h - (float)font->ascent;
+  const float under = (float)font->descent * 2.0f;
+  Lexer lexer = {0};
+  float at_x = left;
+  size_t line = 0, at = 0;
+  rope_iter_t iter;
+  rope_iter_init(&iter, b->rope, 0);
+  uint32_t c;
+  for (;; ++at) {
+    const bool more = rope_iter_next_char(&iter, &c);
+    const float at_y = top + te->scroll_y - (float)line * lh;
+    if (at_y + (float)font->ascent < y)
+      break;
+    const Color color =
+        more && te->lisp ? lex(&lexer, b->rope, at, c, length) : CT.text;
+    if (at_y - under <= y + h) {
+      const float box = at_y - under;
+      const float advance = !more || c == '\n' ? space
+                            : c == '\t'        ? space * 4.0f
+                                               : character_width(font, c);
+      if (at_x == left && te->bad_line == line + 1)
+        quad(x - 2.0f, box, w + 4.0f, lh, ed_alpha(CT.error, 0.16f));
+      if (at >= te->glow && at < te->glow_end)
+        quad(at_x, box, advance, lh, ed_alpha(CT.accent, 0.22f));
+      if (at >= lo && at < hi)
+        quad(at_x, box, more && c == '\n' ? x + w - at_x : advance, lh,
+                ed_alpha(CT.accent, 0.28f));
+      if (at == here || at == there)
+        quad(at_x, box, advance, lh, ed_alpha(CT.success, 0.35f));
+      const bool on = at == b->pt && lit;
+      if (on)
+        ed_box(at_x, box, advance, lh, 2.0f, CT.accent);
+      if (more && c > ' ')
+        character(font, c, at_x, at_y, on ? CT.bg : color);
+      at_x += advance;
+    }
+    if (!more)
+      break;
+    if (c == '\n') {
+      ++line;
+      at_x = left;
+    }
+  }
+  rope_iter_destroy(&iter);
+  ed_clip_pop();
+}
 
 void text_editor_draw_titlebar(float x, float y, float w, float h, float mx,
                                float my) {
-  TextEditorState *te = &g_text_editor;
+  TextEditorState *te = s_te;
   Font *font = editor.font;
   if (!font || !te->visible)
     return;
 
-  if (s_te_icon_file < 0) {
-    extern VulkanContext context;
-    s_te_icon_file =
-        texture_pool_add_svg(&context, "./assets/icons/File.svg", 16, 16);
-    s_te_icon_close =
-        texture_pool_add_svg(&context, "./assets/icons/Close.svg", 16, 16);
-    s_te_icon_save =
-        texture_pool_add_svg(&context, "./assets/icons/Save.svg", 16, 16);
-  }
-
   float cx = x + TEXT_EDITOR_PAD_X;
   float cy = y + h * 0.5f;
 
-  float icon_draw_size = 14.0f;
-  float icon_y = cy - icon_draw_size * 0.5f - 1.0f;
-
-  Texture2D *tex_file = texture_pool_get(s_te_icon_file);
-  if (tex_file) {
-    texture2D((vec2){cx, icon_y}, (vec2){icon_draw_size, icon_draw_size},
-              tex_file, CT.text_dim);
-    cx += icon_draw_size + 8.0f;
-  }
-
+  const float icon_draw_size = OBS_ICON_SIZE;
+  const float icon_y = cy - icon_draw_size * 0.5f;
+  obs_icon_draw(obs_icon_for_file(te->buf.filename), cx, icon_y, icon_draw_size,
+                CT.text_dim);
+  cx += icon_draw_size + 8.0f;
   if (te->buf.modified) {
-    Texture2D *tex_save = texture_pool_get(s_te_icon_save);
-    if (tex_save) {
-      texture2D((vec2){cx, icon_y}, (vec2){icon_draw_size, icon_draw_size},
-                tex_save, CT.warning);
-      cx += icon_draw_size + 8.0f;
-    }
+    obs_icon_draw(OBS_ICON_SAVE, cx, icon_y, icon_draw_size, CT.warning);
+    cx += icon_draw_size + 8.0f;
   }
 
   char dir_buf[256] = "";
@@ -800,7 +891,7 @@ void text_editor_draw_titlebar(float x, float y, float w, float h, float mx,
 
   float lh = (float)(font->ascent + font->descent);
   size_t total_lines = rope_line_count(te->buf.rope);
-  float visible_h = te->panel_h - TEXT_EDITOR_TITLE_H - TEXT_EDITOR_PAD_Y;
+  float visible_h = te->text_h;
   if (visible_h < lh)
     visible_h = lh;
 
@@ -821,18 +912,14 @@ void text_editor_draw_titlebar(float x, float y, float w, float h, float mx,
   text(font, pct_buf, cx, ty, CT.text_dim);
 
   float close_x = x + w - TEXT_EDITOR_PAD_X - icon_draw_size;
-  float close_y = y + (h - icon_draw_size) * 0.5f - 1.0f;
-
   bool hovered =
       (mx >= close_x - 8.0f && mx <= close_x + icon_draw_size + 8.0f &&
        my >= y && my <= y + h);
-
-  Texture2D *tex_close = texture_pool_get(s_te_icon_close);
-  if (tex_close) {
-    Color close_col = hovered ? CT.error : CT.border;
-    texture2D((vec2){close_x, close_y}, (vec2){icon_draw_size, icon_draw_size},
-              tex_close, close_col);
-  }
+  if (hovered)
+    ed_box(close_x - 4.0f, y + 3.0f, icon_draw_size + 8.0f, h - 6.0f, ED_RADIUS,
+           CT.bg_deep);
+  obs_icon_center(OBS_ICON_CLOSE, close_x, y, icon_draw_size, h,
+                  hovered ? CT.text : CT.text_dim);
 }
 
 void text_editor_render(Font *font) {
@@ -844,7 +931,7 @@ void render_text_editor_panel(Panel *panel, float px, float py, float pw,
                               float ph) {
   if (!editor.font)
     return;
-  TextEditorState *te = &g_text_editor;
+  TextEditorState *te = s_te;
   if (!te->visible)
     return;
 
@@ -861,13 +948,13 @@ void render_text_editor_panel(Panel *panel, float px, float py, float pw,
   cy = py + TEXT_EDITOR_PAD_Y;
   ch = ph - TEXT_EDITOR_TITLE_H - TEXT_EDITOR_PAD_Y;
 
-  te_draw_buffer(editor.font, cx, cy, cw, ch);
+  text_area_draw(te, cx, cy, cw, ch);
 }
 
 /// Input routing
 
 bool text_editor_wants_mouse(double mx, double my) {
-  TextEditorState *te = &g_text_editor;
+  TextEditorState *te = s_te;
   if (!te->visible)
     return false;
   float sh = (float)context.drawExtent.height;
@@ -876,132 +963,92 @@ bool text_editor_wants_mouse(double mx, double my) {
           ry >= te->panel_y && ry <= te->panel_y + te->panel_h);
 }
 
-void text_editor_scroll(double dy) {
-  TextEditorState *te = &g_text_editor;
-  Font *font = editor.font;
-  if (!font || !te->visible)
-    return;
-  float lh = (float)(font->ascent + font->descent);
-  te->scroll_start = te->scroll_y;
-  float scroll_target = te->scroll_y;
+void text_area_scroll(TextEditorState *te, double dy) {
+  const float lh = text_area_line_height();
+  float target = te->scroll_target;
   if (!obs_monad_live_editor_text_editor_wheel_scroll_target(
-          te->scroll_y, (float)dy, lh, &scroll_target)) {
-    fprintf(stderr, "Monad text-editor wheel-scroll policy failed\n");
-    return;
-  }
-  te->scroll_target = scroll_target;
+          te->scroll_target, (float)dy, lh, &target))
+    target = te->scroll_target - (float)dy * lh * 3.0f;
+  /* The last line may come up to the top, but no further. */
+  const float end = (float)(rope_line_count(te->buf.rope) - 1) * lh;
+  te->scroll_start = te->scroll_y;
+  te->scroll_target = fmaxf(0.0f, fminf(target, end));
   te->scroll_t = 0.0f;
 }
 
-size_t te_get_char_at_mouse(double mx, double my) {
-  TextEditorState *te = &g_text_editor;
-  float sh = (float)context.drawExtent.height;
-  float ry = sh - (float)my;
+void text_editor_scroll(double dy) {
+  if (g_text_editor.visible)
+    text_area_scroll(&g_text_editor, dy);
+}
 
-  float cx = te->panel_x + TEXT_EDITOR_PAD_X;
-  float cy = te->panel_y + TEXT_EDITOR_PAD_Y;
-  float ch = te->panel_h - TEXT_EDITOR_TITLE_H - TEXT_EDITOR_PAD_Y;
-  float line_top = cy + ch;
-
-  Font *font = editor.font;
-  if (!font)
-    return (size_t)-1;
-  float lh = (float)(font->ascent + font->descent);
-  float base_y = line_top - (float)font->ascent + te->scroll_y;
-
-  float diff_y = base_y + (float)font->descent - ry;
-  int clicked_line = (int)floorf(diff_y / lh);
-  if (clicked_line < 0)
-    clicked_line = 0;
-
-  size_t current_line = 0;
-  size_t char_idx = 0;
-  float draw_x = cx;
-
-  float space_w = character_width(font, ' ');
-  if (space_w <= 0.0f)
-    space_w = (float)font->ascent;
-
-  rope_iter_t iter;
-  rope_iter_init(&iter, te->buf.rope, 0);
-  uint32_t cp;
-  size_t best_idx = buf_len(&te->buf);
-
-  while (rope_iter_next_char(&iter, &cp)) {
-    if (current_line == (size_t)clicked_line) {
-      float char_width =
-          (cp == '\t') ? space_w * 4.0f : character_width(font, cp);
-      float acw = (cp == '\n') ? space_w : char_width;
-
-      if (mx >= draw_x && mx <= draw_x + acw * 0.5f) {
-        best_idx = char_idx;
-        break;
-      } else if (mx > draw_x + acw * 0.5f && mx <= draw_x + acw) {
-        best_idx = char_idx + 1;
-        if (cp == '\n')
-          best_idx = char_idx;
-        break;
-      }
-      draw_x += acw;
-      if (cp == '\n') {
-        best_idx = char_idx;
-        break;
-      }
-    } else if (current_line > (size_t)clicked_line) {
+/* The character under a point, or the nearest on its line. */
+static size_t char_at(const TextEditorState *te, float x, float y) {
+  const TextBuffer *b = &te->buf;
+  const float down = te->text_y + te->text_h + te->scroll_y - y;
+  const size_t lines = rope_line_count(b->rope);
+  size_t line = down > 0.0f ? (size_t)(down / text_area_line_height()) : 0;
+  if (line >= lines)
+    line = lines ? lines - 1 : 0;
+  size_t at = rope_line_to_char(b->rope, line);
+  const size_t end = buf_line_end(b, at);
+  float from = te->text_x - te->scroll_x;
+  for (; at < end; ++at) {
+    const uint32_t c = rope_char_at(b->rope, at);
+    const float advance = c == '\t' ? character_width(editor.font, ' ') * 4.0f
+                                    : character_width(editor.font, c);
+    if (x < from + advance * 0.5f)
       break;
-    }
-
-    char_idx++;
-    if (cp == '\n')
-      current_line++;
+    from += advance;
   }
-  rope_iter_destroy(&iter);
-  return best_idx;
+  return at;
+}
+
+bool text_area_press(TextEditorState *te, bool down, float x, float y) {
+  const bool inside = editor.font && x >= te->text_x - 6.0f &&
+                      x <= te->text_x + te->text_w + 6.0f &&
+                      y >= te->text_y && y <= te->text_y + te->text_h;
+  if (down && !inside)
+    return false;
+  int action = 0;
+  bool selecting = te->selecting;
+  if (!obs_monad_live_editor_text_pointer_transition(
+          te->selecting, down, !down, inside, &action, &selecting)) {
+    /* Without its policy a press still puts the cursor somewhere. */
+    action = down;
+    selecting = down;
+  }
+  if (action == 1) {
+    const size_t at = char_at(te, x, y);
+    text_area_focus(te);
+    te->buf.pt = te->buf.mark = at;
+    te->buf.mark_active = true;
+  }
+  te->selecting = selecting;
+  /* A plain click selects nothing. */
+  if (!selecting && te->buf.mark == te->buf.pt)
+    te->buf.mark_active = false;
+  return true;
 }
 
 void text_editor_mouse_button(int button, int action, double mx, double my) {
-  TextEditorState *te = &g_text_editor;
-  if (!te->visible)
-    return;
+  if (g_text_editor.visible && button == GLFW_MOUSE_BUTTON_LEFT &&
+      (action == GLFW_PRESS || g_text_editor.selecting))
+    (void)text_area_press(&g_text_editor, action == GLFW_PRESS, (float)mx,
+                          (float)context.drawExtent.height - (float)my);
+}
 
-  if (button == GLFW_MOUSE_BUTTON_LEFT) {
-    if (action == GLFW_PRESS) {
-      size_t idx = te_get_char_at_mouse(mx, my);
-      const bool valid_position = idx != (size_t)-1 && idx <= buf_len(&te->buf);
-      int pointer_action = 0;
-      bool selecting = s_te_selecting;
-      if (!obs_monad_live_editor_text_pointer_transition(
-              s_te_selecting, true, false, valid_position, &pointer_action,
-              &selecting)) {
-        fprintf(stderr, "Monad text pointer press policy failed\n");
-        return;
-      }
-      if (pointer_action == 1) {
-        te->buf.pt = idx;
-        te->buf.mark = idx;
-        te->buf.mark_active = true;
-        te->last_key_time = glfwGetTime();
-        te_scroll_to_cursor();
-      }
-      s_te_selecting = selecting;
-    } else if (action == GLFW_RELEASE) {
-      int pointer_action = 0;
-      bool selecting = s_te_selecting;
-      if (!obs_monad_live_editor_text_pointer_transition(
-              s_te_selecting, false, true, false, &pointer_action,
-              &selecting)) {
-        fprintf(stderr, "Monad text pointer release policy failed\n");
-        return;
-      }
-      s_te_selecting = selecting;
-    }
-  }
+static bool in_string(const TextBuffer *b) {
+  Lexer l = {0};
+  const size_t length = buf_len(b);
+  for (size_t at = 0; at < b->pt; ++at)
+    (void)lex(&l, b->rope, at, rope_char_at(b->rope, at), length);
+  return l.string || l.remark;
 }
 
 /// Self-insert (called by keychords text-input callback)
 
 void self_insert_char(uint32_t codepoint) {
-  TextBuffer *b = &g_text_editor.buf;
+  TextBuffer *b = &s_te->buf;
   char utf8[4];
   size_t byte_count;
   if (codepoint <= 0x7f) {
@@ -1026,26 +1073,40 @@ void self_insert_char(uint32_t codepoint) {
   } else {
     return;
   }
+  /* Brackets and quotes come in pairs, so what is being typed stays whole and
+   * can run at any moment. */
+  if (s_te->lisp && !b->mark_active) {
+    const uint32_t next =
+        b->pt < buf_len(b) ? rope_char_at(b->rope, b->pt) : 0;
+    if ((codepoint == ')' || codepoint == '"') && next == codepoint) {
+      ++b->pt;
+      byte_count = 0;
+    } else if ((codepoint == '(' || codepoint == '"') && !in_string(b)) {
+      buf_insert(b, codepoint == '(' ? "()" : "\"\"", 2);
+      --b->pt;
+      byte_count = 0;
+    }
+  }
   buf_insert(b, utf8, byte_count);
-  g_text_editor.last_key_time = glfwGetTime();
+  s_te->last_key_time = glfwGetTime();
   te_scroll_to_cursor();
 }
 
 /// Movement
 
 void forward_char(void) {
-  TextBuffer *b = &g_text_editor.buf;
+  TextBuffer *b = &s_te->buf;
   if (b->pt < buf_len(b))
     b->pt++;
-  g_text_editor.last_key_time = glfwGetTime();
+  s_te->last_key_time = glfwGetTime();
   te_scroll_to_cursor();
 }
 
 void backward_char(void) {
-  TextBuffer *b = &g_text_editor.buf;
+  TextBuffer *b = &s_te->buf;
   if (b->pt > 0)
     b->pt--;
-  g_text_editor.last_key_time = glfwGetTime();
+  s_te->last_key_time = glfwGetTime();
   te_scroll_to_cursor();
 }
 
@@ -1056,7 +1117,7 @@ static bool te_is_word_char(uint32_t cp) {
 }
 
 void forward_word(void) {
-  TextBuffer *b = &g_text_editor.buf;
+  TextBuffer *b = &s_te->buf;
   size_t len = buf_len(b);
   /* Skip non-word */
   while (b->pt < len && !te_is_word_char(rope_char_at(b->rope, b->pt)))
@@ -1064,12 +1125,12 @@ void forward_word(void) {
   /* Skip word */
   while (b->pt < len && te_is_word_char(rope_char_at(b->rope, b->pt)))
     b->pt++;
-  g_text_editor.last_key_time = glfwGetTime();
+  s_te->last_key_time = glfwGetTime();
   te_scroll_to_cursor();
 }
 
 void backward_word(void) {
-  TextBuffer *b = &g_text_editor.buf;
+  TextBuffer *b = &s_te->buf;
   if (b->pt == 0)
     return;
   b->pt--;
@@ -1077,26 +1138,26 @@ void backward_word(void) {
     b->pt--;
   while (b->pt > 0 && te_is_word_char(rope_char_at(b->rope, b->pt - 1)))
     b->pt--;
-  g_text_editor.last_key_time = glfwGetTime();
+  s_te->last_key_time = glfwGetTime();
   te_scroll_to_cursor();
 }
 
 void beginning_of_line(void) {
-  TextBuffer *b = &g_text_editor.buf;
+  TextBuffer *b = &s_te->buf;
   b->pt = buf_line_start(b, b->pt);
-  g_text_editor.last_key_time = glfwGetTime();
+  s_te->last_key_time = glfwGetTime();
   te_scroll_to_cursor();
 }
 
 void end_of_line(void) {
-  TextBuffer *b = &g_text_editor.buf;
+  TextBuffer *b = &s_te->buf;
   b->pt = buf_line_end(b, b->pt);
-  g_text_editor.last_key_time = glfwGetTime();
+  s_te->last_key_time = glfwGetTime();
   te_scroll_to_cursor();
 }
 
 void next_line(void) {
-  TextBuffer *b = &g_text_editor.buf;
+  TextBuffer *b = &s_te->buf;
   size_t col = buf_column_at(b, b->pt);
   size_t eol = buf_line_end(b, b->pt);
   size_t len = buf_len(b);
@@ -1106,12 +1167,12 @@ void next_line(void) {
   size_t next_end = buf_line_end(b, next_start);
   size_t next_len = next_end - next_start;
   b->pt = next_start + (col < next_len ? col : next_len);
-  g_text_editor.last_key_time = glfwGetTime();
+  s_te->last_key_time = glfwGetTime();
   te_scroll_to_cursor();
 }
 
 void previous_line(void) {
-  TextBuffer *b = &g_text_editor.buf;
+  TextBuffer *b = &s_te->buf;
   size_t col = buf_column_at(b, b->pt);
   size_t sol = buf_line_start(b, b->pt);
   if (sol == 0)
@@ -1120,44 +1181,49 @@ void previous_line(void) {
   size_t prev_start = buf_line_start(b, prev_end);
   size_t prev_len = prev_end - prev_start;
   b->pt = prev_start + (col < prev_len ? col : prev_len);
-  g_text_editor.last_key_time = glfwGetTime();
+  s_te->last_key_time = glfwGetTime();
   te_scroll_to_cursor();
 }
 
 void beginning_of_buffer(void) {
-  g_text_editor.buf.pt = 0;
-  g_text_editor.last_key_time = glfwGetTime();
+  s_te->buf.pt = 0;
+  s_te->last_key_time = glfwGetTime();
   te_scroll_to_cursor();
 }
 
 void end_of_buffer(void) {
-  g_text_editor.buf.pt = buf_len(&g_text_editor.buf);
-  g_text_editor.last_key_time = glfwGetTime();
+  s_te->buf.pt = buf_len(&s_te->buf);
+  s_te->last_key_time = glfwGetTime();
   te_scroll_to_cursor();
 }
 
 /// Deletion
 
 void delete_char(void) {
-  TextBuffer *b = &g_text_editor.buf;
+  TextBuffer *b = &s_te->buf;
   if (b->pt < buf_len(b))
     buf_delete(b, b->pt, 1);
-  g_text_editor.last_key_time = glfwGetTime();
+  s_te->last_key_time = glfwGetTime();
   te_scroll_to_cursor();
 }
 
 void backward_delete_char(void) {
-  TextBuffer *b = &g_text_editor.buf;
+  TextBuffer *b = &s_te->buf;
   if (b->pt > 0) {
     b->pt--;
-    buf_delete(b, b->pt, 1);
+    const uint32_t c = rope_char_at(b->rope, b->pt);
+    const uint32_t next =
+        b->pt + 1 < buf_len(b) ? rope_char_at(b->rope, b->pt + 1) : 0;
+    const bool pair = s_te->lisp && ((c == '(' && next == ')') ||
+                                     (c == '"' && next == '"'));
+    buf_delete(b, b->pt, pair ? 2 : 1);
   }
-  g_text_editor.last_key_time = glfwGetTime();
+  s_te->last_key_time = glfwGetTime();
   te_scroll_to_cursor();
 }
 
 void kill_line(void) {
-  TextBuffer *b = &g_text_editor.buf;
+  TextBuffer *b = &s_te->buf;
   size_t eol = buf_line_end(b, b->pt);
   size_t len = buf_len(b);
 
@@ -1171,12 +1237,12 @@ void kill_line(void) {
       return;
     buf_delete(b, b->pt, count);
   }
-  g_text_editor.last_key_time = glfwGetTime();
+  s_te->last_key_time = glfwGetTime();
   te_scroll_to_cursor();
 }
 
 void kill_word(void) {
-  TextBuffer *b = &g_text_editor.buf;
+  TextBuffer *b = &s_te->buf;
   size_t start = b->pt;
   forward_word();
   size_t count = b->pt - start;
@@ -1192,7 +1258,7 @@ void kill_word(void) {
 }
 
 void backward_kill_word(void) {
-  TextBuffer *b = &g_text_editor.buf;
+  TextBuffer *b = &s_te->buf;
   size_t end = b->pt;
   backward_word();
   size_t count = end - b->pt;
@@ -1207,34 +1273,91 @@ void backward_kill_word(void) {
 void yank(void) {
   if (!s_kill_ring || s_kill_ring_len == 0)
     return;
-  TextBuffer *b = &g_text_editor.buf;
+  TextBuffer *b = &s_te->buf;
   buf_insert(b, s_kill_ring, s_kill_ring_len);
-  g_text_editor.last_key_time = glfwGetTime();
+  s_te->last_key_time = glfwGetTime();
   te_scroll_to_cursor();
+}
+
+/// Lines
+
+/* Two in from the bracket a line is inside of. */
+static size_t indent_of(const TextBuffer *b, size_t line_start) {
+  bool string = false;
+  int depth = 0;
+  for (size_t at = line_start; at-- > 0;) {
+    const uint32_t c = rope_char_at(b->rope, at);
+    if (c == '"')
+      string = !string;
+    else if (!string && c == ')')
+      ++depth;
+    else if (!string && c == '(' && depth-- == 0)
+      return buf_column_at(b, at) + 2;
+  }
+  return 0;
+}
+
+static void insert_spaces(TextBuffer *b, size_t count) {
+  static const char spaces[] = "                                "
+                               "                                ";
+  if (count > sizeof(spaces) - 1)
+    count = sizeof(spaces) - 1;
+  buf_insert(b, spaces, count);
+}
+
+void text_newline(void) {
+  TextBuffer *b = &s_te->buf;
+  const size_t indent = s_te->lisp ? indent_of(b, b->pt) : 0;
+  buf_insert(b, "\n", 1);
+  insert_spaces(b, indent);
+  s_te->last_key_time = glfwGetTime();
+  te_scroll_to_cursor();
+}
+
+void text_indent(void) {
+  TextBuffer *b = &s_te->buf;
+  if (!s_te->lisp) {
+    insert_spaces(b, 4);
+    return;
+  }
+  const size_t start = buf_line_start(b, b->pt), length = buf_len(b);
+  size_t text = start;
+  while (text < length && rope_char_at(b->rope, text) == ' ')
+    ++text;
+  const size_t want = indent_of(b, start), have = text - start;
+  if (want != have) {
+    const size_t into = b->pt > text ? b->pt - text : 0;
+    buf_delete(b, start, have);
+    b->pt = start;
+    insert_spaces(b, want);
+    b->pt += into;
+  } else if (b->pt < text)
+    b->pt = text;
+  s_te->last_key_time = glfwGetTime();
 }
 
 /// Mark / region
 
 void set_mark(void) {
-  TextBuffer *b = &g_text_editor.buf;
+  TextBuffer *b = &s_te->buf;
   b->mark = b->pt;
   b->mark_active = true;
-  g_text_editor.last_key_time = glfwGetTime();
+  s_te->last_key_time = glfwGetTime();
 }
 
 void exchange_point_and_mark(void) {
-  TextBuffer *b = &g_text_editor.buf;
+  TextBuffer *b = &s_te->buf;
   if (!b->mark_active)
     return;
   size_t tmp = b->pt;
   b->pt = b->mark;
   b->mark = tmp;
-  g_text_editor.last_key_time = glfwGetTime();
+  s_te->last_key_time = glfwGetTime();
   te_scroll_to_cursor();
 }
 
 void kill_region(void) {
-  TextBuffer *b = &g_text_editor.buf;
+  TextBuffer *b = &s_te->buf;
   if (!b->mark_active)
     return;
   size_t lo = b->pt < b->mark ? b->pt : b->mark;
@@ -1252,7 +1375,7 @@ void kill_region(void) {
 }
 
 void kill_region_save(void) {
-  TextBuffer *b = &g_text_editor.buf;
+  TextBuffer *b = &s_te->buf;
   if (!b->mark_active)
     return;
   size_t lo = b->pt < b->mark ? b->pt : b->mark;
@@ -1270,19 +1393,16 @@ void kill_region_save(void) {
 /// Misc
 
 void recenter(void) {
-  TextEditorState *te = &g_text_editor;
+  TextEditorState *te = s_te;
   Font *font = editor.font;
   if (!font)
     return;
-
-  te->panel_h = editor.panels[PANEL_BOTTOM].size;
 
   float lh = (float)(font->ascent + font->descent);
   size_t line = rope_char_to_line(te->buf.rope, te->buf.pt);
   float cursor_py = (float)line * lh;
 
-  /* Match exact rendering height (ch) which subtracts PAD_Y only once */
-  float visible_h = te->panel_h - TEXT_EDITOR_TITLE_H - TEXT_EDITOR_PAD_Y;
+  float visible_h = te->text_h;
   if (visible_h < lh)
     visible_h = lh;
 
@@ -1296,22 +1416,22 @@ void recenter(void) {
 }
 
 void scroll_up_command(void) {
-  TextEditorState *te = &g_text_editor;
+  TextEditorState *te = s_te;
   Font *font = editor.font;
   if (!font)
     return;
-  float page = te->panel_h - TEXT_EDITOR_TITLE_H;
+  float page = te->text_h;
   te->scroll_start = te->scroll_y;
   te->scroll_target = te->scroll_y + page;
   te->scroll_t = 0.0f;
 }
 
 void scroll_down_command(void) {
-  TextEditorState *te = &g_text_editor;
+  TextEditorState *te = s_te;
   Font *font = editor.font;
   if (!font)
     return;
-  float page = te->panel_h - TEXT_EDITOR_TITLE_H;
+  float page = te->text_h;
   te->scroll_start = te->scroll_y;
   te->scroll_target = te->scroll_y - page;
   if (te->scroll_target < 0.0f)
@@ -1320,7 +1440,11 @@ void scroll_down_command(void) {
 }
 
 void save_buffer(void) {
-  TextBuffer *b = &g_text_editor.buf;
+  if (s_te->save) {
+    s_te->save();
+    return;
+  }
+  TextBuffer *b = &s_te->buf;
   if (!b->filepath[0] || b->read_only)
     return;
   FILE *f = fopen(b->filepath, "wb");
@@ -1334,7 +1458,12 @@ void save_buffer(void) {
   }
   fclose(f);
   b->modified = false;
-  s_undo_save_point = s_undo_top;
+  s_te->undo_saved = s_te->undo_top;
 }
 
-void kill_buffer(void) { text_editor_close(); }
+void kill_buffer(void) {
+  if (s_te->quit)
+    s_te->quit();
+  else
+    text_editor_close();
+}

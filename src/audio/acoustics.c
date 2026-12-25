@@ -15,24 +15,25 @@ static float blend(float a, float b, float t) { return a * powf(b / a, t); }
 
 static ObsMatter blend_matter(ObsMatter a, ObsMatter b, float t) {
     return (ObsMatter){blend(a.density, b.density, t), blend(a.young, b.young, t),
-                       blend(a.loss, b.loss, t), mix(a.grit, b.grit, t)};
+                       blend(a.loss, b.loss, t), mix(a.grit, b.grit, t),
+                       blend(a.crack, b.crack, t)};
 }
 
 /// Matter
 
 /* Metals show their identity in the colour of their reflection. */
 static const struct { float color[3]; ObsMatter matter; } METALS[] = {
-    {{0.56f, 0.57f, 0.58f}, {7850, 205 * GPA, 0.0006f, 0}}, /* steel */
-    {{0.91f, 0.92f, 0.92f}, {2700, 70 * GPA, 0.0004f, 0}},  /* aluminium */
-    {{0.95f, 0.93f, 0.88f}, {10500, 80 * GPA, 0.0012f, 0}}, /* silver */
-    {{1.00f, 0.77f, 0.34f}, {19300, 79 * GPA, 0.0030f, 0}}, /* gold */
-    {{0.95f, 0.64f, 0.54f}, {8960, 120 * GPA, 0.0020f, 0}}, /* copper */
-    {{0.89f, 0.79f, 0.43f}, {8500, 103 * GPA, 0.0009f, 0}}, /* brass */
-    {{0.54f, 0.50f, 0.45f}, {4500, 112 * GPA, 0.0010f, 0}}, /* titanium */
+    {{0.56f, 0.57f, 0.58f}, {7850, 205 * GPA, 0.0006f, 0, 20000}}, /* steel */
+    {{0.91f, 0.92f, 0.92f}, {2700, 70 * GPA, 0.0004f, 0, 9000}},  /* aluminium */
+    {{0.95f, 0.93f, 0.88f}, {10500, 80 * GPA, 0.0012f, 0, 14000}}, /* silver */
+    {{1.00f, 0.77f, 0.34f}, {19300, 79 * GPA, 0.0030f, 0, 16000}}, /* gold */
+    {{0.95f, 0.64f, 0.54f}, {8960, 120 * GPA, 0.0020f, 0, 18000}}, /* copper */
+    {{0.89f, 0.79f, 0.43f}, {8500, 103 * GPA, 0.0009f, 0, 15000}}, /* brass */
+    {{0.54f, 0.50f, 0.45f}, {4500, 112 * GPA, 0.0010f, 0, 17000}}, /* titanium */
 };
 
 static ObsMatter metal(const float color[3]) {
-    float total = 0.0f, density = 0.0f, young = 0.0f, loss = 0.0f;
+    float total = 0.0f, density = 0.0f, young = 0.0f, loss = 0.0f, crack = 0.0f;
     for (size_t i = 0; i < sizeof(METALS) / sizeof(METALS[0]); ++i) {
         float away = 1.0e-4f;
         for (int c = 0; c < 3; ++c)
@@ -42,35 +43,36 @@ static ObsMatter metal(const float color[3]) {
         density += w * logf(METALS[i].matter.density);
         young += w * logf(METALS[i].matter.young);
         loss += w * logf(METALS[i].matter.loss);
+        crack += w * logf(METALS[i].matter.crack);
     }
     return (ObsMatter){expf(density / total), expf(young / total),
-                       expf(loss / total), 0.0f};
+                       expf(loss / total), 0.0f, expf(crack / total)};
 }
 
 /* Denser glass bends light more: from water through window to flint. */
 static ObsMatter clear(float ior) {
-    const ObsMatter light = {1180, 3 * GPA, 0.040f, 0};     /* acrylic, resin */
-    const ObsMatter window = {2500, 70 * GPA, 0.0018f, 0};
-    const ObsMatter crystal = {3900, 58 * GPA, 0.0007f, 0}; /* leaded, rings on */
+    const ObsMatter light = {1180, 3 * GPA, 0.040f, 0, 400};     /* acrylic, resin */
+    const ObsMatter window = {2500, 70 * GPA, 0.0018f, 0, 30};
+    const ObsMatter crystal = {3900, 58 * GPA, 0.0007f, 0, 25}; /* leaded, rings on */
     if (ior < 1.50f) return blend_matter(light, window, limit((ior - 1.40f) / 0.10f, 0, 1));
     return blend_matter(window, crystal, limit((ior - 1.52f) / 0.25f, 0, 1));
 }
 
 static const ObsMatter OPAQUE[OBS_SURFACE_COUNT] = {
-    [OBS_SURFACE_STONE] = {2500, 45 * GPA, 0.008f, 0.5f},
-    [OBS_SURFACE_WOOD] = {620, 11 * GPA, 0.018f, 0.4f},
-    [OBS_SURFACE_GRASS] = {1300, 0.02f * GPA, 0.35f, 0.9f},
-    [OBS_SURFACE_METAL] = {7850, 205 * GPA, 0.0010f, 0.2f},
-    [OBS_SURFACE_GLASS] = {2500, 70 * GPA, 0.0018f, 0.1f},
-    [OBS_SURFACE_CARPET] = {300, 0.01f * GPA, 0.40f, 0.8f},
-    [OBS_SURFACE_GRAVEL] = {1700, 0.3f * GPA, 0.20f, 1.0f},
-    [OBS_SURFACE_WATER] = {1000, 0.05f * GPA, 0.30f, 0.0f},
+    [OBS_SURFACE_STONE] = {2500, 45 * GPA, 0.008f, 0.5f, 300},
+    [OBS_SURFACE_WOOD] = {620, 11 * GPA, 0.018f, 0.4f, 900},
+    [OBS_SURFACE_GRASS] = {1300, 0.02f * GPA, 0.35f, 0.9f, 2000},
+    [OBS_SURFACE_METAL] = {7850, 205 * GPA, 0.0010f, 0.2f, 18000},
+    [OBS_SURFACE_GLASS] = {2500, 70 * GPA, 0.0018f, 0.1f, 30},
+    [OBS_SURFACE_CARPET] = {300, 0.01f * GPA, 0.40f, 0.8f, 8000},
+    [OBS_SURFACE_GRAVEL] = {1700, 0.3f * GPA, 0.20f, 1.0f, 100},
+    [OBS_SURFACE_WATER] = {1000, 0.05f * GPA, 0.30f, 0.0f, 100},
 };
 
 /* Nobody said what it is, so judge as people do: warm brown is timber, gloss
  * is glaze, and anything pale and dull is plaster or stone. */
 static ObsMatter guess(const ObsPbr *p) {
-    const ObsMatter glazed = {2350, 60 * GPA, 0.0030f, 0.1f};
+    const ObsMatter glazed = {2350, 60 * GPA, 0.0030f, 0.1f, 55};
     const float *c = p->color;
     const float light = (c[0] + c[1] + c[2]) / 3.0f;
     const float warm = limit((c[0] - 1.35f * c[2]) / fmaxf(c[0], 0.01f) * 2.2f, 0, 1) *
@@ -105,6 +107,26 @@ float obs_body_mass(const ObsBody *b) {
     for (int a = 0; a < 3; ++a)
         inner *= b->wall > 0.0f ? limit(1.0f - 2.0f * b->wall / b->size[a], 0, 1) : 0.0f;
     return fmaxf(b->matter.density * volume * (1.0f - inner), 1.0e-4f);
+}
+
+float obs_body_toughness(const ObsBody *b) {
+    const float x = b->size[0], y = b->size[1], z = b->size[2];
+    return b->matter.crack * 2.0f * (x * y + y * z + z * x);
+}
+
+float obs_body_strength(const ObsBody *b, float toughness) {
+    float s[3] = {fabsf(b->size[0]), fabsf(b->size[1]), fabsf(b->size[2])};
+    for (int i = 0; i < 2; ++i)
+        for (int k = 0; k < 2; ++k)
+            if (s[k] < s[k + 1]) { const float t = s[k]; s[k] = s[k + 1]; s[k + 1] = t; }
+    const float thin = fmaxf(s[2], 0.0005f), young = b->matter.young;
+    const float wall = b->wall > 0.0f ? b->wall * 2.0f : thin;
+    /* Metres it gives way for each newton: squeezed, or bent between its ends. */
+    const float squeezed = 1.0f / (young * wall);
+    const float bent = thin < 0.2f * s[1]
+        ? s[0] * s[0] * s[0] / (4.0f * young * s[1] * thin * thin * thin) : 0.0f;
+    /* A slow crack needs less than a blow, most of which goes elsewhere. */
+    return sqrtf(2.0f * 0.2f * toughness / (squeezed + bent));
 }
 
 /* Candidates for an ear: at most one mode per band of pitch, lowest first. */
@@ -153,18 +175,17 @@ uint32_t obs_body_modes(const ObsBody *body, const ObsAir *air,
         const float base = PI / (2.0f * sqrtf(12.0f)) * speed * skin;
         float last = 0.0f;
         for (int step = 0; step < 400 && count < OBS_BODY_MODES; ++step) {
+            /* Skip over what one ear cannot tell apart. */
+            const float least = count ? modes[count - 1].hz * 1.30f : 0.0f;
             float best = INFINITY;
             for (int m = 1; m <= 24; ++m)
                 for (int n = 1; n <= 24; ++n) {
                     const float k = (float)(m * m) / (a * a) + (float)(n * n) / (b * b);
-                    if (k > last * 1.0001f && k < best) best = k;
+                    if (k > last * 1.0001f && k < best && base * k >= least) best = k;
                 }
-            if (!isfinite(best)) break;
             last = best;
-            /* Skip over what one ear cannot tell apart. */
             const float hz = base * best;
-            const float gap = count ? 1.30f : 0.0f;
-            if (count && hz < modes[count - 1].hz * gap) continue;
+            if (!isfinite(best) || hz > 15000.0f) break;
             count = gather(hz, 1.0f / (1.0f + 0.22f * (float)count), count, modes);
         }
         if (!count) modes[count++] = (ObsMode){.hz = 9000.0f, .level = 1.0f};

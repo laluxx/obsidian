@@ -19,7 +19,7 @@
 #include <sys/stat.h>
 #include <time.h>
 
-#define MAX_BOXES 256
+#define MAX_BOXES 512
 #define MAX_LIGHTS 6
 #define TILE 512u
 #define TILE_METRES 2.0f
@@ -337,6 +337,82 @@ size_t obs_build_box(const float center[3], const float size[3],
       m->texture = texture_pool_get(m->textureIndex);
   }
   return at;
+}
+
+size_t obs_build_lathe(const float (*line)[2], size_t count, uint32_t around) {
+  if (!line || count < 3 || around < 3)
+    return SIZE_MAX;
+  const size_t runs = count - 1, corners = runs * 2 * (around + 1);
+  Vertex *v = calloc(corners, sizeof(*v));
+  uint32_t *index = malloc(runs * around * 6 * sizeof(*index));
+  if (!v || !index) {
+    free(v);
+    free(index);
+    return SIZE_MAX;
+  }
+  Mesh meta = obs_build_mesh_defaults();
+  float along = 0.0f;
+  float (*facing)[2] = malloc(runs * sizeof(*facing));
+  for (size_t i = 0; facing && i < runs; ++i) {
+    const float r = line[i + 1][0] - line[i][0], y = line[i + 1][1] - line[i][1];
+    const float length = fmaxf(hypotf(r, y), 1.0e-9f);
+    facing[i][0] = y / length;
+    facing[i][1] = -r / length;
+  }
+  uint32_t n = 0;
+  for (size_t i = 0; facing && i < runs; ++i) {
+    for (int end = 0; end < 2; ++end) {
+      const size_t at = i + (size_t)end;
+      const size_t other = end ? i + 1 : i - 1; /* wraps to none at the start */
+      float normal[2] = {facing[i][0], facing[i][1]};
+      if (other < runs &&
+          facing[i][0] * facing[other][0] + facing[i][1] * facing[other][1] > 0.766f) {
+        normal[0] += facing[other][0];
+        normal[1] += facing[other][1];
+      }
+      const float length = hypotf(normal[0], normal[1]);
+      for (uint32_t k = 0; k <= around; ++k) {
+        const float a = 6.2831853f * (float)(k % around) / (float)around;
+        Vertex *p = &v[(i * 2 + (size_t)end) * (around + 1) + k];
+        p->pos[0] = line[at][0] * cosf(a);
+        p->pos[1] = line[at][1];
+        p->pos[2] = line[at][0] * sinf(a);
+        p->normal[0] = normal[0] / length * cosf(a);
+        p->normal[1] = normal[1] / length;
+        p->normal[2] = normal[0] / length * sinf(a);
+        glm_vec4_copy((vec4){-sinf(a), 0.0f, cosf(a), 1.0f}, p->tangent);
+        glm_vec4_one(p->color);
+        p->texCoord[0] = (float)k / (float)around;
+        p->texCoord[1] = along + (end ? hypotf(line[i + 1][0] - line[i][0],
+                                               line[i + 1][1] - line[i][1]) : 0.0f);
+        for (int c = 0; c < 3; ++c) {
+          meta.aabbMin[c] = fminf(meta.aabbMin[c], p->pos[c]);
+          meta.aabbMax[c] = fmaxf(meta.aabbMax[c], p->pos[c]);
+        }
+      }
+    }
+    along = v[(i * 2 + 1) * (around + 1)].texCoord[1];
+    for (uint32_t k = 0; k < around; ++k) {
+      const uint32_t a = (uint32_t)(i * 2) * (around + 1) + k, up = a + around + 1;
+      if (line[i][0] > 0.0f) {
+        const uint32_t t[3] = {a, up, a + 1};
+        memcpy(&index[n], t, sizeof(t));
+        n += 3;
+      }
+      if (line[i + 1][0] > 0.0f) {
+        const uint32_t t[3] = {a + 1, up, up + 1};
+        memcpy(&index[n], t, sizeof(t));
+        n += 3;
+      }
+    }
+  }
+  meta.vertexCount = (uint32_t)corners;
+  meta.indexCount = n;
+  const bool ok = facing && obs_renderer_restore_static_mesh(scene, "Turned", &meta, v, index);
+  free(facing);
+  free(v);
+  free(index);
+  return ok ? scene->meshes.count - 1 : SIZE_MAX;
 }
 
 void obs_build_occluder(const float min[3], const float max[3],

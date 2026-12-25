@@ -435,6 +435,7 @@ typedef struct {
   int matcap_mode; /* 0=PBR, 1=studio matcap, 2=view-normal diagnostic */
   bool visible;
   bool wireframe;
+  bool is_text; /* flat letters; `name` is what they say */
   int alpha_mode;
   float alpha_cutoff;
 
@@ -478,6 +479,9 @@ typedef struct {
   float friction;
   float restitution;
   uint32_t physics_body_id;
+  float toughness;   /* J; a harder blow breaks it. 0: nothing ever does */
+  uint32_t broken;   /* number of its break; 0 while whole */
+  uint32_t shard_of; /* the break this is a piece of; UINT32_MAX: put away */
 
   bool outlined; /* traced on screen; the editor marks its selection so */
 } Mesh;
@@ -486,6 +490,10 @@ bool obs_renderer_restore_static_mesh(struct Scene *owner, const char *name,
                                       const Mesh *metadata,
                                       const Vertex *vertices,
                                       const uint32_t *indices);
+/* Fills in where the geometry of `mesh` lives. flushUploadStagingBuffer() when
+ * all of it is there. */
+bool obs_renderer_upload(Mesh *mesh, const Vertex *vertices, uint32_t vertex_count,
+                         const uint32_t *indices, uint32_t index_count);
 bool obs_renderer_rebuild_meshlets(Mesh *mesh, const Vertex *vertices,
                                    uint32_t vertex_count,
                                    const uint32_t *indices,
@@ -563,6 +571,13 @@ void torus(vec3 origin, float major_radius, float minor_radius, int major_segs,
 void vertex_with_normal(vec3 pos, Color color, vec3 normal);
 void vertex(vec3 pos, vec4 color);
 void triangle(vec3 a, vec3 b, vec3 c, Color color);
+/* Flat triangles in the plane z = 0 of `model`, facing +z, for this frame. */
+void obs_triangles_flat(vec2 const *points, size_t count, mat4 model,
+                        const vec4 color);
+/* The same to stay, as an object called `name`; or in place of what the mesh
+ * `existing` was made of, unless that is negative. The index, or -1. */
+int obs_mesh_flat(const char *name, vec2 const *points, size_t count,
+                  mat4 model, const vec4 color, int existing);
 void bone(vec3 start, vec3 end, Color color);
 
 void sort_meshes_by_alpha(Meshes *meshes, vec3 cameraPos);

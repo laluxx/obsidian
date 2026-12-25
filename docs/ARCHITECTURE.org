@@ -198,7 +198,28 @@ without changing the active mode. The single-sample depth resolve remains the
 HZB input; depth resolves use =MAX= to preserve the HZB's conservative
 far-depth reduction. This mutation is not allowed during source publication.
 
+* Breaking, wall text and the authored layer
+
+=src/physics/fracture.c= cuts a closed mesh into Voronoi cells and knows nothing of
+the engine. =src/physics/shatter.c= decides, after each =physics_step()=, whether an
+impact (½μv² against =Mesh.toughness=, in joules) or a resting load breaks
+something, swaps in pooled shard meshes (384 at most) and tells it once through
+=obs_shatter_poll()=. Pieces are cut once per geometry and kept. The sound is
+=obs_foley_shatter()=, on the owner thread and never in the audio callback.
+
+=src/editor/wall_text.c= draws and places text as flat triangles; what =t= does, and
+the defaults, are in =monad/obsidian/interface.mon=.
+
+=src/editor/authored.c= remembers what was changed by hand while editing, field by
+field, and puts it over what scripts write while playing.
+
 * Gizmo picking and glTF transform ownership
+
+A press asks =src/graphics/pick.c= whose pixel is under the pointer. It draws the
+last view again around that pixel with the renderer's own shaders, each writing a
+name instead of a colour. It first brings that frame slot's mesh records up to
+date: a record nobody wrote can make the card hang. Every =Mesh= built by hand must
+set =jointOffset= to -1; 0 means the first joint.
 
 The gizmo recomputes its hover hit against the current pointer, camera matrices,
 selection origin and screen scale on each render frame when no drag is active.

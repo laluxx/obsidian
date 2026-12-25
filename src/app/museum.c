@@ -1,6 +1,8 @@
 /// museum — walkable showcase of the engine's features
 #include "museum.h"
 #include "museum_build.h"
+#include "museum_hall.h"
+#include "shatter.h"
 #include "museum_matter.h"
 #include "museum_panel.h"
 #include "museum_sound.h"
@@ -16,6 +18,7 @@
 #include "physics.h"
 #include "post.h"
 #include "renderer.h"
+#include "authored.h"
 #include "scene.h"
 #include "scene_buffers.h"
 #include "vulkan_setup.h"
@@ -56,7 +59,7 @@
 #define CRATES 10
 #define DOMINOES 26
 #define BARS 8
-#define LAMPS 9
+#define LAMPS 11
 #define LIGHTS 8 /* what the shader takes; the nearest are chosen */
 #define GLOWS 5
 #define LOOK_LIMIT 88.0f
@@ -95,6 +98,8 @@ typedef enum {
   GARAGE, RAISED, PROPS, COALS, PLANT, SKELETONS, FIGURE,
   /* Meadow */
   WIND, LANTERN, SCULPTURE,
+  /* Hall eight: force */
+  ARENA, BOTTLES, CRUSHER, WEIGHTS,
   EXHIBIT_COUNT
 } ExhibitId;
 
@@ -197,6 +202,14 @@ static const Exhibit EXHIBITS[EXHIBIT_COUNT] = {
                  0, GLTF "Lantern.glb", -90.0f, 2.9f, 180},
     [SCULPTURE] = {"Distance field", "Raymarched shapes melting together", 22.0f,
                    -19.0f, 0, 0, NULL, 0, 0, 90},
+    [ARENA] = {"Breaking point", "Throw something: glass, china, timber, stone, and one that never gives",
+               -15.1f, 5.6f, 0, 0, NULL, 0, 0, 270},
+    [BOTTLES] = {"Bottles", "Take one out, carry it, and do not let it fall", -18.9f, -1.3f, 0, 0,
+                 NULL, 0, 0, 90},
+    [CRUSHER] = {"Under pressure", "Four hundred tonnes, applied slowly", -11.35f, -1.3f, 0, 0, NULL,
+               0, 0, 90},
+    [WEIGHTS] = {"How much can it carry", "Six millimetres of glass, twenty kilograms at a time",
+                 -15.6f, 10.9f, 0, 0, NULL, 0, 0, 270},
 };
 
 typedef struct { float position[3]; float reach; } Spot;
@@ -267,6 +280,8 @@ static struct {
   int tune_note;
 
   int32_t sculpture[4];
+  SdfPrimitive sculpture_left[4];
+  float sculpture_shift[4][3], sculpture_size[4][4], sculpture_rough[4];
   float sculpture_at[3], sculpture_clock, melt;
   bool sculpture_moves;
 
@@ -285,6 +300,7 @@ static struct {
   ObsSceneBuffer *home;
   ObsDofSettings lens;
   LightingData light_left;
+  float view[3], view_left[3]; /* angle, near and far */
 
   bool capture, captured, escape_held, focus_held, click_held;
   double cursor[2], wheel;
@@ -324,11 +340,11 @@ static void build_pavilion(void) {
   slab(HALL_WEST - t, HALL_EAST + 0.4f, north, HALL_SOUTH + 0.6f);
   /* West wall, with a doorway into each room of the wing. */
   static const float solid_run[][2] = {
-      {HALL_NORTH - WALL, -24.3f}, {-22.6f, -12.0f}, {-9.6f, HALL_SOUTH}};
-  static const float door[][2] = {{-24.3f, -22.6f}, {-12.0f, -9.6f}};
-  for (int i = 0; i < 3; ++i)
+      {HALL_NORTH - WALL, -24.3f}, {-22.6f, -12.0f}, {-9.6f, -1.2f}, {1.0f, HALL_SOUTH}};
+  static const float door[][2] = {{-24.3f, -22.6f}, {-12.0f, -9.6f}, {-1.2f, 1.0f}};
+  for (int i = 0; i < 4; ++i)
     wall(HALL_WEST - t, 0.0f, solid_run[i][0], HALL_WEST, CEILING, solid_run[i][1]);
-  for (int i = 0; i < 2; ++i)
+  for (int i = 0; i < 3; ++i)
     wall(HALL_WEST - t, 2.8f, door[i][0], HALL_WEST, CEILING, door[i][1]);
   /* North wall, with the way on to the last rooms. */
   wall(HALL_WEST, 0.0f, north, 5.3f, CEILING, HALL_NORTH);
@@ -433,7 +449,8 @@ static float from_building(float x, float z) {
                                 WING_SOUTH + 0.7f);
   const float annex = outside_of(x, z, WING_WEST - 0.4f, HALL_EAST + 1.2f,
                                  ANNEX_NORTH - 0.8f, HALL_NORTH);
-  return fmaxf(fminf(fminf(hall, wing), annex), 0.0f);
+  const float force = obs_hall_outside(x, z) - 0.8f;
+  return fmaxf(fminf(fminf(fminf(hall, wing), annex), force), 0.0f);
 }
 
 static float ground_height(float x, float z) {
@@ -469,7 +486,8 @@ static float grass_cover(float x, float z) {
                                 WING_SOUTH + 0.05f);
   const float annex = outside_of(x, z, WING_WEST - 0.35f, HALL_EAST + 0.45f,
                                  ANNEX_NORTH - 0.35f, HALL_NORTH);
-  float cover = smooth(0.0f, 0.5f, fminf(fminf(hall, wing), annex));
+  const float force = obs_hall_outside(x, z) - 0.05f;
+  float cover = smooth(0.0f, 0.5f, fminf(fminf(fminf(hall, wing), annex), force));
   if (x > HALL_EAST && x < DECK_EAST + 1.0f && z > -9.7f && z < -2.3f)
     cover = 0.0f;
   if (z < HALL_SOUTH + 1.9f && x > -3.2f && x < 4.2f)
@@ -696,6 +714,7 @@ static void paint_chart(int palette) {
     Mesh *m = &scene->meshes.items[museum.chart[i]];
     glm_vec3_copy((float *)PALETTES[palette][i / 7].color, m->baseColorFactor);
     m->metallicFactor = PALETTES[palette][i / 7].metallic;
+    obs_authored_repaint(museum.chart[i]);
     markMeshDirty(&context, (uint32_t)museum.chart[i]);
   }
 }
@@ -854,6 +873,7 @@ static void paint_bars(ObsSurface material) {
     m->roughnessFactor = metal ? 0.22f : glass ? 0.05f : 0.5f;
     m->transmissionFactor = glass ? 0.9f : 0.0f;
     m->thicknessFactor = glass ? 0.03f : 0.0f;
+    obs_authored_repaint(museum.bars[i].mesh);
     markMeshDirty(&context, (uint32_t)museum.bars[i].mesh);
   }
 }
@@ -907,7 +927,8 @@ static const float LAMP_AT[LAMPS][3] = {{-0.6f, 3.15f, -4.4f}, {-1.6f, 3.15f, -1
                                         {-0.6f, 3.15f, -23.2f}, {-15.2f, 3.15f, -13.4f},
                                         {-15.2f, 3.15f, -23.0f}, {-0.6f, 3.15f, -32.4f},
                                         {-0.6f, 3.15f, -40.4f}, {-15.6f, 3.35f, -32.2f},
-                                        {-15.6f, 3.35f, -42.0f}};
+                                        {-15.6f, 3.35f, -42.0f},
+                                        {-14.6f, 2.35f, -0.4f}, {-12.6f, 2.35f, 10.9f}};
 static const float LAMP_COLOR[3] = {1.0f, 0.66f, 0.34f};
 
 static void build_lamps(void) {
@@ -915,8 +936,9 @@ static void build_lamps(void) {
     const float *at = LAMP_AT[i];
     museum.lamps[i] = sphere_at(at, 0.13f, (float[]){0.80f, 0.77f, 0.70f});
     scene->meshes.items[museum.lamps[i]].roughnessFactor = 0.6f;
-    (void)obs_build_box((float[]){at[0], (at[1] + 0.12f + CEILING) / 2, at[2]},
-                        (float[]){0.012f, CEILING - at[1] - 0.12f, 0.012f}, NULL,
+    const float above = i < 9 ? CEILING : 3.0f;
+    (void)obs_build_box((float[]){at[0], (at[1] + 0.12f + above) / 2, at[2]},
+                        (float[]){0.012f, above - at[1] - 0.12f, 0.012f}, NULL,
                         (float[]){0.2f, 0.2f, 0.2f}, 0.6f, OBS_FINISH_PLAIN);
   }
   /* The sound that wanders around hall four. */
@@ -946,6 +968,7 @@ static void paint_lab(void) {
   m->transmissionFactor = museum.lab_glass ? 1.0f : 0.0f;
   m->thicknessFactor = museum.lab_glass ? 0.5f : 0.0f;
   m->ior = 1.5f;
+  obs_authored_repaint(museum.lab);
   markMeshDirty(&context, (uint32_t)museum.lab);
 }
 
@@ -991,7 +1014,7 @@ static void apply_daylight(const struct Daylight *d) {
 }
 
 static void bake_ambient(void) {
-  const ObsSkyGrid grid = {{-23.1f, -0.9f, -46.4f}, 0.25f, {145, 25, 202}};
+  const ObsSkyGrid grid = {{-23.1f, -0.9f, -46.4f}, 0.25f, {145, 34, 238}};
   ObsSkyLight lights[4];
   for (int h = 0; h < 4; ++h) {
     lights[h] = (ObsSkyLight){.sky = {0.9f, 1.0f, 1.1f}};
@@ -1031,6 +1054,8 @@ static void press_variant(int pair) {
   if (instance && obs_gltf_variants_apply(stage->variants, scene, instance,
                                           (uint32_t)(pair % 16))) {
     stage->choice = pair % 16;
+    for (size_t i = 0; i < instance->mesh_count; ++i)
+      obs_authored_repaint(instance->mesh_start_index + i);
     obs_museum_sound_swell(330.0f * (1.0f + 0.25f * (float)(pair % 16)));
   }
 }
@@ -1118,6 +1143,7 @@ static void press_strip(int pair) {
       m->metallicFactor = 1.0f;
       glm_vec4_copy(kept[id][i].tint, m->baseColorFactor);
     }
+    obs_authored_repaint(instance->mesh_start_index + i);
     markMeshDirty(&context, (uint32_t)(instance->mesh_start_index + i));
   }
   stage->choice = peel;
@@ -1237,8 +1263,15 @@ static bool lit_glow(int unused) { (void)unused; return museum.glow_pulse; }
 
 static void press_lab(int what) {
   switch (what) {
-  case 0: museum.lab_roughness = fmaxf(museum.lab_roughness - 0.15f, 0.0f); break;
-  case 1: museum.lab_roughness = fminf(museum.lab_roughness + 0.15f, 1.0f); break;
+  case 0:
+  case 1: /* only that: its colour may have been chosen in the editor */
+    museum.lab_roughness =
+        glm_clamp(museum.lab_roughness + (what ? 0.15f : -0.15f), 0.0f, 1.0f);
+    scene->meshes.items[museum.lab].roughnessFactor =
+        fmaxf(museum.lab_roughness, 0.03f);
+    obs_authored_repaint(museum.lab);
+    markMeshDirty(&context, (uint32_t)museum.lab);
+    return;
   case 2: museum.lab_metal = !museum.lab_metal; museum.lab_glass = false; break;
   case 3: museum.lab_glass = !museum.lab_glass; museum.lab_metal = false; break;
   case 4: museum.lab_color = (museum.lab_color + 1) % 5; break;
@@ -1326,6 +1359,7 @@ static void press_armour(int unused) {
       Mesh *m = &scene->meshes.items[instance->mesh_start_index + i];
       if (m->name && strstr(m->name, "Armour")) {
         m->visible = !museum.bare;
+        obs_authored_repaint(instance->mesh_start_index + i);
         markMeshDirty(&context, (uint32_t)(instance->mesh_start_index + i));
       }
     }
@@ -1498,6 +1532,22 @@ static void build_panels(void) {
         {"Turn", press_spin, lit_spin, FIGURE});
   PANEL(WIND, EXHIBITS[WIND].x, EXHIBITS[WIND].z, 180, {"Still", press_wind, lit_wind, 0},
         {"Breeze", press_wind, lit_wind, 1}, {"Gale", press_wind, lit_wind, 2});
+  PANEL(ARENA, -15.1f, 1.62f, 270, {"Let the big ball go", obs_hall_arena, NULL, 0},
+        {"Whole again", obs_hall_arena, NULL, 1},
+        {"Invincible", obs_hall_arena, obs_hall_arena_lit, 2},
+        {"Throw iron, fast", obs_hall_arena, obs_hall_arena_lit, 3});
+  PANEL(BOTTLES, -17.75f, -1.15f, 90, {"Clear", obs_hall_bottle, NULL, 0},
+        {"Green", obs_hall_bottle, NULL, 1}, {"Amber", obs_hall_bottle, NULL, 2},
+        {"Steel", obs_hall_bottle, NULL, 3});
+  PANEL(CRUSHER, -10.25f, -1.1f, 90, {"Glass", obs_hall_sample, obs_hall_sample_lit, 0},
+        {"Stone", obs_hall_sample, obs_hall_sample_lit, 1},
+        {"Timber", obs_hall_sample, obs_hall_sample_lit, 2},
+        {"Steel", obs_hall_sample, obs_hall_sample_lit, 3},
+        {"Invincible", obs_hall_sample, obs_hall_sample_lit, 4},
+        {"Press", obs_hall_sample, obs_hall_sample_lit, 5});
+  PANEL(WEIGHTS, -16.75f, 10.45f, 270, {"Add 20 kg", obs_hall_weight, NULL, 0},
+        {"New glass", obs_hall_weight, NULL, 1},
+        {"Twice as thick", obs_hall_weight, obs_hall_weight_lit, 2});
   PANEL(LANTERN, 16.1f, -5.0f, 180, {"Light it", press_lamp, lit_lamp, 0});
   PANEL(SCULPTURE, 20.4f, -17.3f, 90, {"Move", press_sculpture, lit_sculpture, 0},
         {"Melt", press_sculpture, NULL, 1},
@@ -1569,13 +1619,26 @@ static void build_garage(void) {
   museum.spots[PROPS].reach = 3.6f;
 }
 
+static void build_arena(void) { obs_hall_exhibit(OBS_HALL_ARENA); }
+static void build_bottles(void) { obs_hall_exhibit(OBS_HALL_BOTTLES); }
+static void build_press(void) { obs_hall_exhibit(OBS_HALL_PRESS); }
+static void build_weights(void) { obs_hall_exhibit(OBS_HALL_WEIGHTS); }
+
 /* Exhibits made here rather than loaded. */
 static void (*const BUILDERS[EXHIBIT_COUNT])(void) = {
     [CHART] = build_material_chart, [LOOSE] = build_playground,
     [DOMINO] = build_dominoes,      [SCULPTURE] = build_sculpture,
     [FLOORS] = build_floors,        [CHIMES] = build_chimes,
     [GLOW] = build_glow,            [LAB] = build_lab,
-    [GARAGE] = build_garage};
+    [GARAGE] = build_garage,        [ARENA] = build_arena,
+    [BOTTLES] = build_bottles,      [CRUSHER] = build_press,
+    [WEIGHTS] = build_weights};
+
+static void see_with(const float view[3]) {
+  camera.fov = view[0];
+  camera.near_plane = view[1];
+  camera.far_plane = view[2];
+}
 
 bool obs_museum_init(void) {
   if (museum.ready)
@@ -1606,6 +1669,7 @@ bool obs_museum_init(void) {
   SceneTree *tree = &scene->tree;
   int32_t first = tree->count;
   build_pavilion();
+  obs_hall_build();
   if (!build_meadow())
     return false;
   build_lamps();
@@ -1648,9 +1712,8 @@ bool obs_museum_init(void) {
 
   camera.active = false; /* the editor's fly camera stays out of the way */
   camera.use_look_at = false;
-  camera.fov = 62.0f;
-  camera.near_plane = 0.04f;
-  camera.far_plane = 400.0f;
+  memcpy(museum.view, (float[]){62.0f, 0.04f, 400.0f}, sizeof(museum.view));
+  see_with(museum.view);
   dofSettings = OBS_DOF_SETTINGS_DEFAULT;
   museum.focus = 1.0f / 6.0f;
   museum.lens_motor = OBS_AUTOFOCUS_DEFAULT;
@@ -1680,12 +1743,15 @@ bool obs_museum_init(void) {
 void obs_museum_shutdown(void) {
   obs_museum_sound_shutdown();
   obs_matter_shutdown();
+  obs_hall_clear();
+  obs_shatter_shutdown();
   obs_character_destroy(museum.visitor);
   museum.visitor = NULL;
   vkDeviceWaitIdle(context.device); /* the last frame may still draw text */
   obs_build_shutdown();
   obs_panel_clear();
   obs_mesh_links_clear(&museum.links);
+  obs_authored_clear();
   for (size_t i = 0; i < EXHIBIT_COUNT; ++i) {
     obs_gltf_variants_close(museum.stages[i].variants);
     museum.stages[i].variants = NULL;
@@ -1791,16 +1857,26 @@ static void throw_ball(const float eye[3], const vec3 aim) {
   Body *b = &museum.bodies[museum.balls + museum.next_ball];
   Mesh *m = &scene->meshes.items[b->mesh];
   museum.next_ball = (museum.next_ball + 1) % BALLS;
+  if (obs_hall_iron() != (m->mass > 2.0f)) {
+    const bool iron = obs_hall_iron();
+    m->mass = iron ? 33.0f : 1.5f; /* what a ball of that size weighs */
+    m->metallicFactor = iron ? 1.0f : 0.0f;
+    glm_vec3_copy(iron ? (vec3){0.28f, 0.28f, 0.30f} : (vec3){0.64f, 0.026f, 0.004f},
+                  m->baseColorFactor);
+  }
   place_body(b->mesh, (float[]){eye[0] + aim[0] * 0.5f, eye[1] + aim[1] * 0.5f - 0.1f,
                                 eye[2] + aim[2] * 0.5f}, 0.0f);
   m->visible = true;
   const float lift = museum.light_gravity ? 0.4f : 1.6f;
-  const float v[3] = {aim[0] * 9.0f, aim[1] * 9.0f + lift, aim[2] * 9.0f};
+  const float fast = obs_hall_iron() ? 24.0f : 9.0f;
+  const float v[3] = {aim[0] * fast, aim[1] * fast + (obs_hall_iron() ? 0.4f : lift),
+                      aim[2] * fast};
+  (void)physics_mesh_set_motion_quality(m, 1); /* it covers its own length in a step */
   physics_mesh_set_velocity(m, false, v);
   memcpy(b->speed, v, sizeof(v));
   b->moving = true;
   b->quiet = 0.0f;
-  obs_museum_sound_throw(9.0f, b->size);
+  obs_museum_sound_throw(fast, b->size);
 }
 
 /* Whatever changes speed faster than gravity can explain has hit something. */
@@ -1917,6 +1993,15 @@ static void add_light(const float at[3], float radius, const float color[3],
   glm_vec4_copy((vec4){color[0], color[1], color[2], power}, p->color);
 }
 
+/* The light a mesh throws, as that mesh was moved, tinted and dimmed. */
+static void light_of(size_t mesh, const float at[3], float radius,
+                     const float color[3], float power) {
+  vec3 place = {at[0], at[1], at[2]}, tint = {color[0], color[1], color[2]};
+  obs_authored_follow(mesh, place, tint, &power);
+  if (power > 0.0f && scene->meshes.items[mesh].visible)
+    add_light(place, radius, tint, power);
+}
+
 static void update_small_lights(float dt) {
   museum.flash *= expf(-14.0f * dt);
   if (museum.flash > 0.01f)
@@ -1930,8 +2015,9 @@ static void update_small_lights(float dt) {
   if (museum.coal_mesh != SIZE_MAX) {
     scene->meshes.items[museum.coal_mesh].emissiveStrength = 9.0f * heat;
     markMeshDirty(&context, (uint32_t)museum.coal_mesh);
-    add_light((float[]){EXHIBITS[COALS].x, 1.45f, EXHIBITS[COALS].z}, 4.0f,
-              (float[]){1.0f, 0.34f, 0.08f}, 5.0f * heat);
+    light_of(museum.coal_mesh,
+             (float[]){EXHIBITS[COALS].x, 1.45f, EXHIBITS[COALS].z}, 4.0f,
+             (float[]){1.0f, 0.34f, 0.08f}, 5.0f * heat);
   }
   if (museum.filament_mesh != SIZE_MAX) {
     Mesh *m = &scene->meshes.items[museum.filament_mesh];
@@ -1941,8 +2027,9 @@ static void update_small_lights(float dt) {
       markMeshDirty(&context, (uint32_t)museum.filament_mesh);
     }
     if (museum.filament)
-      add_light((float[]){EXHIBITS[BARN].x, 1.25f, EXHIBITS[BARN].z + 0.25f}, 6.0f,
-                (float[]){1.0f, 0.62f, 0.28f}, 9.0f);
+      light_of(museum.filament_mesh,
+               (float[]){EXHIBITS[BARN].x, 1.25f, EXHIBITS[BARN].z + 0.25f}, 6.0f,
+               (float[]){1.0f, 0.62f, 0.28f}, 9.0f);
   }
 }
 
@@ -1967,8 +2054,9 @@ static void update_daylight(float dt) {
   const float lamps = 0.12f + 0.88f * smooth(0.15f, 1.0f, museum.day.night);
   for (int i = 0; i < LAMPS; ++i) {
     lamp_glow(museum.lamps[i], LAMP_COLOR, 0.8f + 5.0f * lamps);
-    add_light((float[]){LAMP_AT[i][0], LAMP_AT[i][1] - 0.15f, LAMP_AT[i][2]}, 11.0f,
-              LAMP_COLOR, 44.0f * lamps);
+    light_of(museum.lamps[i],
+             (float[]){LAMP_AT[i][0], LAMP_AT[i][1] - 0.15f, LAMP_AT[i][2]}, 11.0f,
+             LAMP_COLOR, 44.0f * lamps);
   }
   museum.flame += ((museum.lamp_on ? 1.0f : 0.0f) - museum.flame) *
                   (1.0f - expf(-5.0f * dt));
@@ -1987,7 +2075,8 @@ static void update_daylight(float dt) {
       float at[3];
       lantern_position(at);
       at[1] -= 0.25f;
-      add_light(at, 13.0f, (float[]){1.0f, 0.52f, 0.20f}, 22.0f * level);
+      light_of(museum.lantern_mesh, at, 13.0f, (float[]){1.0f, 0.52f, 0.20f},
+               22.0f * level);
     }
   }
   update_small_lights(dt);
@@ -2089,17 +2178,20 @@ static void update_moving_parts(float dt) {
       SdfPrimitive *p = &scene->sdfs[museum.sculpture[i]];
       glm_translate_make(
           p->inverseTransform,
-          (vec3){-(museum.sculpture_at[0] + part[i][0] * cosf(0.4f * t) + reach * sinf(phase)),
-                 -(museum.sculpture_at[1] + part[i][1] + 0.28f * reach * sinf(1.6f * phase)),
-                 -(museum.sculpture_at[2] + part[i][2] + reach * cosf(phase * 0.9f))});
-      glm_vec4_copy((vec4){part[i][3], part[i][3], part[i][3], 0.0f}, p->size);
+          (vec3){-(museum.sculpture_at[0] + museum.sculpture_shift[i][0] + part[i][0] * cosf(0.4f * t) + reach * sinf(phase)),
+                 -(museum.sculpture_at[1] + museum.sculpture_shift[i][1] + part[i][1] + 0.28f * reach * sinf(1.6f * phase)),
+                 -(museum.sculpture_at[2] + museum.sculpture_shift[i][2] + part[i][2] + reach * cosf(phase * 0.9f))});
+      if (museum.sculpture_size[i][0] > 0.0f)
+        glm_vec4_copy(museum.sculpture_size[i], p->size);
+      else
+        glm_vec4_copy((vec4){part[i][3], part[i][3], part[i][3], 0.0f}, p->size);
     }
   }
   if (museum.sculpture[0] >= 0) {
     for (int i = 0; i < 4; ++i)
       if (museum.sculpture[i] >= 0) {
         SdfPrimitive *p = &scene->sdfs[museum.sculpture[i]];
-        p->roughness = 0.16f;
+        p->roughness = museum.sculpture_rough[i] > 0.0f ? museum.sculpture_rough[i] : 0.16f;
         p->smoothness += (museum.melt - p->smoothness) * (1.0f - expf(-4.0f * dt));
       }
     flushSdfSSBO();
@@ -2191,7 +2283,8 @@ static void hear_from(const float eye[3], float dt) {
                                 WING_SOUTH);
   const float annex = outside_of(eye[0], eye[2], WING_WEST, HALL_EAST, ANNEX_NORTH,
                                  HALL_NORTH);
-  const float inside = fminf(fminf(hall, wing), annex);
+  const float force = obs_hall_roofless(eye[0], eye[2]);
+  const float inside = fminf(fminf(fminf(hall, wing), annex), force);
   ObsMuseumScene heard = {.outside = smooth(-0.5f, 3.0f, inside - 0.4f),
                           .wind = museum.wind,
                           .night = museum.day.night,
@@ -2203,6 +2296,10 @@ static void hear_from(const float eye[3], float dt) {
   }
   heard.ears.up[1] = 1.0f;
   obs_museum_sound_update(&heard, dt);
+}
+
+static void remember_changed(size_t mesh) {
+  markMeshDirty(&context, (uint32_t)mesh);
 }
 
 void obs_museum_update(const ObsMuseumInput *input, float dt) {
@@ -2251,6 +2348,7 @@ void obs_museum_update(const ObsMuseumInput *input, float dt) {
     obs_museum_sound_character(&event, &view, &ground);
   }
   listen_for_impacts(dt);
+  obs_hall_update(view.eye, camera.front, dt);
 
   float distance, hit[3];
   if (!physics_raycast(view.eye, camera.front, 80.0f, &distance, hit))
@@ -2259,11 +2357,12 @@ void obs_museum_update(const ObsMuseumInput *input, float dt) {
   if (input->click) {
     if (museum.hovered >= 0)
       obs_panel_press(museum.hovered);
-    else
+    else if (!obs_hall_click(view.eye, camera.front))
       throw_ball(view.eye, camera.front);
   }
   obs_panel_update(museum.hovered, dt);
-  museum.hover_alpha += ((museum.hovered >= 0 ? 1.0f : 0.0f) - museum.hover_alpha) *
+  obs_authored_apply(scene, remember_changed); /* after everything that writes */
+  museum.hover_alpha += ((museum.hovered >= 0 || obs_hall_hint() ? 1.0f : 0.0f) - museum.hover_alpha) *
                         (1.0f - expf(-16.0f * dt));
   update_focus(input, distance, dt);
   update_caption(view.eye, camera.front, dt);
@@ -2299,12 +2398,31 @@ static void link_everything(void) {
   (void)obs_mesh_links_add(links, scene, &museum.orbit_ball);
   (void)obs_mesh_links_add(links, scene, &museum.lantern_mesh);
   (void)obs_mesh_links_add(links, scene, &museum.stand_in);
+  obs_hall_link(links);
   obs_panel_link(links);
 }
 
 static void begin_edit(void) {
   museum.home = obs_scene_buffer_current();
   museum.captured = false;
+  /* What is edited is how things rest, so nothing is left half way: not the
+   * button that was looked at, nor an hour that was still turning. */
+  obs_panel_rest();
+  obs_hall_let_go();
+  obs_authored_apply(scene, remember_changed);
+  if (museum.hour_mix < 1.0f) {
+    museum.hour_mix = 1.0f;
+    museum.day = HOURS[museum.hour];
+    apply_daylight(&museum.day);
+  }
+  if (!obs_authored_begin(scene))
+    fprintf(stderr, "[Museum] no memory to tell edits from scripts\n");
+  for (int i = 0; i < 4; ++i)
+    if (museum.sculpture[i] >= 0)
+      museum.sculpture_left[i] = scene->sdfs[museum.sculpture[i]];
+  memcpy(museum.view_left,
+         (float[]){camera.fov, camera.near_plane, camera.far_plane},
+         sizeof(museum.view_left));
   dofSettings.aperture = museum.aperture;
   museum.lens = dofSettings;
   museum.light_left = *CTX_LIGHTING(&context);
@@ -2352,6 +2470,29 @@ static void adopt_stage(ExhibitId id) {
   glm_mat4_mulv3(moved, museum.spots[id].position, 1.0f, museum.spots[id].position);
 }
 
+/* The sculpture keeps moving, about where and as large as it was made. */
+static void adopt_sculpture(int i) {
+  if (museum.sculpture[i] >= (int32_t)scene->sdf_count)
+    museum.sculpture[i] = -1;
+  if (museum.sculpture[i] < 0)
+    return;
+  SdfPrimitive *p = &scene->sdfs[museum.sculpture[i]];
+  SdfPrimitive *left = &museum.sculpture_left[i];
+  if (memcmp(p->inverseTransform, left->inverseTransform, sizeof(mat4))) {
+    mat4 now, then;
+    glm_mat4_inv(p->inverseTransform, now);
+    glm_mat4_inv(left->inverseTransform, then);
+    for (int a = 0; a < 3; ++a)
+      museum.sculpture_shift[i][a] += now[3][a] - then[3][a];
+  }
+  if (memcmp(p->size, left->size, sizeof(p->size)))
+    glm_vec4_copy(p->size, museum.sculpture_size[i]);
+  if (p->roughness != left->roughness)
+    museum.sculpture_rough[i] = fmaxf(p->roughness, 0.001f);
+  if (p->smoothness != left->smoothness)
+    museum.melt = p->smoothness;
+}
+
 static void end_edit(void) {
   if (museum.home && museum.home != obs_scene_buffer_current())
     (void)obs_editor_frame_set_buffer(obs_editor_frame_current(), museum.home);
@@ -2361,8 +2502,9 @@ static void end_edit(void) {
   for (size_t i = 0; i < EXHIBIT_COUNT; ++i)
     adopt_stage((ExhibitId)i);
   for (int i = 0; i < 4; ++i)
-    if (museum.sculpture[i] >= (int32_t)scene->sdf_count)
-      museum.sculpture[i] = -1;
+    adopt_sculpture(i);
+  (void)obs_authored_end(scene);
+  museum.lab_roughness = scene->meshes.items[museum.lab].roughnessFactor;
   for (size_t i = 0; i < museum.body_count; ++i)
     museum.bodies[i].moving = false;
 
@@ -2384,12 +2526,20 @@ static void end_edit(void) {
   museum.day.degrees = air.temperature;
   museum.day.damp = air.humidity;
 
-  const float opening = dofSettings.aperture;
-  dofSettings = museum.lens;
-  dofSettings.aperture = museum.aperture = opening;
-  camera.fov = 62.0f;
-  camera.near_plane = 0.04f;
-  camera.far_plane = 400.0f;
+  if (dofSettings.focus_distance != museum.lens.focus_distance) {
+    museum.focus_mode = FOCUS_MANUAL;
+    museum.focus_wanted = glm_clamp(dofSettings.focus_distance, 0.2f, 60.0f);
+  } else if (dofSettings.enabled && museum.focus_mode == FOCUS_OFF) {
+    museum.focus_mode = FOCUS_AUTO;
+  }
+  museum.lens = dofSettings;
+  museum.aperture = dofSettings.aperture;
+  dofSettings.enabled = museum.focus_mode != FOCUS_OFF;
+  const float view[3] = {camera.fov, camera.near_plane, camera.far_plane};
+  for (int i = 0; i < 3; ++i)
+    if (view[i] != museum.view_left[i])
+      museum.view[i] = view[i];
+  see_with(museum.view);
   museum.capture = true;
   museum.escape_held = true; /* the key that brought us here is still down */
   museum.click_held = true;
@@ -2450,12 +2600,13 @@ static void draw_reticle(float width, float height, float unit) {
   exQuad2D((vec2){width / 2 - r, height / 2 - r}, (vec2){2 * r, 2 * r},
            (vec4){r, r, r, r}, 1.8f * unit * a, ring, fill);
   const ObsPanelButton *b = obs_panel_button(museum.hovered);
-  if (!b || a < 0.05f)
+  const char *label = b ? b->label : obs_hall_hint();
+  if (!label || a < 0.05f)
     return;
-  const float w = measure_text_width(museum.note_font, b->label, 1.0f);
+  const float w = measure_text_width(museum.note_font, label, 1.0f);
   const float h = 34.0f * unit, y = height / 2 - 58.0f * unit;
   pill((width - w) / 2 - 16.0f * unit, y, w + 32.0f * unit, h, h / 2, 0.72f * a);
-  centered(museum.note_font, b->label, y + 11.0f * unit, a);
+  centered(museum.note_font, label, y + 11.0f * unit, a);
 }
 
 /* A focus ring laid flat: near on the left, far on the right. */
@@ -2497,6 +2648,12 @@ static void draw_lettering(void) {
     text3D(museum.wall_font, "objects", (vec3){-7.4f, 2.7f, -44.985f}, 0.40f * metre, ink);
     text3D(museum.wall_font, "workshop", (vec3){-16.6f, 2.9f, -44.985f}, 0.40f * metre, ink);
     text3D(museum.wall_font, "matter", (vec3){-14.6f, 2.7f, -27.985f}, 0.40f * metre, ink);
+    text3D(museum.wall_font, "force", (vec3){-18.6f, 4.55f, 1.315f}, 1.7f * metre, ink);
+    float at[3];
+    const char *sign = obs_hall_sign(at);
+    const float size = 0.10f * metre;
+    text3D(museum.wall_font, sign, (vec3){at[0], at[1], at[2]}, size,
+           (Color){1.0f, 0.62f, 0.18f, 1.0f});
   }
 }
 
@@ -2512,14 +2669,10 @@ void obs_museum_draw(void) {
 
   const char *title = NULL, *note = NULL;
   float alpha = 0.0f;
-  if (obs_editor_opening()) {
-    title = "Opening the editor";
-    note = "A few seconds, the first time only";
-    alpha = 1.0f;
-  } else if (museum.hint_alpha > 0.02f) {
+  if (museum.hint_alpha > 0.02f) {
     title = "Obsidian";
     note = "WASD walk    Shift run    Space jump    C crouch    "
-           "Click press or throw    Scroll focus    F autofocus    Esc edit";
+           "Click press, pick up or throw    Scroll focus    F autofocus    Esc edit";
     alpha = museum.hint_alpha;
   } else if (museum.caption >= 0 && museum.caption_alpha > 0.02f) {
     title = EXHIBITS[museum.caption].title;
@@ -2629,7 +2782,8 @@ static const char *action_of(void (*press)(int)) {
       {press_glow, "glow"},       {press_lab, "lab"},       {press_domino, "domino"},
       {press_music, "music"},     {press_tap, "tap"},       {press_shutter, "shutter"},
       {press_filament, "filament"}, {press_door, "door"},   {press_coals, "coals"},
-      {press_wind, "wind"},       {press_lamp, "lamp"},     {press_sculpture, "sculpture"}};
+      {obs_hall_arena, "arena"}, {obs_hall_bottle, "bottle"},
+      {obs_hall_sample, "sample"}, {obs_hall_weight, "weight"}, {press_wind, "wind"},       {press_lamp, "lamp"},     {press_sculpture, "sculpture"}};
   for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i)
     if (names[i].press == press)
       return names[i].name;

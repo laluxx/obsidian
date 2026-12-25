@@ -33,6 +33,9 @@ void obs_panel_press(int index);
 /* Glow, travel and release. */
 void obs_panel_update(int hovered, float dt);
 
+/* Nobody near: no hover, nothing pressed. */
+void obs_panel_rest(void);
+
 int obs_panel_count(void);
 const ObsPanelButton *obs_panel_button(int index);
 void obs_panel_position(int index, float out[3]);

@@ -112,6 +112,9 @@ int32_t vertico_scroll_offset(void);
 int32_t vertico_visible_count(void);
 bool vertico_set_position(size_t selected_index, int32_t scroll_offset);
 
+/* Moves the rows by a wheel step; the selection stays among those shown. */
+void vertico_scroll(double steps);
+
 // Input handling
 void vertico_insert_char(uint32_t codepoint);
 void vertico_backspace();

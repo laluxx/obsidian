@@ -1,4 +1,6 @@
+#include "pick.h"
 #include "gizmo.h"
+#include "window.h"
 #include "camera.h"
 #include "context.h"
 #include "easing.h"
@@ -17,6 +19,8 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+
+extern int g_selected_sdf_index;
 
 extern void markMeshesSSBODirty(void *ctx);
 
@@ -874,7 +878,6 @@ static bool snapping(void) {
 }
 
 static void apply_drag(int mesh_index, double mx, double my) {
-  extern int g_selected_sdf_index;
   int mi = editor.inspector.selected_mesh_index;
   int sdf_i = g_selected_sdf_index;
   if (mi < 0 && sdf_i < 0)
@@ -1375,301 +1378,89 @@ bool gizmo_get_y0_intersection(double mx, double my, vec3 out_pos) {
   }
   return true;
 }
-extern float renderer_read_depth_at(VulkanContext *ctx, uint32_t x, uint32_t y);
-
-static int gizmo_pick_wireframe_mesh(double mouse_x, double mouse_y) {
-  vec3 ray_origin, ray_direction;
-  screen_to_ray(mouse_x, (double)context.drawExtent.height - mouse_y,
-                ray_origin, ray_direction);
-  int best_index = -1;
-  float best_distance = INFINITY;
-  for (int i = 0; i < (int)scene->meshes.count; ++i) {
-    Mesh *mesh = &scene->meshes.items[i];
-    if (!mesh->visible || !mesh->wireframe)
-      continue;
-    vec3 world_min = {INFINITY, INFINITY, INFINITY};
-    vec3 world_max = {-INFINITY, -INFINITY, -INFINITY};
-    for (int corner = 0; corner < 8; ++corner) {
-      vec4 local = {(corner & 1) ? mesh->aabbMax[0] : mesh->aabbMin[0],
-                    (corner & 2) ? mesh->aabbMax[1] : mesh->aabbMin[1],
-                    (corner & 4) ? mesh->aabbMax[2] : mesh->aabbMin[2], 1.0f};
-      for (int axis = 0; axis < 3; ++axis) {
-        float world = 0.0f;
-        for (int column = 0; column < 4; ++column)
-          world += mesh->model[column][axis] * local[column];
-        world_min[axis] = fminf(world_min[axis], world);
-        world_max[axis] = fmaxf(world_max[axis], world);
-      }
-    }
-    const float distance =
-        ray_aabb(ray_origin, ray_direction, world_min, world_max);
-    if (distance > 0.0f && distance < best_distance) {
-      best_distance = distance;
-      best_index = i;
-    }
-  }
-  return best_index;
+/* A framebuffer pixel and its depth, back in the world. */
+static void pixel_to_world(double x, double y, float depth, vec3 out) {
+  /* The scene fills its pane, not the window: the mode line is below it. */
+  const float height = (float)context.drawExtent.height;
+  float pane_x = 0.0f, pane_y = 0.0f;
+  float pane_w = (float)context.drawExtent.width, pane_h = height;
+  (void)obs_editor_frame_selected_viewport(&pane_x, &pane_y, &pane_w, &pane_h);
+  const float top = height - pane_y - pane_h;
+  mat4 vp, inverse;
+  glm_mat4_mul(camera.projection_matrix, camera.view_matrix, vp);
+  glm_mat4_inv(vp, inverse);
+  vec4 clip = {2.0f * ((float)x + 0.5f - pane_x) / pane_w - 1.0f,
+               2.0f * ((float)y + 0.5f - top) / pane_h - 1.0f, depth, 1.0f};
+  vec4 world;
+  glm_mat4_mulv(inverse, clip, world);
+  for (int i = 0; i < 3; ++i)
+    out[i] = world[i] / world[3];
 }
 
 static int gizmo_pick_mesh_internal(double mouse_x, double mouse_y,
-                                    bool additive, bool select) {
-  float sw = (float)context.drawExtent.width;
-  float sh = (float)context.drawExtent.height;
-
-  if (mouse_x < 0 || mouse_y < 0 || mouse_x >= sw || mouse_y >= sh) {
-    if (select && !additive) {
+                                    bool additive) {
+  const GizmoTarget target = gizmo_hit_target(mouse_x, mouse_y);
+  if (target.kind == GIZMO_TARGET_NONE) {
+    if (!additive) {
       inspector_deselect();
       gizmo.active = false;
       gizmo.dragging = GIZMO_PART_NONE;
     }
     return -1;
   }
-
-  // 1. Read the final rasterized Z-order from the GPU
-  float depth =
-      renderer_read_depth_at(&context, (uint32_t)mouse_x, (uint32_t)mouse_y);
-
-  // 2. If depth is exactly 1.0f, the ray hit the background sky
-  if (depth >= 1.0f) {
-    const int wireframe_index = gizmo_pick_wireframe_mesh(mouse_x, mouse_y);
-    if (wireframe_index >= 0) {
-      if (select) {
-        if (additive)
-          (void)hierarchy_select_additive_mesh(wireframe_index);
-        else
-          inspector_select_mesh(wireframe_index);
-        gizmo.active = true;
-        gizmo.dragging = GIZMO_PART_NONE;
-      }
-      return wireframe_index;
-    }
-    if (select && !additive) {
-      inspector_deselect();
-      gizmo.active = false;
-      gizmo.dragging = GIZMO_PART_NONE;
-    }
-    return -1;
+  gizmo.active = true;
+  if (target.kind == GIZMO_TARGET_MESH) {
+    if (additive)
+      (void)hierarchy_select_additive_mesh(target.index);
+    else
+      inspector_select_mesh(target.index);
+    return target.index;
   }
-
-  // 3. Unproject depth buffer pixel into an exact 3D world coordinate
-  float ndcX = (2.0f * (float)mouse_x / sw) - 1.0f;
-  float ndcY = (2.0f * (float)mouse_y / sh) - 1.0f;
-
-  mat4 inv_vp, vp;
-  glm_mat4_mul(camera.projection_matrix, camera.view_matrix, vp);
-  glm_mat4_inv(vp, inv_vp);
-
-  vec4 clip = {ndcX, ndcY, depth, 1.0f};
-  vec4 world;
-  glm_mat4_mulv(inv_vp, clip, world);
-  vec3 W = {world[0] / world[3], world[1] / world[3], world[2] / world[3]};
-
-  int best_idx = -1;
-  float best_vol = 1e30f;
-
-  for (int i = 0; i < (int)scene->meshes.count; i++) {
-    Mesh *m = &scene->meshes.items[i];
-
-    // Compute world-space AABB from the mesh's actual vertex bounds.
-    vec3 bmin_l, bmax_l;
-    glm_vec3_copy(m->aabbMin, bmin_l);
-    glm_vec3_copy(m->aabbMax, bmax_l);
-
-    vec3 world_min = {1e30f, 1e30f, 1e30f};
-    vec3 world_max = {-1e30f, -1e30f, -1e30f};
-    for (int c = 0; c < 8; c++) {
-      vec4 lp = {(c & 1) ? bmax_l[0] : bmin_l[0],
-                 (c & 2) ? bmax_l[1] : bmin_l[1],
-                 (c & 4) ? bmax_l[2] : bmin_l[2], 1.0f};
-      vec4 wp;
-      glm_mat4_mulv(m->model, lp, wp);
-      for (int k = 0; k < 3; k++) {
-        if (wp[k] < world_min[k])
-          world_min[k] = wp[k];
-        if (wp[k] > world_max[k])
-          world_max[k] = wp[k];
-      }
-    }
-
-    // Dynamically expand AABB to encapsulate live bone positions for animated
-    // meshes
-    if (m->jointCount > 0 && m->node) {
-      for (size_t g = 0; g < scene->gltf_instance_count; g++) {
-        if (i >= (int)scene->gltf_instances[g].mesh_start_index &&
-            i < (int)(scene->gltf_instances[g].mesh_start_index +
-                      scene->gltf_instances[g].mesh_count)) {
-          GLTFInstance *inst = &scene->gltf_instances[g];
-          if (inst->gltf_data) {
-            OmdlSceneGraph *osg = (OmdlSceneGraph *)inst->gltf_data;
-            uint32_t mesh_node_idx = (uint32_t)(uintptr_t)m->node;
-            int32_t skin_idx = osg->nodes[mesh_node_idx].skin_idx;
-            if (skin_idx >= 0) {
-              OmdlSkin *skin = &osg->skins[skin_idx];
-              for (uint32_t j = 0; j < skin->joints_count; j++) {
-                uint32_t j_node = osg->skin_joints[skin->joints_offset + j];
-                vec3 j_pos;
-                glm_vec3_copy(osg->world_transforms[j_node][3], j_pos);
-                // Pad the bone by 1.0 unit (1 meter) to encompass the skin
-                // radius
-                float pad = 1.0f;
-                for (int k = 0; k < 3; k++) {
-                  if (j_pos[k] - pad < world_min[k])
-                    world_min[k] = j_pos[k] - pad;
-                  if (j_pos[k] + pad > world_max[k])
-                    world_max[k] = j_pos[k] + pad;
-                }
-              }
-            }
-          }
-          break;
-        }
-      }
-    }
-
-    // 4. Check if the exact 3D surface point is inside this mesh
-    float eps = 0.001f;
-    if (W[0] >= world_min[0] - eps && W[0] <= world_max[0] + eps &&
-        W[1] >= world_min[1] - eps && W[1] <= world_max[1] + eps &&
-        W[2] >= world_min[2] - eps && W[2] <= world_max[2] + eps) {
-
-      // Tie-breaker for overlapping AABBs: smaller volume wins (e.g. nested
-      // objects)
-      float vol = (world_max[0] - world_min[0]) *
-                  (world_max[1] - world_min[1]) * (world_max[2] - world_min[2]);
-      if (vol < best_vol) {
-        best_vol = vol;
-        best_idx = i;
-      }
+  if (additive)
+    (void)hierarchy_select_additive_sdf(target.index);
+  else {
+    inspector_deselect(); // Deselect mesh and bones
+    g_selected_sdf_index = target.index;
+  }
+  for (int i = 0; i < scene->tree.count; i++) {
+    if (scene->tree.nodes[i].sdf_index == target.index) {
+      editor.hierarchy.selected_index = i;
+      break;
     }
   }
-
-  extern int g_selected_sdf_index;
-  int best_sdf = -1;
-
-  vec3 ray_ro, ray_rd;
-  screen_to_ray(mouse_x, (double)context.drawExtent.height - mouse_y, ray_ro,
-                ray_rd);
-
-  for (int i = 0; i < (int)scene->sdf_count; i++) {
-    SdfPrimitive *prim = &scene->sdfs[i];
-    mat4 transform;
-    glm_mat4_inv(prim->inverseTransform, transform);
-    vec3 pos = {transform[3][0], transform[3][1], transform[3][2]};
-
-    vec3 extents;
-    if (prim->type == 0) { // Sphere
-      extents[0] = prim->size[0];
-      extents[1] = prim->size[0];
-      extents[2] = prim->size[0];
-    } else { // Box
-      extents[0] = prim->size[0];
-      extents[1] = prim->size[1];
-      extents[2] = prim->size[2];
-    }
-    vec3 s_min = {pos[0] - extents[0], pos[1] - extents[1],
-                  pos[2] - extents[2]};
-    vec3 s_max = {pos[0] + extents[0], pos[1] + extents[1],
-                  pos[2] + extents[2]};
-
-    float t = ray_aabb(ray_ro, ray_rd, s_min, s_max);
-    if (t > 0.0f) {
-      float vol =
-          (s_max[0] - s_min[0]) * (s_max[1] - s_min[1]) * (s_max[2] - s_min[2]);
-      if (vol < best_vol) {
-        best_vol = vol;
-        best_idx = -1;
-        best_sdf = i;
-      }
-    }
-  }
-
-  if (best_idx >= 0) {
-    if (select) {
-      if (additive)
-        (void)hierarchy_select_additive_mesh(best_idx);
-      else
-        inspector_select_mesh(best_idx);
-      gizmo.active = true;
-    }
-  } else if (best_sdf >= 0) {
-    if (select) {
-      if (additive)
-        (void)hierarchy_select_additive_sdf(best_sdf);
-      else {
-        inspector_deselect(); // Deselect mesh and bones
-        g_selected_sdf_index = best_sdf;
-      }
-      gizmo.active = true;
-      for (int i = 0; i < scene->tree.count; i++) {
-        if (scene->tree.nodes[i].sdf_index == best_sdf) {
-          editor.hierarchy.selected_index = i;
-          break;
-        }
-      }
-    }
-  } else {
-    if (select && !additive) {
-      inspector_deselect();
-      gizmo.active = false;
-      gizmo.dragging = GIZMO_PART_NONE;
-    }
-  }
-  if (!select)
-    return best_idx;
-  return best_idx >= 0 ? best_idx : best_sdf;
+  return -1;
 }
 
 int gizmo_pick_mesh(double mouse_x, double mouse_y) {
-  return gizmo_pick_mesh_internal(mouse_x, mouse_y, false, true);
+  return gizmo_pick_mesh_internal(mouse_x, mouse_y, false);
 }
 
 int gizmo_pick_mesh_additive(double mouse_x, double mouse_y) {
-  return gizmo_pick_mesh_internal(mouse_x, mouse_y, true, true);
+  return gizmo_pick_mesh_internal(mouse_x, mouse_y, true);
 }
 
 int gizmo_hit_mesh(double mouse_x, double mouse_y) {
-  if (!scene || mouse_x < 0.0 || mouse_y < 0.0 ||
-      mouse_x >= context.drawExtent.width ||
-      mouse_y >= context.drawExtent.height)
-    return -1;
-
-  vec3 ray_origin, ray_direction;
-  screen_to_ray(mouse_x, mouse_y, ray_origin, ray_direction);
-  int best_index = -1;
-  float best_distance = INFINITY;
-  for (int i = 0; i < (int)scene->meshes.count; ++i) {
-    Mesh *mesh = &scene->meshes.items[i];
-    if (!mesh->visible)
-      continue;
-    vec3 world_min = {INFINITY, INFINITY, INFINITY};
-    vec3 world_max = {-INFINITY, -INFINITY, -INFINITY};
-    for (int corner = 0; corner < 8; ++corner) {
-      vec4 local = {(corner & 1) ? mesh->aabbMax[0] : mesh->aabbMin[0],
-                    (corner & 2) ? mesh->aabbMax[1] : mesh->aabbMin[1],
-                    (corner & 4) ? mesh->aabbMax[2] : mesh->aabbMin[2], 1.0f};
-      vec4 world;
-      glm_mat4_mulv(mesh->model, local, world);
-      for (int axis = 0; axis < 3; ++axis) {
-        world_min[axis] = fminf(world_min[axis], world[axis]);
-        world_max[axis] = fmaxf(world_max[axis], world[axis]);
-      }
-    }
-    const float distance =
-        ray_aabb(ray_origin, ray_direction, world_min, world_max);
-    if (distance > 0.0f && distance < best_distance) {
-      best_distance = distance;
-      best_index = i;
-    }
-  }
-  return best_index;
+  const GizmoTarget target = gizmo_hit_target(mouse_x, mouse_y);
+  return target.kind == GIZMO_TARGET_MESH ? target.index : -1;
 }
 
 GizmoTarget gizmo_hit_target(double mouse_x, double mouse_y) {
-  GizmoTarget hit = {GIZMO_TARGET_NONE, -1, INFINITY};
+  GizmoTarget hit = {.index = -1, .distance = INFINITY};
   if (!scene || mouse_x < 0.0 || mouse_y < 0.0 ||
       mouse_x >= context.drawExtent.width ||
       mouse_y >= context.drawExtent.height)
     return hit;
+
+  ObsPick seen;
+  if (obs_pick_at(&context, (uint32_t)mouse_x, (uint32_t)mouse_y, &seen)) {
+    if (seen.kind == OBS_PICK_NOTHING)
+      return hit;
+    hit.kind = seen.kind == OBS_PICK_MESH ? GIZMO_TARGET_MESH : GIZMO_TARGET_SDF;
+    hit.index = seen.index;
+    pixel_to_world(mouse_x, mouse_y, seen.depth, hit.point);
+    hit.distance = glm_vec3_distance(camera.position, hit.point);
+    return hit;
+  }
 
   vec3 origin, direction;
   screen_to_ray(mouse_x, mouse_y, origin, direction);
@@ -1692,7 +1483,7 @@ GizmoTarget gizmo_hit_target(double mouse_x, double mouse_y) {
     }
     const float distance = ray_aabb(origin, direction, world_min, world_max);
     if (distance > 0.0f && distance < hit.distance)
-      hit = (GizmoTarget){GIZMO_TARGET_MESH, i, distance};
+      hit = (GizmoTarget){GIZMO_TARGET_MESH, i, distance, {0}};
   }
 
   const double ray_origin[3] = {origin[0], origin[1], origin[2]};
@@ -1701,7 +1492,12 @@ GizmoTarget gizmo_hit_target(double mouse_x, double mouse_y) {
   if (obs_sculpt_ray_cast_primitive(ray_origin, ray_direction, hit.distance,
                                     &sdf_hit))
     hit = (GizmoTarget){GIZMO_TARGET_SDF, (int)sdf_hit.index,
-                        (float)sdf_hit.distance};
+                        (float)sdf_hit.distance,
+                        {0}};
+  if (hit.kind != GIZMO_TARGET_NONE) {
+    glm_vec3_scale(direction, hit.distance, hit.point);
+    glm_vec3_add(origin, hit.point, hit.point);
+  }
   return hit;
 }
 
@@ -1712,7 +1508,6 @@ static double s_gizmo_last_time = 0.0;
 void gizmo_render(int mesh_index) {
   if (!gizmo_should_render())
     return;
-  extern int g_selected_sdf_index;
   int mi = editor.inspector.selected_mesh_index;
   int sdf_i = g_selected_sdf_index;
   if (mi < 0 && sdf_i < 0)
@@ -2533,7 +2328,6 @@ void gizmo_mouse_move(double xpos, double ypos) {
   s_curr_mx = xpos;
   s_curr_my = my;
 
-  extern int g_selected_sdf_index;
   int mi = editor.inspector.selected_mesh_index;
   int sdf_i = g_selected_sdf_index;
 
@@ -2740,7 +2534,8 @@ void gizmo_mouse_button(int button, int action, int mods, double xpos,
   if (!obs_monad_live_editor_gizmo_pointer_transition(
           (int)gizmo.dragging, (int)gizmo.hovered, action == GLFW_PRESS,
           action == GLFW_RELEASE, gizmo.active, &next_drag)) {
-    fprintf(stderr, "Monad gizmo pointer transition policy failed\n");
+    if (!obs_editor_booting())
+      fprintf(stderr, "Monad gizmo pointer transition policy failed\n");
     next_drag = action == GLFW_RELEASE ? GIZMO_PART_NONE : gizmo.dragging;
   }
   if (action == GLFW_PRESS) {
@@ -2758,8 +2553,7 @@ void gizmo_mouse_button(int button, int action, int mods, double xpos,
         if (obs_sdf_viewport_press(origin, direction, normal, max_distance)) {
           uint32_t index = 0;
           if (obs_sculpt_index_any(obs_sdf_viewport_drag_ticket(), &index)) {
-            extern int g_selected_sdf_index;
-            g_selected_sdf_index = (int)index;
+                      g_selected_sdf_index = (int)index;
             editor.inspector.selected_mesh_index = -1;
             gizmo.active = true;
             gizmo.hovered = GIZMO_PART_NONE;
@@ -2772,8 +2566,11 @@ void gizmo_mouse_button(int button, int action, int mods, double xpos,
     int press_action = 0;
     if (!obs_monad_live_editor_gizmo_press_action(
             next_drag, editor_hovered_bone != NULL, &press_action)) {
-      fprintf(stderr, "Monad gizmo press precedence policy failed\n");
-      return;
+      if (!obs_editor_booting()) {
+        fprintf(stderr, "Monad gizmo press precedence policy failed\n");
+        return;
+      }
+      press_action = 3; /* there is already something to click */
     }
     // Monad orders gizmo drag, bone selection, then viewport picking.
     if (press_action == 1) {
@@ -2781,8 +2578,7 @@ void gizmo_mouse_button(int button, int action, int mods, double xpos,
       gizmo.drag_start_x = xpos;
       gizmo.drag_start_y = my;
 
-      extern int g_selected_sdf_index;
-      int mi = editor.inspector.selected_mesh_index;
+          int mi = editor.inspector.selected_mesh_index;
       int sdf_i = g_selected_sdf_index;
 
       if (mi >= 0 && mi < (int)scene->meshes.count) {

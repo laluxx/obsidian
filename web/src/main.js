@@ -1,6 +1,6 @@
 /// main — the museum of the Obsidian engine, in a browser
 import * as THREE from 'three'
-import { AMBIENT, LAMP_COLOR, Lamps, shadowTaps, shared, volume } from './light.js'
+import { bouncedLight, keepDepths, LAMP_COLOR, LAMPS, Lamps, Lighting, reflections, seenLight, setTaps, shared, volume } from './light.js'
 import { Field, makeSky, rayBoxes, Sight, wallWords } from './world.js'
 import { Exhibits, makeLoader } from './exhibits.js'
 import { Grass } from './grass.js'
@@ -18,12 +18,12 @@ const calm = matchMedia('(prefers-reduced-motion: reduce)').matches
 
 const small = touch || (navigator.hardwareConcurrency ?? 8) <= 4
 const TIER = small
-  ? { shadow: 2048, taps: 5, grass: 0.3, lamps: 3, samples: 4, lens: 0, most: 1.5, plainGlass: true, anisotropy: 4 }
-  : { shadow: 4096, taps: 9, grass: 1, lamps: 5, samples: 4, lens: 22, most: 2, plainGlass: false, anisotropy: 8 }
+  ? { shadow: 2048, blockers: 5, filter: 6, grass: 0.35, lamps: 3, samples: 4, air: false, steps: 1, taps: 0, most: 1.5, plainGlass: true, anisotropy: 4 }
+  : { shadow: 4096, blockers: 10, filter: 20, grass: 1, lamps: LAMPS, samples: 4, air: true, steps: 14, taps: 32, most: 2, plainGlass: false, anisotropy: 8 }
 
 /// Fetching, with honest progress
 
-const FIRST = ['museum.json', 'building.glb', 'light.bin', 'bounce0.bin', 'field.bin', 'sky.webp']
+const FIRST = ['museum.json', 'building.glb', 'light.bin', 'bounce0.bin', 'field.bin', 'sky.webp', 'reflections.bin']
 const total = FIRST.reduce((sum, n) => sum + MANIFEST[n][1], 0)
 let fetched = 0
 async function first(name) {
@@ -54,52 +54,50 @@ async function main() {
   renderer.shadowMap.type = THREE.PCFShadowMap
   renderer.shadowMap.autoUpdate = false
   renderer.transmissionResolutionScale = 0.5
-  shadowTaps(TIER.taps)
-  const post = new Post(renderer, { samples: TIER.samples, taps: TIER.lens })
+  setTaps(TIER)
+  const lighting = new Lighting(renderer)
 
   const urls = Object.fromEntries(await Promise.all(FIRST.map(async n => [n, await first(n)])))
   const page = await fetch(urls['museum.json']).then(r => r.json())
-  const { grid } = page
-  shared.skyMin.value.fromArray(grid.min)
-  shared.skySize.value.set(...grid.size.map(n => n * grid.cell), grid.cell)
+  const { grid, look } = page
+  const post = new Post(renderer, TIER, look)
+  lighting.ambient = look.ambient
+  lighting.set('low', ...grid.min, 1)
+  lighting.set('size', ...grid.size.map(n => n * grid.cell), grid.cell)
+  const skyLeft = { value: new THREE.Color(1, 1, 1) }, bounced = (h, url) => volume(url, grid.size, bouncedLight(grid.brightest[h]))
   const loader = makeLoader(renderer)
-  const [seen, bounce, field, sky, building] = await Promise.all([
-    volume(urls['light.bin'], grid.size), volume(urls['bounce0.bin'], grid.size),
-    Field.load(page.field, urls['field.bin']), makeSky(renderer, urls['sky.webp']), loader.loadAsync(urls['building.glb']),
+  const [seen, bounce, field, sky, building,] = await Promise.all([
+    volume(urls['light.bin'], grid.size, seenLight(grid.reach)), bounced(0, urls['bounce0.bin']),
+    Field.load(page.field, urls['field.bin']), makeSky(renderer, urls['sky.webp'], skyLeft), loader.loadAsync(urls['building.glb']),
+    reflections(urls['reflections.bin']),
   ])
   Object.values(urls).forEach(u => URL.revokeObjectURL(u))
-  shared.skySeen.value = seen
+  shared.skyVisibility.value = seen
   const bounces = [bounce, null, null, null]
-  const showBounce = h => {
-    shared.skyBounce.value = bounces[h]
-    shared.skyScale.value.set(grid.reach, grid.brightest[h])
-  }
+  const showBounce = h => { shared.skyBounce.value = bounces[h] }
   showBounce(0)
 
   /// Scene
 
   const scene = new THREE.Scene()
-  scene.environment = sky.environment
   scene.matrixWorldAutoUpdate = true
-  const camera = new THREE.PerspectiveCamera(62, 1, 0.05, 400)
+  const camera = new THREE.PerspectiveCamera(look.fov, 1, 0.05, 400)
   building.scene.traverse(o => {
     if (!o.isMesh) return
     o.castShadow = o.receiveShadow = true
     for (const k of ['map', 'normalMap', 'roughnessMap']) if (o.material[k]) o.material[k].anisotropy = TIER.anisotropy
-    o.material.shadowSide = THREE.FrontSide // roofs and walls only touch; their far sides would leak
     if (o.material.map) o.material.color.multiplyScalar(1.25) // tiles are stored at 0.8 of full scale
     o.updateMatrix()
     o.matrixAutoUpdate = false
   })
-  scene.add(building.scene, field.mesh(), sky.mesh)
+  scene.add(building.scene, field.mesh(), sky)
   scene.add(wallWords([['obsidian', -3.2, 2.35, -8.985, 0.5], ['motion', 1.6, 2.35, -18.585, 0.33], ['sound', -16.4, 3.12, -18.585, 0.33],
     ['objects', -7.4, 2.7, -44.985, 0.33], ['figures', -16.6, 2.9, -44.985, 0.33], ['matter', -14.6, 2.7, -27.985, 0.33]]))
   const sun = new THREE.DirectionalLight(0xffffff, 1)
   sun.castShadow = true
   sun.shadow.mapSize.set(TIER.shadow, TIER.shadow)
-  sun.shadow.bias = -0.0004
-  sun.shadow.normalBias = 0.02
   scene.add(sun, sun.target)
+  keepDepths(renderer, sun)
   /* One tight shadow map holds the whole house: its light rarely changes, so most
    * frames draw no shadows at all. */
   const corners = []
@@ -115,12 +113,19 @@ async function main() {
     cam.updateMatrixWorld()
     const low = new THREE.Vector3(1e9, 1e9, 1e9), high = low.clone().negate()
     for (const c of corners) { fit.copy(c).applyMatrix4(cam.matrixWorldInverse); low.min(fit); high.max(fit) }
-    Object.assign(cam, { left: low.x - 0.2, right: high.x + 0.2, bottom: low.y - 0.2, top: high.y + 0.2, near: -high.z - 1, far: -low.z + 1 })
+    // Square, so that a texel measures the same both ways.
+    const half = Math.max(high.x - low.x, high.y - low.y) / 2 + 0.2, x = (low.x + high.x) / 2, y = (low.y + high.y) / 2
+    Object.assign(cam, { left: x - half, right: x + half, bottom: y - half, top: y + half, near: -high.z - 1, far: -low.z + 1 })
     cam.updateProjectionMatrix()
+    const toDepth = new THREE.Matrix4().set(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0.5, 0.5, 0, 0, 0, 1) // to 0..1, as the engine has it
+    lighting.set('shadow', ...toDepth.multiply(cam.projectionMatrix).multiply(cam.matrixWorldInverse).elements)
+    lighting.set('texel', (half * 2) / TIER.shadow)
+    lighting.set('range', cam.far - cam.near)
+    lighting.set('sunWay', way.x, way.y, way.z, 0)
     renderer.shadowMap.needsUpdate = true
   }
   let softness = 1
-  const lamps = new Lamps(scene, TIER.lamps)
+  const lamps = new Lamps(lighting, TIER.lamps)
   const boxes = page.boxes.map(b => b.slice())
   const visitor = new Visitor(boxes, field)
   visitor.still = calm
@@ -139,24 +144,26 @@ async function main() {
       else if (b.action === 'listen') walkFloors()
       else if (b.action === 'lens') {
         const s = post.settings
-        if (b.argument === 0) s.lens = !s.lens && TIER.lens > 0
+        if (b.argument === 0) s.lens = !s.lens && TIER.taps > 0
+        if (b.argument === 1) s.shafts = !s.shafts
+        if (b.argument === 2) s.occlusion = !s.occlusion
         if (b.argument === 3) s.bloom = !s.bloom
         if (b.argument === 4) s.film = !s.film
       }
     },
     otherLit: b => b.action === 'hour' ? hour === b.argument : b.action === 'softness' ? softness === b.argument
-      : b.action === 'lens' ? [post.settings.lens, false, false, post.settings.bloom, post.settings.film][b.argument] : false,
+      : b.action === 'lens' ? [post.settings.lens, post.settings.shafts, post.settings.occlusion, post.settings.bloom, post.settings.film][b.argument] : false,
   })
-  /* Two of the engine's effects have no counterpart here, so neither do their buttons. */
-  exhibits.buttons = exhibits.buttons.filter(b => !(b.action === 'lens' && (b.argument === 1 || b.argument === 2)))
+  /* Phones go without the costlier effects, so without their buttons too. */
+  if (!TIER.air) exhibits.buttons = exhibits.buttons.filter(b => !(b.action === 'lens' && b.argument < 3))
   exhibits.stages = exhibits.stages.map(s => ([35, 36, 37].includes(s.id) ? { ...s, title: '' } : s))
-  const grass = new Grass(field, TIER.grass)
+  const grass = new Grass(field, page.grass, TIER.grass)
   scene.add(grass.group)
 
   /// Hours of the day
 
   const mixable = h => ({ sun: new THREE.Vector3(...h.sun).normalize(), color: new THREE.Color(...h.color.slice(0, 3)), power: h.color[3],
-    left: new THREE.Color(1 - h.shade[0], 1 - h.shade[1], 1 - h.shade[2]), haze: new THREE.Vector4(...h.haze, h.density), exposure: h.exposure, night: h.night })
+    left: new THREE.Color(1 - h.shade[0], 1 - h.shade[1], 1 - h.shade[2]), haze: new THREE.Vector3(...h.haze), look: [...h.look], night: h.night })
   const hours = page.hours.map(mixable), day = mixable(page.hours[0]), from = mixable(page.hours[0])
   let hour = 0, mix = 1, shown = 0
   async function setHour(h) {
@@ -164,10 +171,10 @@ async function main() {
     hour = h
     sound.play('swell0', { gain: 0.25, rate: [1, 1.12, 0.84, 0.67][h] })
     const at = h
-    bounces[h] ??= await volume(files(`bounce${h}.bin`), grid.size)
+    bounces[h] ??= await bounced(h, files(`bounce${h}.bin`))
     if (at !== hour) return
     for (const k of ['sun', 'color', 'left', 'haze']) from[k].copy(day[k])
-    Object.assign(from, { power: day.power, exposure: day.exposure, night: day.night })
+    Object.assign(from, { power: day.power, look: [...day.look], night: day.night })
     mix = 0
   }
   function dayPasses(dt) {
@@ -178,15 +185,17 @@ async function main() {
       day.color.lerpColors(from.color, to.color, t)
       day.left.lerpColors(from.left, to.left, t)
       day.haze.lerpVectors(from.haze, to.haze, t)
-      for (const k of ['power', 'exposure', 'night']) day[k] = from[k] + (to[k] - from[k]) * t
+      for (const k of ['power', 'night']) day[k] = from[k] + (to[k] - from[k]) * t
+      day.look = to.look.map((v, i) => from.look[i] + (v - from.look[i]) * t)
       if (mix > 0.5 && shown !== hour) showBounce(shown = hour)
       aimSun(day.sun)
     }
-    sun.color.copy(day.color)
-    sun.intensity = day.power * AMBIENT
-    shared.skyLeft.value.copy(day.left)
+    lighting.set('sun', day.color.r, day.color.g, day.color.b, day.power)
+    lighting.set('shade', 1 - day.left.r, 1 - day.left.g, 1 - day.left.b)
+    skyLeft.value.copy(day.left)
     post.settings.haze = day.haze
-    post.settings.exposure = day.exposure
+    post.settings.hour = day.look
+    post.settings.sunlight.copy(day.color).multiplyScalar(day.power)
     const lit = 0.12 + 0.88 * THREE.MathUtils.smoothstep(day.night, 0.15, 1)
     for (let i = 0; i < 9; ++i) {
       const m = exhibits.parts[`lamp${i}`]
@@ -201,7 +210,7 @@ async function main() {
 
   const input = new Input(canvas, visitor)
   const aim = new THREE.Vector3(), ray = new THREE.Vector3(), eye = visitor.eye
-  let hovered = null, focus = 1 / 6, focusing = 'auto', wanted = 1 / 6, tour = null, near = -1
+  let hovered = null, wanted = 1 / 6, tour = null, busy = 0
   /* Seven floors side by side: wood, carpet, metal, glass, gravel, water, stone. */
   const FLOORS = [1, 5, 3, 4, 6, 7, 0]
   visitor.floors = (x, z) => (z > -11.9 && z < -9.5 && FLOORS[Math.round((-9.75 - x) / 1.5)]) || 0
@@ -220,13 +229,14 @@ async function main() {
     sound.play('flight0', { gain: 0.3 })
   }
   input.focus = d => {
-    focusing = 'hand'
-    wanted = Math.max(1 / 60, Math.min(1 / 0.35, wanted * Math.exp(Math.sign(d) * -0.12)))
-    if (TIER.lens) post.settings.lens = true
+    if (!post.settings.manual) wanted = post.focus
+    wanted = Math.max(1 / 60, Math.min(1 / 0.2, wanted * Math.exp(Math.sign(d) * -0.12)))
+    post.settings.manual = 1 / wanted
+    if (TIER.taps) post.settings.lens = true
     hint(`Focus ${(1 / wanted).toFixed(1)} m. F for autofocus`)
   }
   input.key = code => {
-    if (code === 'KeyF') { focusing = 'auto'; hint('Autofocus') }
+    if (code === 'KeyF') { post.settings.manual = 0; hint('Autofocus') }
     if (/^Digit[1-4]$/.test(code)) setHour(Number(code[5]) - 1)
   }
   let hintGone = 0
@@ -282,7 +292,7 @@ async function main() {
     renderer.setSize(w, h, false)
     post.resize(w, h)
     camera.aspect = w / h
-    camera.fov = innerWidth < innerHeight ? 76 : 62
+    camera.fov = innerWidth < innerHeight ? 76 : look.fov
     camera.updateProjectionMatrix()
   }
   addEventListener('resize', resize)
@@ -339,6 +349,7 @@ async function main() {
   document.addEventListener('visibilitychange', wake)
   const fixed = query.get('eye')?.split(',').map(Number), target = query.get('target')?.split(',').map(Number)
 
+  let turnedFrom = [0, 0]
   function tick(now) {
     if (!awake) return
     requestAnimationFrame(tick)
@@ -377,33 +388,23 @@ async function main() {
     hovered = inside && !touch ? exhibits.pick(eye, aim, clear) : null
     $('reticle').classList.toggle('on', !!hovered)
     $('label').textContent = hovered?.label ?? ''
-    if (focusing === 'auto') wanted = 1 / Math.max(0.4, Math.min(clear, 40))
-    focus += (wanted - focus) * (1 - Math.exp(-7 * dt))
-    post.settings.focus = focus
+    /* Turning or running smears the picture anyway; a wide lens makes it worse. */
+    const turned = Math.hypot(visitor.yaw - turnedFrom[0], visitor.pitch - turnedFrom[1]) / Math.max(dt, 1e-3)
+    turnedFrom = [visitor.yaw, visitor.pitch]
+    busy = Math.max(Math.min(turned / 140, 1), input.run && input.ahead ? 0.6 : 0)
 
     dayPasses(dt)
     if (exhibits.update(dt, clock, seenHere, hovered) && (small ? frame % 3 === 0 : true)) changed()
     bodies?.update(dt, visitor.feet)
     lamps.settle(eye)
     wind += (exhibits.state.wind - wind) * (1 - Math.exp(-1.2 * dt))
-    grass.update(eye, clock, wind, sight.sees(eye.x, eye.z, MEADOW))
-    const g = grass.uniforms
-    g.visitor.value.copy(visitor.feet)
-    g.sunWay.value.copy(day.sun).negate()
-    g.sunLight.value.copy(day.color).multiplyScalar(day.power * AMBIENT)
-    g.shadowMap.value = sun.shadow.map?.depthTexture ?? null
-    g.shadowSpace.value = sun.shadow.matrix
-    g.shadowTexel.value = 1 / TIER.shadow
-    for (let i = 0; i < 4; ++i) {
-      const l = lamps.slots[i]
-      g.lampAt.value[i].set(l?.position.x ?? 0, l?.position.y ?? 0, l?.position.z ?? 0, l?.distance ?? 1)
-      if (l) g.lampLight.value[i].set(l.color.r, l.color.g, l.color.b).multiplyScalar(l.intensity)
-    }
+    grass.update(camera, clock, wind, visitor.feet, sight.sees(eye.x, eye.z, MEADOW))
     if (stale > 0) { renderer.shadowMap.needsUpdate = true; stale-- }
-    sun.shadow.radius = [0.8, 2.2, 9][softness]
-    if (!g.shadowMap.value) grass.group.visible = false // until the first shadow map exists
     renderer.info.reset()
-    post.render(scene, camera, dt, frame % 64)
+    lighting.set('softness', Math.tan((look.softness[softness] * Math.PI) / 360), 1 / TIER.shadow, 1, 1)
+    lighting.set('eye', eye.x, eye.y, eye.z, 1)
+    lighting.upload()
+    post.render(scene, camera, dt, busy)
 
     if (inside) {
       captions()
@@ -426,7 +427,7 @@ async function main() {
         at: { x: eye.x + (Math.random() - 0.5) * 40, y: 6, z: eye.z + (Math.random() - 0.5) * 40 } })
   }
 
-  if (query.has('hour')) { hour = Number(query.get('hour')); bounces[hour] ??= await volume(files(`bounce${hour}.bin`), grid.size)
+  if (query.has('hour')) { hour = Number(query.get('hour')); bounces[hour] ??= await bounced(hour, files(`bounce${hour}.bin`))
     Object.assign(day, mixable(page.hours[hour])); showBounce(shown = hour); aimSun(day.sun) }
   if (fixed) eye.fromArray(fixed)
   await renderer.compileAsync(scene, camera)

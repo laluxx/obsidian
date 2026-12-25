@@ -54,7 +54,6 @@ struct Panel {
 
 typedef struct {
   int selected_mesh_index; // -1 = nothing selected
-  bool show_world;         // the scene's light and lens, not the selection
   bool show_aabb;
   bool aabb_full_lines;
   bool aabb_use_mesh_color;
@@ -90,12 +89,6 @@ typedef struct {
   int selected_index;
   int scroll_offset;
   int visible_rows;
-
-  // SVG bindless texture slots
-  int32_t icon_folder;
-  int32_t icon_file;
-  int32_t icon_arrow_right;
-  int32_t icon_arrow_down;
 } FileManagerState;
 
 /// Editor (top-level aggregate)
@@ -191,7 +184,8 @@ void editor_update(void); // Once per frame, before editor_render
 void editor_render(void); // After all 3-D rendering, before present
 void editor_mouse_move(double xpos, double ypos);
 void editor_mouse_button(int button, int action, int mods);
-bool editor_scroll(double x, double y, double y_offset);
+/* Framebuffer pixels from the top left. False leaves the wheel to the scene. */
+bool editor_scroll(double x, double y, double x_offset, double y_offset);
 bool editor_async_gltf_request(const char *path);
 bool editor_async_gltf_shutdown_quiesced(void);
 bool editor_async_obj_request(const char *path);
@@ -236,6 +230,10 @@ void editor_open_panel(PanelSide side);
 void editor_close_panel(PanelSide side);
 bool editor_panel_is_open(PanelSide side);
 float editor_panel_visible_extent(PanelSide side);
+/* Does an open panel take part of the selected pane away? */
+bool editor_pane_is_covered(void);
+/* Keys that act where the pointer is act in the pane it is in. */
+void editor_pane_follow_pointer(void);
 
 /// Inspector API
 

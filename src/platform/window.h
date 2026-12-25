@@ -62,9 +62,14 @@ bool obs_play_escape_take(void);
 void obs_play_escape_note(void);
 bool obs_playing(void);
 /* Before initWindow(): leave compiling the editor's Monad modules, which takes
- * seconds, until play mode is first left. Meanwhile obs_editor_opening(). */
+ * seconds, to the application. Once obs_editor_boot_wanted(), it calls
+ * obs_editor_boot() on the thread that called initWindow(), best through
+ * obs_run_alongside(). Keys and Monad policies work from then on; frames may
+ * be drawn before and during it. */
 void obs_defer_editor_boot(void);
-bool obs_editor_opening(void);
+bool obs_editor_boot_wanted(void);
+void obs_editor_boot(void);
+bool obs_editor_booting(void); /* any thread */
 
 void beginFrame();
 void endFrame();

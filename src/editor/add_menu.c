@@ -1,4 +1,5 @@
 /// add_menu — editor subsystem
+#include "widgets.h"
 #include "add_menu.h"
 #include "buffer.h"
 #include "editor.h"
@@ -21,7 +22,7 @@ typedef void (*MenuAction)(void);
 
 typedef struct MenuItem {
   const char *name;
-  int32_t icon_id;
+  ObsIcon icon;
   bool is_menu;
   struct MenuItem *children;
   int child_count;
@@ -57,24 +58,6 @@ typedef struct {
 
   KeyChordMap saved_keymap;
   KeyChordMap menu_keymap;
-
-  // Icons
-  int32_t icon_mesh;
-  int32_t icon_plane;
-  int32_t icon_cube;
-  int32_t icon_circle;
-  int32_t icon_uvsphere;
-  int32_t icon_icosphere;
-  int32_t icon_cylinder;
-  int32_t icon_cone;
-  int32_t icon_torus;
-  int32_t icon_world;
-  int32_t icon_arrow_right;
-
-  int32_t icon_collider_cat;
-  int32_t icon_col_cube;
-  int32_t icon_col_sphere;
-  int32_t icon_col_capsule;
 } AddMenuState;
 
 static AddMenuState add_menu = {0};
@@ -600,58 +583,24 @@ void add_menu_init(void) {
   if (!registered)
     fprintf(stderr, "Could not register live Add Menu keymap\n");
 
-  // Load Icons
-  add_menu.icon_mesh = texture_pool_add_svg(
-      &context, "./assets/blender-icons/outliner_ob_mesh.svg", 20, 20);
-  add_menu.icon_plane = texture_pool_add_svg(
-      &context, "./assets/blender-icons/mesh_plane.svg", 20, 20);
-  add_menu.icon_cube = texture_pool_add_svg(
-      &context, "./assets/blender-icons/mesh_cube.svg", 20, 20);
-  add_menu.icon_circle = texture_pool_add_svg(
-      &context, "./assets/blender-icons/mesh_circle.svg", 20, 20);
-  add_menu.icon_uvsphere = texture_pool_add_svg(
-      &context, "./assets/blender-icons/mesh_uvsphere.svg", 20, 20);
-  add_menu.icon_icosphere = texture_pool_add_svg(
-      &context, "./assets/blender-icons/mesh_icosphere.svg", 20, 20);
-  add_menu.icon_cylinder = texture_pool_add_svg(
-      &context, "./assets/blender-icons/mesh_cylinder.svg", 20, 20);
-  add_menu.icon_cone = texture_pool_add_svg(
-      &context, "./assets/blender-icons/mesh_cone.svg", 20, 20);
-  add_menu.icon_torus = texture_pool_add_svg(
-      &context, "./assets/blender-icons/mesh_torus.svg", 20, 20);
-  add_menu.icon_world = texture_pool_add_svg(
-      &context, "./assets/icons/WorldEnvironment.svg", 20, 20);
-  add_menu.icon_arrow_right = texture_pool_add_svg(
-      &context, "./assets/icons/GuiTreeArrowRight.svg", 20, 20);
-
-  add_menu.icon_collider_cat = texture_pool_add_svg(
-      &context, "./assets/icons/KinematicCollision3D.svg", 20, 20);
-  add_menu.icon_col_cube =
-      texture_pool_add_svg(&context, "./assets/blender-icons/cube.svg", 20, 20);
-  add_menu.icon_col_sphere = texture_pool_add_svg(
-      &context, "./assets/blender-icons/sphere.svg", 20, 20);
-  add_menu.icon_col_capsule = texture_pool_add_svg(
-      &context, "./assets/blender-icons/mesh_capsule.svg", 20, 20);
-
   // Assign icons to the structure
-  root_children[0].icon_id = add_menu.icon_mesh;
-  root_children[1].icon_id = add_menu.icon_collider_cat;
-  root_children[2].icon_id =
-      add_menu.icon_uvsphere; // Reusing uvsphere icon for SDF for now
+  root_children[0].icon = OBS_ICON_CUBE;
+  root_children[1].icon = OBS_ICON_COLLIDER;
+  root_children[2].icon = OBS_ICON_BLOB; // Reusing uvsphere icon for SDF for now
 
-  sdf_children[2].icon_id = add_menu.icon_world;
+  sdf_children[2].icon = OBS_ICON_TERRAIN;
 
-  collider_children[0].icon_id = add_menu.icon_col_cube;
-  collider_children[1].icon_id = add_menu.icon_col_sphere;
-  collider_children[2].icon_id = add_menu.icon_col_capsule;
-  mesh_children[0].icon_id = add_menu.icon_plane;
-  mesh_children[1].icon_id = add_menu.icon_cube;
-  mesh_children[2].icon_id = add_menu.icon_circle;
-  mesh_children[3].icon_id = add_menu.icon_uvsphere;
-  mesh_children[4].icon_id = add_menu.icon_icosphere;
-  mesh_children[5].icon_id = add_menu.icon_cylinder;
-  mesh_children[6].icon_id = add_menu.icon_cone;
-  mesh_children[7].icon_id = add_menu.icon_torus;
+  collider_children[0].icon = OBS_ICON_CUBE;
+  collider_children[1].icon = OBS_ICON_SPHERE;
+  collider_children[2].icon = OBS_ICON_CAPSULE;
+  mesh_children[0].icon = OBS_ICON_PLANE;
+  mesh_children[1].icon = OBS_ICON_CUBE;
+  mesh_children[2].icon = OBS_ICON_CIRCLE;
+  mesh_children[3].icon = OBS_ICON_SPHERE;
+  mesh_children[4].icon = OBS_ICON_ICOSPHERE;
+  mesh_children[5].icon = OBS_ICON_CYLINDER;
+  mesh_children[6].icon = OBS_ICON_CONE;
+  mesh_children[7].icon = OBS_ICON_TORUS;
 }
 
 void add_menu_cleanup(void) { keymap_free(&add_menu.menu_keymap); }
@@ -739,10 +688,8 @@ void add_menu_render(void) {
   vec4 radii = {8.0f, 8.0f, 8.0f, 8.0f};
 
   // Shadow & Background
-  Color shadow = {0.0f, 0.0f, 0.0f, 0.4f};
-  exQuad2D((vec2){px + 6.0f, py - 6.0f}, (vec2){w, h}, radii, 0.0f, shadow,
-           shadow);
-  exQuad2D((vec2){px, py}, (vec2){w, h}, radii, 1.0f, CT.border, CT.bg);
+  ed_shadow(px, py, w, h, 8.0f);
+  exQuad2D((vec2){px, py}, (vec2){w, h}, radii, 1.0f, ed_line_color(), CT.bg);
 
   // Titlebar
   exQuad2D((vec2){px, py + h - title_h}, (vec2){w, title_h},
@@ -786,7 +733,7 @@ void add_menu_render(void) {
     bool is_selected = (i == add_menu.selected_index);
 
     if (is_selected) {
-      exQuad2D((vec2){px + 4.0f, row_y - item_h * 0.5f},
+      exQuad2D((vec2){px + 4.0f, row_y + 2.0f - item_h * 0.5f},
                (vec2){w - 8.0f, item_h}, (vec4){4.0f, 4.0f, 4.0f, 4.0f}, 0.0f,
                CT.vertico_current, CT.vertico_current);
     }
@@ -800,29 +747,22 @@ void add_menu_render(void) {
 
     // Draw Icon
     float current_x = px + 14.0f;
-    float icon_size = 20.0f;
-    if (item->icon_id >= 0) {
-      Texture2D *icon_tex = texture_pool_get(item->icon_id);
-      if (icon_tex && icon_tex->loaded) {
-        texture2D((vec2){current_x, row_y - 12.0f},
-                  (vec2){icon_size, icon_size}, icon_tex, target_col);
-      }
-      current_x += icon_size + 8.0f;
-    }
+    obs_icon_draw(item->icon, current_x, row_y + 2.0f - OBS_ICON_SIZE * 0.5f,
+                  OBS_ICON_SIZE,
+                  is_collider ? CT.collision
+                  : is_selected ? CT.accent
+                                : CT.text_dim);
+    current_x += OBS_ICON_SIZE + 10.0f;
 
     // Draw Name
     text(editor.font, item->name, current_x, row_y, target_col);
 
     // Draw Submenu Arrow
 
-    if (item->is_menu) {
-      Texture2D *arrow_tex = texture_pool_get(add_menu.icon_arrow_right);
-      if (arrow_tex && arrow_tex->loaded) {
-        texture2D((vec2){px + w - 28.0f, row_y - 12.0f},
-                  (vec2){icon_size, icon_size}, arrow_tex,
-                  is_selected ? CT.text : CT.text_dim);
-      }
-    }
+    if (item->is_menu)
+      obs_icon_draw(OBS_ICON_CHEVRON_RIGHT, px + w - 28.0f,
+                    row_y + 2.0f - OBS_ICON_SIZE * 0.5f, OBS_ICON_SIZE,
+                    is_selected ? CT.text : CT.text_dim);
 
     row_y -= item_h;
   }

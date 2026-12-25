@@ -33,16 +33,16 @@ static uint32_t at_time(float seconds) {
 
 /* One resonance ringing after a contact that lasted `contact` seconds: long,
  * soft contacts cannot excite modes much faster than themselves. */
-static void ring(float *out, uint32_t start, float hz, float decay, float gain,
-                 float contact) {
+static void ring_until(float *out, uint32_t start, float hz, float decay, float gain,
+                       float contact, float least) {
     if (hz >= 0.45f * RATE || start >= FRAMES) return;
     const float x = 1.7f * hz * contact;
     gain *= expf(-x * x);
-    if (gain < 1.0e-5f) return;
+    if (gain < least) return;
     const float r = expf(-1.0f / (decay * RATE));
     const float c = 2.0f * r * cosf(TAU * hz / RATE), rr = r * r;
     const float attack = fmaxf(contact, 0.0002f) * RATE;
-    uint32_t left = (uint32_t)(logf(gain / 1.0e-5f) * decay * RATE) + 1u;
+    uint32_t left = (uint32_t)(logf(gain / least) * decay * RATE) + 1u;
     if (left > FRAMES - start) left = FRAMES - start;
     float y1 = 0.0f, y2 = -gain * sinf(TAU * hz / RATE) / r;
     for (uint32_t i = 0; i < left; ++i) {
@@ -51,6 +51,11 @@ static void ring(float *out, uint32_t start, float hz, float decay, float gain,
         y1 = y;
         out[start + i] += (float)i < attack ? y * (float)i / attack : y;
     }
+}
+
+static void ring(float *out, uint32_t start, float hz, float decay, float gain,
+                 float contact) {
+    ring_until(out, start, hz, decay, gain, contact, 1.0e-5f);
 }
 
 /* Weight settling: a low sine whose pitch sags. */
@@ -301,6 +306,99 @@ uint32_t obs_foley_hit(const ObsGround *struck, const ObsBody *striker,
         struck->surface == OBS_SURFACE_WATER || struck->surface == OBS_SURFACE_CARPET)
         texture(mono, 0, &a, 0.9f * push, 0.06f, seed);
     return finish(mono, fmaxf(tail(&a, 1.0f, 0.4f), tail(&b, 1.0f, 0.4f)), 0.9f);
+}
+
+/* The few resonances that make a small thing known. Returns the longest. */
+static float clink(float *out, uint32_t at, const ObsMode *modes, uint32_t count,
+                   float gain, float contact, float ringing, ObsFoleySeed *n) {
+    float longest = 0.0f;
+    for (uint32_t i = 0; i < count && i < 5u; ++i) {
+        const float decay = modes[i].decay * ringing * vary(n, 1.0f, 0.2f);
+        /* Among so many, what has faded to a thousandth is not heard. */
+        ring_until(out, at, vary(n, modes[i].hz, 0.05f), decay,
+                   gain * vary(n, modes[i].level, 0.4f), contact, 6.0e-4f);
+        longest = fmaxf(longest, decay);
+    }
+    return longest;
+}
+
+uint32_t obs_foley_shatter(const ObsBody *whole, const ObsBody *pieces, uint32_t count,
+                           uint32_t all, const ObsAir *air, float violence,
+                           ObsFoleySeed *seed, float *mono) {
+    memset(mono, 0, FRAMES * sizeof(*mono));
+    const ObsMatter *m = &whole->matter;
+    const Struck s = study(&(ObsGround){*whole, OBS_SURFACE_COUNT}, air);
+    violence = fminf(fmaxf(violence, 1.0f), 4.0f);
+    const float force = mix(0.55f, 1.0f, (violence - 1.0f) / 3.0f);
+    const float mass = obs_body_mass(whole);
+    const float weight = fminf(fmaxf(powf(mass / 2.0f, 0.2f), 0.45f), 1.5f);
+    /* Brittle things let go at once, tough ones tear from fibre to fibre. */
+    const float tough = clamp01(logf(fmaxf(m->crack, 1.0f) / 60.0f) / 2.76f);
+    const float crisp = 1.0f - tough;
+    const float across = fmaxf(fmaxf(whole->size[0], whole->size[1]), whole->size[2]);
+    const float running = across / (0.38f * obs_matter_speed(m)); /* of the crack */
+
+    /* The body sounds once more, cut short by its own end. */
+    strike(mono, 0, &s, 0.8f * force * weight, 0.00012f, 1.0f, 0.10f + 0.25f * tough, seed);
+    jolt(mono, 0, 0.00012f + 0.0008f * tough, 0.9f * force * weight);
+    thump(mono, 0, vary(seed, s.weight_hz, 0.1f), s.weight_decay * (1.0f + 1.5f * tough),
+          0.7f * force * weight);
+    /* The crack itself: branches by the hundred, at the speed it runs. */
+    const int branches = (int)(40.0f + 5.0f * (float)all * crisp);
+    const float spread = running + mix(0.010f, 0.16f, tough);
+    const float top = fminf(16000.0f * s.hardness, 15000.0f);
+    grains(mono, 0, spread, branches, mix(2600.0f, 380.0f, tough), top,
+           mix(0.0011f, 0.0030f, tough), force * mix(0.42f, 0.55f, tough), seed);
+    hiss(mono, 0, mix(7400.0f, 1700.0f, tough), 1.0f, 0.0006f + 0.004f * tough,
+         mix(0.016f, 0.05f, tough), force * mix(0.42f, 0.30f, tough), seed);
+    /* Fibres snap one after another, each a small crack of its own. */
+    const int tears = (int)(9.0f * tough * violence + 0.5f);
+    for (int i = 0; i < tears; ++i) {
+        const float u = unit(seed);
+        const uint32_t at = at_time(0.006f + 0.24f * u * u);
+        const float g = force * (0.25f + 0.55f * unit(seed)) * (1.0f - 0.6f * u);
+        strike(mono, at, &s, 0.45f * g, 0.0004f, vary(seed, 1.9f, 0.5f), 0.35f, seed);
+        hiss(mono, at, vary(seed, 2400.0f, 0.4f), 1.1f, 0.0008f, 0.007f, 0.8f * g, seed);
+    }
+    /* What was stone comes down as grit. */
+    grains(mono, at_time(0.02f), 0.55f, (int)(130.0f * m->grit * weight), 420.0f, 5200.0f,
+           0.0028f, 0.40f * force * m->grit, seed);
+    /* Pieces ring as they part, and once more where they touch each other. */
+    float longest = s.count ? s.modes[0].decay * 0.35f : 0.0f;
+    const float each = force * mix(0.55f, 0.30f, tough) / sqrtf(fmaxf((float)count, 1.0f));
+    for (uint32_t i = 0; i < count; ++i) {
+        ObsMode modes[OBS_BODY_MODES];
+        const uint32_t known = obs_body_modes(&pieces[i], air, modes);
+        for (int again = 0; again < 2; ++again) {
+            const float u = unit(seed);
+            const uint32_t at = at_time(again ? 0.03f + 0.32f * u : running * u);
+            longest = fmaxf(longest,
+                            clink(mono, at, modes, known, each * (again ? 0.6f : 1.6f),
+                                  0.00004f / s.hardness, again ? 0.9f : 0.5f, seed));
+        }
+    }
+    return finish(mono, fminf(0.75f + 5.0f * longest, 2.5f), 0.95f);
+}
+
+uint32_t obs_foley_landings(const ObsBody *things, const float *speeds, uint32_t count,
+                            const ObsGround *on, const ObsAir *air, ObsFoleySeed *seed,
+                            float *mono) {
+    memset(mono, 0, FRAMES * sizeof(*mono));
+    const Struck floor = study(on, air);
+    float longest = 0.0f;
+    for (uint32_t i = 0; i < count && i < OBS_FOLEY_LANDINGS; ++i) {
+        const uint32_t at = at_time(unit(seed) / 60.0f); /* somewhere in the frame */
+        const float weight = fminf(powf(obs_body_mass(&things[i]) / 0.4f, 0.28f), 1.3f);
+        const float push = powf(clamp01(speeds[i] / 8.0f), 0.8f) * weight;
+        const float contact = obs_contact_time(&on->body, &things[i], speeds[i]);
+        ObsMode modes[OBS_BODY_MODES];
+        const uint32_t known = obs_body_modes(&things[i], air, modes);
+        longest = fmaxf(longest, clink(mono, at, modes, known, 0.8f * push, contact, 0.8f,
+                                       seed));
+        strike(mono, at, &floor, 0.30f * push * weight, contact * floor.hardness, 1.0f,
+               0.6f, seed);
+    }
+    return finish(mono, fminf(0.12f + 6.0f * longest, 1.6f), 0.9f);
 }
 
 void obs_foley_bar_modes(const ObsMatter *matter, float hz, ObsMode modes[OBS_BAR_MODES]) {

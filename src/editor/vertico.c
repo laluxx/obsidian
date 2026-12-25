@@ -609,6 +609,25 @@ bool vertico_set_position(size_t selected_index, int32_t scroll_offset) {
   return true;
 }
 
+void vertico_scroll(double steps) {
+  static double carried; /* a touchpad sends fractions of a row */
+  if (!vertico.is_active || vertico.count <= 0 ||
+      vertico.filtered_count <= (size_t)vertico.count)
+    return;
+  carried += steps * (vertico.material_preview_mode ? 1.0 : 3.0);
+  const int rows = (int)carried;
+  carried -= rows;
+  const int end = (int)vertico.filtered_count - vertico.count;
+  int offset = vertico.scroll_offset - rows;
+  offset = offset < 0 ? 0 : offset > end ? end : offset;
+  int selected = (int)vertico.selected_index;
+  if (selected < offset)
+    selected = offset;
+  if (selected >= offset + vertico.count)
+    selected = offset + vertico.count - 1;
+  (void)vertico_set_position((size_t)selected, offset);
+}
+
 void vertico_select() {
   if (!vertico.is_active)
     return;

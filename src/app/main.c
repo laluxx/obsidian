@@ -38,6 +38,8 @@
 #include "obj.h"
 #include "repl_panel.h"
 #include "scene_buffers.h"
+#include "alongside.h"
+#include "startup_trace.h"
 #include "sdf.h"
 #include "text_editor.h"
 #include <errno.h>
@@ -584,6 +586,25 @@ static bool headless_monad_physics_contract(size_t mesh_index) {
       fabs(observed - 0.55) > 0.0001)
     goto cleanup;
 
+  /* Breaking: invincible at first; a flat triangle has no inside to break. */
+  monad_value_t *toughness_args[] = {mesh, friction_045};
+  if (!headless_editor_host_f64("mesh-toughness", 1, mesh_only, &observed) ||
+      observed != 0.0 ||
+      !headless_editor_host_call("mesh-toughness!", 2, toughness_args, &result))
+    goto cleanup;
+  monad_value_release(result);
+  result = NULL;
+  if (!headless_editor_host_f64("mesh-toughness", 1, mesh_only, &observed) ||
+      fabs(observed - 0.45) > 0.0001)
+    goto cleanup;
+  static const char *const breaking[] = {"mesh-shatter!", "mesh-mend!"};
+  for (int i = 0; i < 2; ++i) {
+    if (!headless_editor_host_call(breaking[i], 1, mesh_only, &result))
+      goto cleanup;
+    monad_value_release(result);
+    result = NULL;
+  }
+
   MAKE_F64(factor_half, 0.5);
   monad_value_t *gravity_factor_args[] = {mesh, factor_half};
   if (!headless_editor_host_call("mesh-gravity-factor!", 2, gravity_factor_args,
@@ -1112,6 +1133,7 @@ static bool headless_editor_transform_contract(void) {
   glm_translate(fixture.model, initial_position);
   glm_translate(fixture.local_transform, initial_position);
   fixture.visible = true;
+  fixture.jointOffset = -1; /* no skin: 0 would be the first joint */
   Vertex edit_fixture_vertices[3] = {0};
   glm_vec3_copy((vec3){-0.6f, -0.5f, 0.0f}, edit_fixture_vertices[0].pos);
   glm_vec3_copy((vec3){0.6f, -0.5f, 0.0f}, edit_fixture_vertices[1].pos);
@@ -1157,6 +1179,7 @@ static bool headless_editor_transform_contract(void) {
   glm_vec3_copy((vec3){-2.0f, -2.0f, -2.0f}, cursor_fixture.aabbMin);
   glm_vec3_copy((vec3){2.0f, 2.0f, 2.0f}, cursor_fixture.aabbMax);
   cursor_fixture.visible = true;
+  cursor_fixture.jointOffset = -1;
   cursor_fixture.wireframe = true;
   Vertex cursor_vertices[3] = {0};
   glm_vec3_copy((vec3){-0.7f, -0.6f, 0.0f}, cursor_vertices[0].pos);
@@ -1804,8 +1827,15 @@ static bool headless_editor_transform_contract(void) {
   editor_close_panel(PANEL_BOTTOM);
   editor.panels[PANEL_BOTTOM].t = 0.0f;
   editor.panels[PANEL_BOTTOM].target_t = 0.0f;
-  const double hover_x = viewport_width * 0.5;
-  const double hover_y = viewport_height * 0.5;
+  /* It is drawn as wires: only those can be pointed at, not what is between. */
+  vec2 wire;
+  if (!headless_project_world((vec3){0.0f, -0.6f, 0.0f}, wire)) {
+    fprintf(stderr, "The cursor-grab fixture is out of view\n");
+    ok = false;
+    goto cleanup;
+  }
+  const double hover_x = wire[0];
+  const double hover_y = wire[1];
   const double mouse_start_x = viewport_width * 0.5;
   const double mouse_start_y = viewport_height * 0.5;
   if (!obs_headless_render_frame(draw_headless_editor_contract_frame, NULL)) {
@@ -2716,13 +2746,13 @@ static bool headless_editor_monad_hierarchy_selection_contract(void) {
   float filesystem_scroll = 0.0f;
   ok = obs_monad_live_editor_filesystem_tree_wheel_scroll(
       0.0f, -1.0f, 12, 4.0f, 20.0f, &filesystem_scroll);
-  if (!ok || fabsf(filesystem_scroll + 40.0f) > 0.0001f) {
+  if (!ok || fabsf(filesystem_scroll - 40.0f) > 0.0001f) {
     fprintf(stderr, "Monad filesystem wheel did not scroll two rows\n");
     return false;
   }
   ok = obs_monad_live_editor_filesystem_tree_wheel_scroll(
-      -150.0f, -1.0f, 12, 4.0f, 20.0f, &filesystem_scroll);
-  if (!ok || fabsf(filesystem_scroll + 160.0f) > 0.0001f) {
+      150.0f, -1.0f, 12, 4.0f, 20.0f, &filesystem_scroll);
+  if (!ok || fabsf(filesystem_scroll - 160.0f) > 0.0001f) {
     fprintf(stderr, "Monad filesystem wheel exceeded scroll bounds\n");
     return false;
   }
@@ -3554,7 +3584,8 @@ static int run_headless_raw(const char *path, const char *eval_source,
           {"global", "2", "editor-edit-edge-select-command", "edge selection"},
           {"global", "3", "editor-edit-face-select-command", "face selection"},
           {"global", "C-c s", "editor-toggle-skybox-command", "skybox toggle"},
-          {"global", "t", "editor-toggle-ibl-command", "IBL toggle"},
+          {"global", "T", "editor-toggle-ibl-command", "IBL toggle"},
+          {"global", "t", "write-on-wall-command", "write on a wall"},
           {"global", "l", "editor-toggle-shadows-command", "shadow toggle"},
           {"global", "C-t", "editor-toggle-culling-freeze-command",
            "culling toggle"},
@@ -3741,7 +3772,7 @@ static int run_headless_raw(const char *path, const char *eval_source,
         const char *label;
       } const render_toggles[] = {
           {"C-c s", &skyboxEnabled, "skybox"},
-          {"t", &iblLightingEnabled, "IBL"},
+          {"T", &iblLightingEnabled, "IBL"},
           {"l", &shadowsEnabled, "shadows"},
           {"C-t", &cullingFrozen, "culling freeze"},
       };
@@ -4343,6 +4374,182 @@ static void poll_async_scene(ObsAsyncGltf *async, bool enabled,
   }
 }
 
+/// Frame loop
+
+typedef struct {
+  ObsEngineBench *benchmark; /* NULL unless measuring */
+  ObsAsyncGltf *async_gltf;
+  uint64_t *async_gltf_ticket;
+  bool async_gltf_enabled, game_shelf, museum;
+  bool drawn; /* the first frame is out */
+  Font *font;
+} AppLoop;
+
+static bool app_running(const AppLoop *loop) {
+  return !windowShouldClose() &&
+         (!loop->benchmark || !obs_engine_bench_done(loop->benchmark));
+}
+
+static void boot_editor(void *data) {
+  (void)data;
+  obs_editor_boot();
+}
+
+/* One pass over every editor window; false when the application should end. */
+static bool app_frame(void *data) {
+  AppLoop *loop = data;
+  const bool editor_frames_active = obs_editor_frames_first() != NULL;
+  if (editor_frames_active)
+    obs_editor_frames_begin_iteration();
+  poll_async_scene(loop->async_gltf, loop->async_gltf_enabled, loop->async_gltf_ticket);
+  ObsEditorFrame *frame =
+      editor_frames_active ? obs_editor_frames_first() : NULL;
+  bool rendered_any = false;
+  do {
+    ObsEditorFrame *next = frame ? obs_editor_frame_next(frame) : NULL;
+    if (frame) {
+      obs_editor_frame_activate(frame);
+      ObsWindow *frame_window = obs_editor_frame_window(frame);
+      if (obs_editor_frame_is_closing(frame) || !frame_window ||
+          frame_window->suspended) {
+        frame = next;
+        continue;
+      }
+    }
+    uint64_t frame_start = loop->benchmark ? obs_engine_bench_now_ns() : 0;
+    beginFrame();
+    uint64_t app_update_end =
+        loop->benchmark ? obs_engine_bench_now_ns() : 0;
+    if (loop->game_shelf) {
+      obs_game_shelf_update(delta_time);
+      obs_game_shelf_draw();
+    }
+    if (loop->museum && (!frame || obs_editor_frame_is_primary(frame))) {
+      ObsMuseumInput input = {0};
+      if (obs_playing()) /* Escape may end play right here */
+        input = obs_museum_poll(context.window);
+      if (obs_playing()) {
+        obs_museum_update(&input, delta_time);
+        obs_museum_draw();
+      } else {
+        obs_museum_edit_update(delta_time);
+      }
+    }
+
+    // 3D GEOMETRY
+    /* vec3 v0 = { -0.03f, -0.03f, 0.0f }; */
+    /* vec3 v1 = {  0.03f, -0.03f, 0.0f }; */
+    /* vec3 v2 = {  0.03f,  0.03f, 0.0f }; */
+    /* vec3 v3 = { -0.03f,  0.03f, 0.0f }; */
+    /* vec3 center = { 0.0f, 0.0f, 0.0f }; */
+    /* triangle(v0, center, v1, RED); */
+    /* triangle(v1, center, v2, GREEN); */
+    /* triangle(v2, center, v3, BLUE); */
+    /* triangle(v3, center, v0, YELLOW); */
+
+    // 64x64 is smooth and highly detailed, generating 24,576 dynamic vertices
+    // per frame!
+    /* set_material(&rockMat); */
+    /* sphere((vec3){0.0f, 0.0f, 30.0f}, 5.0f, 64, 64, WHITE); */
+    /* reset_material(); */
+
+    // Translate the cube directly in front of the camera so we can actually
+    // see it!
+    /* if (scene.meshes.count > 0) { */
+    /*     mat4 offset_transform; */
+    /*     glm_mat4_identity(offset_transform); */
+    /*     glm_translate(offset_transform, (vec3){0.0f, 3.0f, 5.0f}); // X=0,
+     * Y=3 (Camera Height), Z=5 (Forward) */
+
+    /*     mat4 temp; */
+    /*     glm_mat4_copy(scene.meshes.items[0].model, temp); */
+    /*     glm_mat4_mul(offset_transform, temp, scene.meshes.items[0].model);
+     */
+    /*     markMeshesSSBODirty(&context); */
+    /* } */
+
+    // TODO
+    /* set_material(&rockMat); */
+    /* cube((vec3){0.0f, 0.0f, 10.0f}, 3.0f, WHITE); */
+    /* reset_material(); */
+
+    /* text(jetbrains,
+     * "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~",
+     * 150, 50, WHITE); */
+
+    // Draw 3D text at world position
+    /* text3D(jetbrains, "Hello 3D!", (vec3){0.0f, 5.0f, 10.0f}, 6, WHITE); */
+    /* text3D(jetbrains, "Press SPACE", (vec3){0.0f, 4.5f, 10.0f}, 6, RED); */
+
+    // 2D GEOMETRY
+    /* quad2D((vec2){10, 10}, (vec2){50, 50}, BLUE); */
+    /* quad2D((vec2){70, 10}, (vec2){50, 50}, WHITE); */
+    /* quad2D((vec2){10, 70}, (vec2){50, 50}, RED); */
+    /* quad2D((vec2){70, 70}, (vec2){50, 50}, GREEN); */
+
+    if (!loop->game_shelf && !loop->museum &&
+        (!frame || (!obs_editor_frame_is_2d_only(frame) &&
+                    !obs_editor_frame_is_model_view(frame))))
+      draw_demo_overlays(loop->font);
+
+    const bool frame_is_primary =
+        !frame || obs_editor_frame_is_primary(frame);
+    endFrame();
+    if (!rendered_any && !loop->drawn) {
+      loop->drawn = true;
+      obs_startup_mark("first frame");
+    }
+    rendered_any = true;
+    frame = next;
+    if (loop->benchmark && frame_is_primary) {
+      uint64_t frame_end = obs_engine_bench_now_ns();
+      ObsFrameProfile profile = {0};
+      obs_frame_profile_get(&profile);
+      ObsEngineBenchFrame sample = {
+          .total_ns = frame_end - frame_start,
+          .app_update_ns = app_update_end - frame_start,
+          .app_draw_ns = frame_end - app_update_end,
+          .event_poll_ns = profile.event_poll_ns,
+          .begin_fence_wait_ns = profile.begin_fence_wait_ns,
+          .swapchain_maintenance_ns = profile.swapchain_maintenance_ns,
+          .renderer_setup_ns = profile.renderer_setup_ns,
+          .uniform_update_ns = profile.uniform_update_ns,
+          .frame_capability_ns = profile.frame_capability_ns,
+          .monad_callback_ns = profile.monad_callback_ns,
+          .scene_animation_ns = profile.scene_animation_ns,
+          .physics_ns = profile.physics_ns,
+          .camera_ns = profile.camera_ns,
+          .mesh_sync_ns = profile.mesh_sync_ns,
+          .camera_animation_ns = profile.camera_animation_ns,
+          .editor_ns = profile.editor_ns,
+          .geometry_upload_ns = profile.geometry_upload_ns,
+          .acquire_image_ns = profile.acquire_image_ns,
+          .image_fence_wait_ns = profile.image_fence_wait_ns,
+          .command_record_ns = profile.command_record_ns,
+          .command_render_graph_ns = profile.command_render_graph_ns,
+          .command_transparency_ns = profile.command_transparency_ns,
+          .command_ui_ns = profile.command_ui_ns,
+          .queue_submit_ns = profile.queue_submit_ns,
+          .queue_present_ns = profile.queue_present_ns,
+          .vertex2d_data_bytes = profile.vertex2d_data_bytes,
+          .vertex2d_count = profile.vertex2d_count};
+      obs_engine_bench_record_frame(loop->benchmark, profile.frame_sequence,
+                                    &sample);
+      if (profile.frame_sequence >= loop->benchmark->warmup_frames)
+        record_benchmark_work_stages(loop->benchmark, &context);
+      ObsGpuFrameProfile gpu_sample;
+      while (obs_gpu_frame_profile_take(&gpu_sample))
+        obs_engine_bench_record_gpu(loop->benchmark, gpu_sample.frame_sequence,
+                                    &gpu_sample);
+    }
+  } while (frame);
+  if (editor_frames_active)
+    obs_editor_frames_end_iteration();
+  if (editor_frames_active && !rendered_any)
+    glfwWaitEventsTimeout(0.05);
+  return app_running(loop);
+}
+
 int main(int argc, char **argv) {
   const bool museum_mode = obs_museum_requested(argc, argv);
   if (argc > 1 && !museum_mode) {
@@ -4509,7 +4716,7 @@ int main(int argc, char **argv) {
     obs_set_editor_enabled(false);
     ease_init();
   }
-  if (museum_mode)
+  if (!benchmark_enabled) /* measurements start with everything loaded */
     obs_defer_editor_boot();
   uint64_t init_start = benchmark_enabled ? obs_engine_bench_now_ns() : 0;
   initWindow(museum_mode ? 1600 : WIDTH, museum_mode ? 900 : HEIGHT,
@@ -4721,154 +4928,20 @@ int main(int argc, char **argv) {
 
   if (museum_mode)
     obs_play_mode_enable(obs_museum_play);
+  obs_startup_mark("application setup");
 
-  while (!windowShouldClose() &&
-         (!benchmark_enabled || !obs_engine_bench_done(&benchmark))) {
-    const bool editor_frames_active = obs_editor_frames_first() != NULL;
-    if (editor_frames_active)
-      obs_editor_frames_begin_iteration();
-    poll_async_scene(&async_gltf, async_gltf_enabled, &async_gltf_ticket);
-    ObsEditorFrame *frame =
-        editor_frames_active ? obs_editor_frames_first() : NULL;
-    bool rendered_any = false;
-    do {
-      ObsEditorFrame *next = frame ? obs_editor_frame_next(frame) : NULL;
-      if (frame) {
-        obs_editor_frame_activate(frame);
-        ObsWindow *frame_window = obs_editor_frame_window(frame);
-        if (obs_editor_frame_is_closing(frame) || !frame_window ||
-            frame_window->suspended) {
-          frame = next;
-          continue;
-        }
-      }
-      uint64_t frame_start = benchmark_enabled ? obs_engine_bench_now_ns() : 0;
-      beginFrame();
-      uint64_t app_update_end =
-          benchmark_enabled ? obs_engine_bench_now_ns() : 0;
-      if (game_shelf_mode) {
-        obs_game_shelf_update(delta_time);
-        obs_game_shelf_draw();
-      }
-      if (museum_mode && (!frame || obs_editor_frame_is_primary(frame))) {
-        ObsMuseumInput input = {0};
-        if (obs_playing()) /* Escape may end play right here */
-          input = obs_museum_poll(context.window);
-        if (obs_playing()) {
-          obs_museum_update(&input, delta_time);
-          obs_museum_draw();
-        } else {
-          obs_museum_edit_update(delta_time);
-        }
-      }
-
-      // 3D GEOMETRY
-      /* vec3 v0 = { -0.03f, -0.03f, 0.0f }; */
-      /* vec3 v1 = {  0.03f, -0.03f, 0.0f }; */
-      /* vec3 v2 = {  0.03f,  0.03f, 0.0f }; */
-      /* vec3 v3 = { -0.03f,  0.03f, 0.0f }; */
-      /* vec3 center = { 0.0f, 0.0f, 0.0f }; */
-      /* triangle(v0, center, v1, RED); */
-      /* triangle(v1, center, v2, GREEN); */
-      /* triangle(v2, center, v3, BLUE); */
-      /* triangle(v3, center, v0, YELLOW); */
-
-      // 64x64 is smooth and highly detailed, generating 24,576 dynamic vertices
-      // per frame!
-      /* set_material(&rockMat); */
-      /* sphere((vec3){0.0f, 0.0f, 30.0f}, 5.0f, 64, 64, WHITE); */
-      /* reset_material(); */
-
-      // Translate the cube directly in front of the camera so we can actually
-      // see it!
-      /* if (scene.meshes.count > 0) { */
-      /*     mat4 offset_transform; */
-      /*     glm_mat4_identity(offset_transform); */
-      /*     glm_translate(offset_transform, (vec3){0.0f, 3.0f, 5.0f}); // X=0,
-       * Y=3 (Camera Height), Z=5 (Forward) */
-
-      /*     mat4 temp; */
-      /*     glm_mat4_copy(scene.meshes.items[0].model, temp); */
-      /*     glm_mat4_mul(offset_transform, temp, scene.meshes.items[0].model);
-       */
-      /*     markMeshesSSBODirty(&context); */
-      /* } */
-
-      // TODO
-      /* set_material(&rockMat); */
-      /* cube((vec3){0.0f, 0.0f, 10.0f}, 3.0f, WHITE); */
-      /* reset_material(); */
-
-      /* text(jetbrains,
-       * "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~",
-       * 150, 50, WHITE); */
-
-      // Draw 3D text at world position
-      /* text3D(jetbrains, "Hello 3D!", (vec3){0.0f, 5.0f, 10.0f}, 6, WHITE); */
-      /* text3D(jetbrains, "Press SPACE", (vec3){0.0f, 4.5f, 10.0f}, 6, RED); */
-
-      // 2D GEOMETRY
-      /* quad2D((vec2){10, 10}, (vec2){50, 50}, BLUE); */
-      /* quad2D((vec2){70, 10}, (vec2){50, 50}, WHITE); */
-      /* quad2D((vec2){10, 70}, (vec2){50, 50}, RED); */
-      /* quad2D((vec2){70, 70}, (vec2){50, 50}, GREEN); */
-
-      if (!game_shelf_mode && !museum_mode &&
-          (!frame || (!obs_editor_frame_is_2d_only(frame) &&
-                      !obs_editor_frame_is_model_view(frame))))
-        draw_demo_overlays(jetbrains);
-
-      const bool frame_is_primary =
-          !frame || obs_editor_frame_is_primary(frame);
-      endFrame();
-      rendered_any = true;
-      frame = next;
-      if (benchmark_enabled && frame_is_primary) {
-        uint64_t frame_end = obs_engine_bench_now_ns();
-        ObsFrameProfile profile = {0};
-        obs_frame_profile_get(&profile);
-        ObsEngineBenchFrame sample = {
-            .total_ns = frame_end - frame_start,
-            .app_update_ns = app_update_end - frame_start,
-            .app_draw_ns = frame_end - app_update_end,
-            .event_poll_ns = profile.event_poll_ns,
-            .begin_fence_wait_ns = profile.begin_fence_wait_ns,
-            .swapchain_maintenance_ns = profile.swapchain_maintenance_ns,
-            .renderer_setup_ns = profile.renderer_setup_ns,
-            .uniform_update_ns = profile.uniform_update_ns,
-            .frame_capability_ns = profile.frame_capability_ns,
-            .monad_callback_ns = profile.monad_callback_ns,
-            .scene_animation_ns = profile.scene_animation_ns,
-            .physics_ns = profile.physics_ns,
-            .camera_ns = profile.camera_ns,
-            .mesh_sync_ns = profile.mesh_sync_ns,
-            .camera_animation_ns = profile.camera_animation_ns,
-            .editor_ns = profile.editor_ns,
-            .geometry_upload_ns = profile.geometry_upload_ns,
-            .acquire_image_ns = profile.acquire_image_ns,
-            .image_fence_wait_ns = profile.image_fence_wait_ns,
-            .command_record_ns = profile.command_record_ns,
-            .command_render_graph_ns = profile.command_render_graph_ns,
-            .command_transparency_ns = profile.command_transparency_ns,
-            .command_ui_ns = profile.command_ui_ns,
-            .queue_submit_ns = profile.queue_submit_ns,
-            .queue_present_ns = profile.queue_present_ns,
-            .vertex2d_data_bytes = profile.vertex2d_data_bytes,
-            .vertex2d_count = profile.vertex2d_count};
-        obs_engine_bench_record_frame(&benchmark, profile.frame_sequence,
-                                      &sample);
-        if (profile.frame_sequence >= benchmark.warmup_frames)
-          record_benchmark_work_stages(&benchmark, &context);
-        ObsGpuFrameProfile gpu_sample;
-        while (obs_gpu_frame_profile_take(&gpu_sample))
-          obs_engine_bench_record_gpu(&benchmark, gpu_sample.frame_sequence,
-                                      &gpu_sample);
-      }
-    } while (frame);
-    if (editor_frames_active)
-      obs_editor_frames_end_iteration();
-    if (editor_frames_active && !rendered_any)
-      glfwWaitEventsTimeout(0.05);
+  AppLoop loop = {.benchmark = benchmark_enabled ? &benchmark : NULL,
+                  .async_gltf = &async_gltf,
+                  .async_gltf_ticket = &async_gltf_ticket,
+                  .async_gltf_enabled = async_gltf_enabled,
+                  .game_shelf = game_shelf_mode,
+                  .museum = museum_mode,
+                  .font = jetbrains};
+  while (app_running(&loop)) {
+    if (obs_editor_boot_wanted())
+      obs_run_alongside(boot_editor, NULL, app_frame, &loop);
+    else
+      (void)app_frame(&loop);
   }
 
   uint64_t shutdown_start = benchmark_enabled ? obs_engine_bench_now_ns() : 0;

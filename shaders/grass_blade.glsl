@@ -5,10 +5,14 @@
 const int BLADES_PER_GROUP = 32;
 const int GROUPS_PER_PATCH = 4;
 
+#ifndef GRASS_SHARE
+#define GRASS_SHARE 1.0 // of all blades, for machines that cannot draw them
+#endif
+
 // Blades a patch keeps at a distance. Fewer, wider blades cover the same area.
 float grassCount(float dist) {
     float keep = mix(1.0, 0.09, smoothstep(5.0, 38.0, dist));
-    return float(BLADES_PER_GROUP * GROUPS_PER_PATCH) * keep;
+    return float(BLADES_PER_GROUP * GROUPS_PER_PATCH) * keep * GRASS_SHARE;
 }
 
 uint hash(uint x) { // pcg
@@ -73,6 +77,7 @@ Blade growBlade(uint patchId, uint index) {
     float cover    = ground.y;
     Blade b;
     b.alive        = grow > 0.0 && unit(rng) < cover * 1.6;
+    if (!b.alive) return b; // nobody looks at the rest
 
     Tuft  tuft   = nearestTuft(xz);
     float broad  = valueNoise(xz * 0.16 + 40.0);

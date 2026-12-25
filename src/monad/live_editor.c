@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "live_editor.h"
+#include "alongside.h"
 #include "add_menu.h"
 #include "bindings.h"
 #include "command_catalog.h"
@@ -17,6 +18,8 @@
 #include "vertico.h"
 #include "vulkan_setup.h"
 #include "window.h"
+#include "source_index.h"
+#include "ui_api.h"
 #include "window_api.h"
 
 #include "live_eval.h"
@@ -154,6 +157,7 @@ static bool s_module_loaded;
 static uint64_t s_transaction_id;
 static _Thread_local unsigned s_callback_depth;
 static _Thread_local unsigned s_completion_depth;
+static char s_current_path[512];
 static char *s_current_source;
 static const int64_t *s_vertico_width;
 static const int64_t *s_vertico_count;
@@ -906,6 +910,31 @@ static char *live_window_scheme(const LiveWindowType *parameters,
   char *scheme = serialize_scheme(function, quantified_count);
   type_free(function);
   return scheme;
+}
+
+bool obs_monad_live_editor_publish(const char *name, const char *signature,
+                                   void *function, void *context) {
+  LiveWindowType types[12];
+  const char *end = strchr(signature, '>');
+  const size_t count = end ? (size_t)(end - signature) : 0;
+  if (!end || count + 1 > sizeof(types) / sizeof(types[0]))
+    return false;
+  bool open = false;
+  for (size_t i = 0; i <= count; ++i) {
+    const char kind = i < count ? signature[i] : end[1];
+    open |= kind == 'a';
+    types[i] = kind == 's'   ? LIVE_WINDOW_STRING
+               : kind == 'f' ? LIVE_WINDOW_FLOAT
+               : kind == 'i' ? LIVE_WINDOW_INT
+               : kind == 'b' ? LIVE_WINDOW_BOOL
+                             : LIVE_WINDOW_TYPE0;
+  }
+  char *scheme = live_window_scheme(types, count, types[count], open ? 1 : 0);
+  const bool ok = scheme && publish_function(name, scheme, function, context);
+  free(scheme);
+  if (!ok)
+    fprintf(stderr, "Could not publish %s to Monad\n", name);
+  return ok;
 }
 
 bool obs_monad_window_register_live_api(MonadLiveEvaluator *evaluator) {
@@ -2711,6 +2740,59 @@ static bool copy_runtime_string(RuntimeValue *value, char *out, size_t capacity,
   return true;
 }
 
+/* Keys and buttons hold on to the procedure they were given. What has been
+ * redefined since is looked up here by its name, as Emacs does with symbols. */
+static struct {
+  char *name;
+  RuntimeValue *closure;
+} s_redefined[256];
+static size_t s_redefined_count;
+
+static RuntimeValue *current_closure(RuntimeValue *closure) {
+  const char *name = closure->data.closure_val->name;
+  for (size_t i = 0; name && i < s_redefined_count; ++i)
+    if (strcmp(s_redefined[i].name, name) == 0 &&
+        s_redefined[i].closure->data.closure_val->arity ==
+            closure->data.closure_val->arity)
+      return s_redefined[i].closure;
+  return closure;
+}
+
+static void remember_closure(const char *name) {
+  RuntimeValue *now = NULL;
+  if (!monad_live_evaluator_binding_value(s_evaluator, name, &now) || !now)
+    return;
+  RuntimeValue *kept = now->type == RT_CLOSURE && now->data.closure_val
+                           ? rt_value_persist(now)
+                           : NULL;
+  rt_value_free(now);
+  if (!kept)
+    return;
+  obs_monad_ui_redefined(name, kept);
+  size_t i = 0;
+  while (i < s_redefined_count && strcmp(s_redefined[i].name, name) != 0)
+    ++i;
+  if (i == s_redefined_count) {
+    char *copy = i < sizeof(s_redefined) / sizeof(s_redefined[0]) ? strdup(name)
+                                                                  : NULL;
+    if (!copy) {
+      free(kept);
+      return;
+    }
+    s_redefined[s_redefined_count++].name = copy;
+  } else
+    free(s_redefined[i].closure);
+  s_redefined[i].closure = kept;
+}
+
+static void forget_redefined(void) {
+  while (s_redefined_count) {
+    --s_redefined_count;
+    free(s_redefined[s_redefined_count].name);
+    free(s_redefined[s_redefined_count].closure);
+  }
+}
+
 static monad_status_t call_live_closure(monad_object_space_t *space,
                                         size_t argc, monad_value_t *const *argv,
                                         monad_value_t **result, void *context,
@@ -2720,6 +2802,7 @@ static monad_status_t call_live_closure(monad_object_space_t *space,
       !s_evaluator || !closure || closure->type != RT_CLOSURE ||
       !closure->data.closure_val)
     return MONAD_ERROR_INVALID_ARGUMENT;
+  closure = current_closure(closure);
   if (s_callback_depth >= 32) {
     if (error) {
       error->status = MONAD_ERROR_INTERNAL;
@@ -3317,7 +3400,8 @@ static bool register_live_keymap_api(void) {
     return false;
   if (!register_editor_commands_api())
     return false;
-  if (!obs_monad_window_register_live_api(s_evaluator))
+  if (!obs_monad_window_register_live_api(s_evaluator) ||
+      !obs_monad_ui_register_live_api(s_evaluator))
     return false;
   for (size_t i = 0; i < OBS_LIVE_MAP_CAP; ++i)
     if (s_maps[i].magic == OBS_KEYMAP_MAGIC && s_maps[i].name &&
@@ -3345,7 +3429,8 @@ bool obs_monad_live_editor_register_map(const char *name, KeyChordMap *map) {
       entry->name = name;
       entry->map = map;
       entry->magic = OBS_KEYMAP_MAGIC;
-      if (s_evaluator && !register_map_function(entry))
+      if (s_evaluator && obs_monad_on_owner_thread() &&
+          !register_map_function(entry))
         return false;
       return true;
     }
@@ -3360,7 +3445,7 @@ bool obs_monad_live_editor_register_action(const char *name,
   for (size_t i = 0; i < s_action_count; ++i) {
     if (strcmp(s_actions[i].name, name) == 0) {
       s_actions[i].action = action;
-      if (s_evaluator) {
+      if (s_evaluator && obs_monad_on_owner_thread()) {
         s_actions[i].published_generation = 0;
         return register_action_function(&s_actions[i]);
       }
@@ -3371,7 +3456,8 @@ bool obs_monad_live_editor_register_action(const char *name,
     return false;
   ObsLiveAction *entry = &s_actions[s_action_count++];
   *entry = (ObsLiveAction){.name = name, .action = action};
-  if (s_evaluator && !register_action_function(entry)) {
+  if (s_evaluator && obs_monad_on_owner_thread() &&
+      !register_action_function(entry)) {
     --s_action_count;
     *entry = (ObsLiveAction){0};
     return false;
@@ -6389,71 +6475,44 @@ static bool append_live_source(char **base, char *suffix, const char **error) {
   return true;
 }
 
+/* Everything the editor is made of, in the order it is read. */
+static size_t live_editor_files(const char *path, const char *files[12]) {
+  static const char *const base[] = {
+      "monad/obsidian/orderless.mon", "monad/obsidian/marginalia.mon",
+      "monad/obsidian/widgets.mon",   "monad/obsidian/language.mon",
+      "monad/obsidian/physics.mon",   "monad/obsidian/mwm.mon"};
+  const char *interface = "monad/obsidian/interface.mon";
+  const char *init_path = live_editor_init_path();
+  size_t count = 0;
+  for (; count < sizeof(base) / sizeof(base[0]); ++count)
+    files[count] = base[count];
+  const bool whole = strcmp(path, base[0]) != 0 && strcmp(path, base[1]) != 0;
+  if (whole)
+    files[count++] = path;
+  /* Before the user's own file, which may then change any of it. */
+  if (strcmp(path, interface) != 0)
+    files[count++] = interface;
+  if (whole && strcmp(path, init_path) != 0)
+    files[count++] = init_path;
+  if (whole)
+    files[count++] = "monad/obsidian/transient-transform.mon";
+  return count;
+}
+
 static bool read_live_editor_source(const char *path, char **source,
                                     const char **error) {
+  const char *files[12];
+  const size_t count = live_editor_files(path, files);
   char *bundle = NULL;
-  if (!read_live_source("monad/obsidian/orderless.mon", &bundle, error))
-    return false;
-  char *marginalia = NULL;
-  if (!read_live_source("monad/obsidian/marginalia.mon", &marginalia, error) ||
-      !append_live_source(&bundle, marginalia, error)) {
-    free(bundle);
-    return false;
-  }
-  char *widgets = NULL;
-  if (!read_live_source("monad/obsidian/widgets.mon", &widgets, error) ||
-      !append_live_source(&bundle, widgets, error)) {
-    free(bundle);
-    return false;
-  }
-  char *language = NULL;
-  if (!read_live_source("monad/obsidian/language.mon", &language, error) ||
-      !append_live_source(&bundle, language, error)) {
-    free(bundle);
-    return false;
-  }
-  char *physics = NULL;
-  if (!read_live_source("monad/obsidian/physics.mon", &physics, error) ||
-      !append_live_source(&bundle, physics, error)) {
-    free(bundle);
-    return false;
-  }
-  char *mwm = NULL;
-  if (!read_live_source("monad/obsidian/mwm.mon", &mwm, error) ||
-      !append_live_source(&bundle, mwm, error)) {
-    free(bundle);
-    return false;
-  }
-
-  if (strcmp(path, "monad/obsidian/orderless.mon") != 0 &&
-      strcmp(path, "monad/obsidian/marginalia.mon") != 0) {
-    char *module = NULL;
-    if (!read_live_source(path, &module, error) ||
-        !append_live_source(&bundle, module, error)) {
+  for (size_t i = 0; i < count; ++i) {
+    char *part = NULL;
+    if (!read_live_source(files[i], &part, error) ||
+        (bundle && !append_live_source(&bundle, part, error))) {
       free(bundle);
       return false;
     }
-  }
-  const char *init_path = live_editor_init_path();
-  if (strcmp(path, init_path) != 0 &&
-      strcmp(path, "monad/obsidian/orderless.mon") != 0 &&
-      strcmp(path, "monad/obsidian/marginalia.mon") != 0) {
-    char *init = NULL;
-    if (!read_live_source(init_path, &init, error) ||
-        !append_live_source(&bundle, init, error)) {
-      free(bundle);
-      return false;
-    }
-  }
-  if (strcmp(path, "monad/obsidian/orderless.mon") != 0 &&
-      strcmp(path, "monad/obsidian/marginalia.mon") != 0) {
-    char *transient_transform = NULL;
-    if (!read_live_source("monad/obsidian/transient-transform.mon",
-                          &transient_transform, error) ||
-        !append_live_source(&bundle, transient_transform, error)) {
-      free(bundle);
-      return false;
-    }
+    if (!bundle)
+      bundle = part;
   }
   *source = bundle;
   return true;
@@ -6640,6 +6699,7 @@ static bool live_editor_load_source(ObsMonadRuntime *host, const char *path,
       *error = "Monad editor keymap images were not prepared";
     ok = false;
   }
+  obs_frame_gate_lock(); /* frames may be reading keys and commands */
   if (ok) {
     commit_keymap_images();
     for (size_t i = 0; i < OBS_LIVE_MAP_CAP; ++i)
@@ -6654,6 +6714,7 @@ static bool live_editor_load_source(ObsMonadRuntime *host, const char *path,
     if (error && !*error)
       *error = monad_live_evaluator_last_diagnostic(s_evaluator);
   }
+  obs_frame_gate_unlock();
   release_staged_operations();
   s_keymap_transaction = false;
   s_keymap_images_prepared = false;
@@ -6669,6 +6730,7 @@ static bool live_editor_load_source(ObsMonadRuntime *host, const char *path,
       *error = monad_live_evaluator_last_diagnostic(s_evaluator);
   }
   if (ok) {
+    snprintf(s_current_path, sizeof(s_current_path), "%s", path);
     free(s_current_source);
     s_current_source = source;
   } else {
@@ -6691,6 +6753,61 @@ bool obs_monad_live_editor_load_file(ObsMonadRuntime *host, const char *path,
   if (!read_live_editor_source(path, &source, error))
     return false;
   return live_editor_load_source(host, path, source, error);
+}
+
+bool obs_monad_live_editor_evaluate(const char *form, const char *path,
+                                    const char **error) {
+  *error = NULL;
+  if (!s_evaluator || !s_module_loaded || !obs_monad_on_owner_thread()) {
+    *error = "Monad is still starting";
+    return false;
+  }
+  /* No batch: batches share their symbol names and cannot redefine. */
+  const bool ok = monad_live_evaluator_run_named_quiet(s_evaluator, form, path);
+  if (!ok)
+    *error = monad_live_evaluator_last_diagnostic(s_evaluator);
+  return ok;
+}
+
+size_t obs_monad_live_editor_sources(const char *paths[12]) {
+  return s_module_loaded ? live_editor_files(s_current_path, paths) : 0;
+}
+
+bool obs_monad_live_editor_redefine(const ObsSourceIndex *index,
+                                    const char *form,
+                                    const char *(*draft)(const char *name),
+                                    size_t *count, size_t *line,
+                                    const char **error) {
+  char name[128];
+  bool procedure;
+  *count = *line = 0;
+  if (!obs_source_form_name(form, name, sizeof(name), &procedure)) {
+    *error = "This defines nothing";
+    return false;
+  }
+  if (!obs_monad_live_editor_evaluate(form, name, error)) {
+    const monad_compiler_diagnostic_t *why =
+        s_evaluator ? monad_live_evaluator_diagnostic(s_evaluator) : NULL;
+    if (why)
+      *line = why->line;
+    return false;
+  }
+  if (procedure)
+    remember_closure(name);
+  *count = 1;
+  /* Compiled callers keep calling what they were compiled with, so they are
+   * compiled again. Variables are not: what has been set stays set. */
+  const ObsDefinition *users[256];
+  const size_t n = obs_source_index_users(index, name, users, 256);
+  for (size_t i = 0; i < n; ++i) {
+    const char *text = draft ? draft(users[i]->name) : NULL;
+    if (!obs_monad_live_editor_evaluate(text ? text : users[i]->text,
+                                        users[i]->name, error))
+      return false;
+    remember_closure(users[i]->name);
+    ++*count;
+  }
+  return true;
 }
 
 bool obs_monad_live_editor_reload_file(ObsMonadRuntime *host, const char *path,
@@ -6846,6 +6963,8 @@ void obs_monad_live_editor_close(ObsMonadRuntime *host) {
   if (!host || host != s_host)
     return;
   obs_monad_window_discard_live_callbacks();
+  obs_monad_ui_discard_live_callbacks();
+  forget_redefined();
   keymap_clear_overriding();
   obs_monad_live_command_catalog_finish(false);
   obs_monad_live_command_catalog_clear();

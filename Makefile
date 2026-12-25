@@ -96,7 +96,8 @@ SHADER_COMPS = $(wildcard $(SHADER_DIR)/*.comp)
 SHADER_TASKS = $(wildcard $(SHADER_DIR)/*.task)
 SHADER_MESHS = $(wildcard $(SHADER_DIR)/*.mesh)
 IBL_FP16_SPVS = $(SHADER_DIR)/equirect2cube.fp16.comp.spv $(SHADER_DIR)/irradiance.fp16.comp.spv $(SHADER_DIR)/prefilter.fp16.comp.spv
-SHADER_SPVS = $(SHADER_VERTS:.vert=.vert.spv) $(SHADER_FRAGS:.frag=.frag.spv) $(SHADER_COMPS:.comp=.comp.spv) $(SHADER_TASKS:.task=.task.spv) $(SHADER_MESHS:.mesh=.mesh.spv) $(IBL_FP16_SPVS)
+PICK_SPVS = $(SHADER_DIR)/pbr.pick.frag.spv $(SHADER_DIR)/sdf.pick.frag.spv
+SHADER_SPVS = $(SHADER_VERTS:.vert=.vert.spv) $(SHADER_FRAGS:.frag=.frag.spv) $(SHADER_COMPS:.comp=.comp.spv) $(SHADER_TASKS:.task=.task.spv) $(SHADER_MESHS:.mesh=.mesh.spv) $(IBL_FP16_SPVS) $(PICK_SPVS)
 SPV_HEADERS = $(SHADER_SPVS:.spv=.spv.h)
 
 # Fonts
@@ -135,6 +136,9 @@ $(SHADER_DIR)/%.frag.spv: $(SHADER_DIR)/%.frag
 	$(GLSLANG) -V --target-env vulkan1.3 $< -o $@
 $(SHADER_DIR)/%.comp.spv: $(SHADER_DIR)/%.comp
 	$(GLSLANG) -V --target-env vulkan1.3 $< -o $@
+# The same fragments writing names instead of colours
+$(SHADER_DIR)/%.pick.frag.spv: $(SHADER_DIR)/%.frag
+	$(GLSLANG) -V --target-env vulkan1.3 --define-macro OBS_PICK=1 $< -o $@
 $(SHADER_DIR)/%.fp16.comp.spv: $(SHADER_DIR)/%.comp
 	$(GLSLANG) -V --target-env vulkan1.3 --define-macro OBS_IBL_STORAGE_16F=1 $< -o $@
 $(SHADER_DIR)/%.task.spv: $(SHADER_DIR)/%.task
@@ -490,9 +494,9 @@ test-gltf-skin-override-runtime: $(TEST_BUILD)/gltf-skin-override-runtime
 
 test-native: test-gltf-skin-override-runtime
 
-$(TEST_BUILD)/skin-override-index-bench: tools/bench/skin_override_index_bench.c src/scene/skin_override_index.c src/scene/skin_override_index.h
+$(TEST_BUILD)/skin-override-index-bench: Makefile tools/bench/skin_override_index_bench.c src/scene/skin_override_index.c src/scene/skin_override_index.h
 	@mkdir -p $(TEST_BUILD)
-	$(CC) -std=c23 -O3 -DNDEBUG -Wall -Wextra -Werror -pedantic -Isrc/scene tools/bench/skin_override_index_bench.c src/scene/skin_override_index.c -o $@
+	$(CC) -std=c23 -O3 -g -DNDEBUG -Wall -Wextra -Werror -pedantic -Isrc/scene tools/bench/skin_override_index_bench.c src/scene/skin_override_index.c -o $@
 
 .PHONY: bench-skin-overrides
 bench-skin-overrides: $(TEST_BUILD)/skin-override-index-bench
@@ -521,20 +525,21 @@ $(TEST_BUILD)/gltf-animation-channels-bench: \
 bench-animation-channels: $(TEST_BUILD)/gltf-animation-channels-bench
 	@$(TEST_BUILD)/gltf-animation-channels-bench $(or $(BENCH_ITERATIONS),16)
 
-$(TEST_BUILD)/transparent-sort-bench: tools/bench/transparent_sort_bench.c src/graphics/renderer.c src/graphics/renderer.h
+$(TEST_BUILD)/transparent-sort-bench: tools/bench/transparent_sort_bench.c src/graphics/transparent_sort.c src/graphics/renderer.h
 	@mkdir -p $(TEST_BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) -D_POSIX_C_SOURCE=200809L \
 		-ffunction-sections -fdata-sections tools/bench/transparent_sort_bench.c \
-		src/graphics/renderer.c -Wl,--gc-sections -lvulkan -lglfw -lcglm -lm \
+		src/graphics/transparent_sort.c \
+		-Wl,--gc-sections -lcglm -lm \
 		-o $@
 
 .PHONY: test-transparent-sort
-$(TEST_BUILD)/transparent-sort: tests/native/transparent_sort.c src/graphics/renderer.c src/graphics/renderer.h
+$(TEST_BUILD)/transparent-sort: tests/native/transparent_sort.c src/graphics/transparent_sort.c src/graphics/renderer.h
 	@mkdir -p $(TEST_BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) -D_POSIX_C_SOURCE=200809L \
 		-ffunction-sections -fdata-sections tests/native/transparent_sort.c \
-		src/graphics/renderer.c -Wl,--gc-sections -Wl,--wrap=realloc \
-		-lvulkan -lglfw -lcglm -lm -o $@
+		-Wl,--gc-sections -Wl,--wrap=realloc \
+		src/graphics/transparent_sort.c -lcglm -lm -o $@
 
 test-transparent-sort: $(TEST_BUILD)/transparent-sort
 	@$(TEST_BUILD)/transparent-sort
@@ -901,6 +906,15 @@ BENCH_ASSET_ROOT ?= assets
 BENCH_MONAD_MANIFEST ?= tests/monad/bench-scene.mon
 BENCH_OUTPUT ?= build/bench/monad-$(shell date -u +%Y%m%dT%H%M%SZ)
 BENCH_SELECTION ?= all
+BENCH_REQUIRED_GPU_STAGES ?= shadow.cascade.0 shadow.cascade.1 shadow.cascade.2 shadow.cascade.3 hzb.mip.0
+PROFILE_RUNS ?= $(BENCH_RUNS)
+PROFILE_OUTPUT ?= $(BENCH_OUTPUT)
+PROFILE_CPU ?= on
+PROFILE_FUNCTIONS ?= on
+PROFILE_MEMORY ?= on
+PROFILE_REQUIRED_GPU_STAGES ?= main_forward hzb.mip.0
+PROFILE_GPROFNG_FRAMES ?= 200
+PROFILE_TRANSPARENT_SORT_ITERATIONS ?= 512
 
 # Canonical aggregate CLI. Individual recipes below remain Make-owned build/run
 # implementations; ./make provides selection, requirements and status output.
@@ -908,6 +922,75 @@ BENCH_SELECTION ?= all
 bench:
 	@./make bench "$(BENCH_SELECTION)" --runs "$(BENCH_RUNS)" \
 	  --asset-root "$(BENCH_ASSET_ROOT)"
+
+.PHONY: profile
+profile:
+	@$(if $(filter on,$(PROFILE_CPU)),./make bench cpu --color "$(BENCH_COLOR)",:)
+	@BENCH_PROFILE_MEMORY="$(PROFILE_MEMORY)" \
+	  BENCH_REQUIRED_GPU_STAGES="$(PROFILE_REQUIRED_GPU_STAGES)" \
+	  ./make profile engine --runs "$(PROFILE_RUNS)" \
+	  --output "$(PROFILE_OUTPUT)" --color "$(BENCH_COLOR)"
+	@$(if $(filter on,$(PROFILE_FUNCTIONS)),$(MAKE) --no-print-directory profile-functions PROFILE_OUTPUT="$(PROFILE_OUTPUT)",:)
+
+.PHONY: profile-functions
+profile-functions: $(TEST_BUILD)/skin-override-index-bench $(TEST_BUILD)/transparent-sort-bench
+	@command -v valgrind >/dev/null 2>&1 || { echo "Callgrind requires valgrind" >&2; exit 1; }
+	@command -v callgrind_annotate >/dev/null 2>&1 || { echo "Callgrind requires callgrind_annotate" >&2; exit 1; }
+	@mkdir -p "$(PROFILE_OUTPUT)"
+	@test ! -e "$(PROFILE_OUTPUT)/profile-callgrind.out" && \
+	  test ! -e "$(PROFILE_OUTPUT)/profile-callgrind.txt" && \
+	  test ! -e "$(PROFILE_OUTPUT)/profile-transparent-sort-callgrind.out" && \
+	  test ! -e "$(PROFILE_OUTPUT)/profile-transparent-sort-callgrind.txt" || { \
+	  echo "Refusing to overwrite Callgrind artifacts in $(PROFILE_OUTPUT)" >&2; exit 1; }
+	@set -e; if command -v gprofng >/dev/null 2>&1; then \
+	  test ! -e "$(PROFILE_OUTPUT)/profile-gprofng.er" && \
+	    test ! -e "$(PROFILE_OUTPUT)/profile-gprofng.txt" && \
+	    test ! -e "$(PROFILE_OUTPUT)/profile-gprofng-transparent-sort.er" && \
+	    test ! -e "$(PROFILE_OUTPUT)/profile-gprofng-transparent-sort.txt" || { \
+	    echo "Refusing to overwrite gprofng artifacts in $(PROFILE_OUTPUT)" >&2; exit 1; }; \
+	  gprofng collect app -p 1 \
+	    -o "$(abspath $(PROFILE_OUTPUT)/profile-gprofng.er)" -- \
+	    $(TEST_BUILD)/skin-override-index-bench "$(PROFILE_GPROFNG_FRAMES)" \
+	    >"$(PROFILE_OUTPUT)/profile-gprofng.log" 2>&1; \
+	  gprofng display text -functions \
+	    "$(PROFILE_OUTPUT)/profile-gprofng.er" \
+	    >"$(PROFILE_OUTPUT)/profile-gprofng.txt"; \
+	  echo "gprofng sampled CPU profile · skin override benchmark · $(PROFILE_GPROFNG_FRAMES) frames"; \
+	  cat "$(PROFILE_OUTPUT)/profile-gprofng.txt"; \
+	  gprofng collect app -p 1 \
+	    -o "$(abspath $(PROFILE_OUTPUT)/profile-gprofng-transparent-sort.er)" -- \
+	    $(TEST_BUILD)/transparent-sort-bench "$(PROFILE_TRANSPARENT_SORT_ITERATIONS)" \
+	    >"$(PROFILE_OUTPUT)/profile-gprofng-transparent-sort.log" 2>&1; \
+	  gprofng display text -functions \
+	    "$(PROFILE_OUTPUT)/profile-gprofng-transparent-sort.er" \
+	    >"$(PROFILE_OUTPUT)/profile-gprofng-transparent-sort.txt"; \
+	  echo "gprofng sampled CPU profile · transparent sort · $(PROFILE_TRANSPARENT_SORT_ITERATIONS) sorts per sample"; \
+	  cat "$(PROFILE_OUTPUT)/profile-gprofng-transparent-sort.txt"; \
+	else \
+	  echo "gprofng SKIP · not installed"; \
+	fi
+	@valgrind --error-exitcode=99 --tool=callgrind --cache-sim=yes --branch-sim=yes \
+	  --callgrind-out-file="$(abspath $(PROFILE_OUTPUT)/profile-callgrind.out)" -- \
+	  $(TEST_BUILD)/skin-override-index-bench 1 \
+	  >"$(PROFILE_OUTPUT)/profile-callgrind.log" 2>&1
+	@callgrind_annotate --inclusive=yes --tree=both --show-percs=yes \
+	  --threshold=1 --show=Ir,Dr,Dw,I1mr,D1mr,DLmr,Bc,Bcm \
+	  --sort=Ir,Dr,Dw,D1mr,DLmr \
+	  "$(PROFILE_OUTPUT)/profile-callgrind.out" \
+	  >"$(PROFILE_OUTPUT)/profile-callgrind.txt"
+	@echo "Callgrind function/cache profile · skin override benchmark · one frame per workload size"
+	@cat "$(PROFILE_OUTPUT)/profile-callgrind.txt"
+	@valgrind --error-exitcode=99 --tool=callgrind --cache-sim=yes --branch-sim=yes \
+	  --callgrind-out-file="$(abspath $(PROFILE_OUTPUT)/profile-transparent-sort-callgrind.out)" -- \
+	  $(TEST_BUILD)/transparent-sort-bench 1 \
+	  >"$(PROFILE_OUTPUT)/profile-transparent-sort-callgrind.log" 2>&1
+	@callgrind_annotate --inclusive=yes --tree=both --show-percs=yes \
+	  --threshold=0.1 --show=Ir,Dr,Dw,I1mr,D1mr,DLmr,Bc,Bcm \
+	  --sort=Ir,Dr,Dw,D1mr,DLmr \
+	  "$(PROFILE_OUTPUT)/profile-transparent-sort-callgrind.out" \
+	  >"$(PROFILE_OUTPUT)/profile-transparent-sort-callgrind.txt"
+	@echo "Callgrind function/cache profile · transparent sort · one sort per workload"
+	@cat "$(PROFILE_OUTPUT)/profile-transparent-sort-callgrind.txt"
 
 .PHONY: bench-monad
 bench-monad: $(EXECUTABLE)
@@ -927,11 +1010,8 @@ bench-monad: $(EXECUTABLE)
 	  $(if $(BENCH_MAX_REGRESSION_PCT),--max-regression-pct "$(BENCH_MAX_REGRESSION_PCT)") \
 	  --monad-manifest "$(BENCH_MONAD_MANIFEST)" \
 	  $(if $(filter on,$(BENCH_GPU_TIMESTAMPS)),\
-	  --require-gpu-stage shadow.cascade.0 \
-	  --require-gpu-stage shadow.cascade.1 \
-	  --require-gpu-stage shadow.cascade.2 \
-	  --require-gpu-stage shadow.cascade.3 \
-	  --require-gpu-stage hzb.mip.0) \
+	  $(foreach stage,$(BENCH_REQUIRED_GPU_STAGES),--require-gpu-stage $(stage))) \
+	  $(if $(filter on,$(BENCH_PROFILE_MEMORY)),--profile-memory) \
 	  --output "$(BENCH_OUTPUT)" --color "$(BENCH_COLOR)"
 
 .PHONY: bench-monad-validation
@@ -993,6 +1073,94 @@ $(TEST_BUILD)/baked: tests/native/baked.c src/core/baked.c src/core/baked.h
 	$(CC) $(CFLAGS) -Isrc/core tests/native/baked.c src/core/baked.c -o $@ -pthread
 test-native: test-baked
 
+test-alongside: $(TEST_BUILD)/alongside
+	@$(TEST_BUILD)/alongside
+$(TEST_BUILD)/alongside: tests/native/alongside.c src/platform/alongside.c src/platform/alongside.h
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) -fsanitize=thread tests/native/alongside.c src/platform/alongside.c -o $@ -pthread
+test-native: test-alongside
+
+test-scroll-area: $(TEST_BUILD)/scroll-area
+	@$(TEST_BUILD)/scroll-area
+$(TEST_BUILD)/scroll-area: tests/native/scroll_area.c src/editor/scroll_area.c src/editor/scroll_area.h
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -Isrc/editor tests/native/scroll_area.c src/editor/scroll_area.c -o $@ -lm
+test-native: test-scroll-area
+
+.PHONY: test-source-index
+$(TEST_BUILD)/source-index: tests/native/source_index.c src/monad/source_index.c src/monad/source_index.h src/core/atomic_file.c
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -Isrc/monad -Isrc/core tests/native/source_index.c src/monad/source_index.c src/core/atomic_file.c -o $@
+
+test-source-index: $(TEST_BUILD)/source-index
+	@$(TEST_BUILD)/source-index
+
+test-native: test-source-index
+
+.PHONY: test-transform-parts
+$(TEST_BUILD)/transform-parts: tests/native/transform_parts.c src/scene/transform_parts.c src/scene/transform_parts.h
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(TEST_NATIVE_CFLAGS) -Isrc/scene tests/native/transform_parts.c src/scene/transform_parts.c -lm -o $@
+
+test-transform-parts: $(TEST_BUILD)/transform-parts
+	@$(TEST_BUILD)/transform-parts
+
+test-native: test-transform-parts
+
+.PHONY: test-view-fit
+test-view-fit: $(TEST_BUILD)/view-fit
+	$<
+$(TEST_BUILD)/view-fit: tests/native/view_fit.c src/editor/view_fit.c src/editor/view_fit.h
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) $(filter %.c,$^) -o $@ -lm
+test-native: test-view-fit
+
+.PHONY: test-authored
+test-authored: $(TEST_BUILD)/authored
+	$<
+$(TEST_BUILD)/authored: tests/native/authored.c $(LIB_OBJECTS) $(JOLTC_STATIC)
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) $< $(LIB_OBJECTS) -o $@ $(LDFLAGS)
+test-native: test-authored
+
+.PHONY: test-fracture
+test-fracture: $(TEST_BUILD)/fracture
+	$<
+$(TEST_BUILD)/fracture: tests/native/fracture.c src/physics/fracture.c src/physics/fracture.h src/graphics/flat_fill.c src/graphics/flat_fill.h src/audio/acoustics.c src/audio/acoustics.h
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) $(filter %.c,$^) -o $@ -lm
+test-native: test-fracture
+
+.PHONY: test-shatter-sound
+test-shatter-sound: $(TEST_BUILD)/shatter-sound
+	$<
+$(TEST_BUILD)/shatter-sound: tests/native/shatter_sound.c src/audio/foley.c src/audio/acoustics.c src/audio/foley.h src/audio/acoustics.h
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) $(filter %.c,$^) -o $@ -lm
+test-native: test-shatter-sound
+
+# Needs a GPU, but no display.
+.PHONY: test-headless-shatter
+test-headless-shatter: $(TEST_BUILD)/shatter
+	$<
+$(TEST_BUILD)/shatter: tests/native/shatter.c $(LIB_OBJECTS) $(JOLTC_STATIC)
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) $< $(LIB_OBJECTS) -o $@ $(LDFLAGS)
+
+.PHONY: test-headless-museum-force
+test-headless-museum-force: $(TEST_BUILD)/museum-force
+	$<
+$(TEST_BUILD)/museum-force: tests/native/museum_force.c $(LIB_OBJECTS) $(JOLTC_STATIC)
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) $< $(LIB_OBJECTS) -o $@ $(LDFLAGS)
+
+.PHONY: test-headless-pick
+test-headless-pick: $(TEST_BUILD)/pick
+	$<
+$(TEST_BUILD)/pick: tests/native/pick.c $(LIB_OBJECTS) $(JOLTC_STATIC)
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) $< $(LIB_OBJECTS) -o $@ $(LDFLAGS)
+
 .PHONY: render-capture
 render-capture: $(TEST_BUILD)/render-capture
 $(TEST_BUILD)/render-capture: tests/native/render_capture.c $(LIB_OBJECTS) $(JOLTC_STATIC)
@@ -1017,7 +1185,13 @@ $(WEB)/build/synth.wasm: $(wildcard $(WEB)/synth/*.c $(WEB)/synth/libc/*.h) src/
 	clang --target=wasm32 -std=c23 -O3 -msimd128 -mbulk-memory -fno-math-errno -Wall -Wextra -nostdlib -I$(WEB)/synth/libc -Isrc/core -Isrc/audio \
 		-Wl,--no-entry -Wl,--strip-all -o $@ $(filter %.c,$^)
 
-web: $(TEST_BUILD)/render-capture $(TEST_BUILD)/web-sounds
+# Exposure and autofocus, so that both editions see alike.
+$(WEB)/build/lens.wasm: $(WEB)/lens/lens.c $(wildcard $(WEB)/synth/libc/*.h) src/graphics/exposure.c src/graphics/autofocus.c src/graphics/exposure.h src/graphics/autofocus.h
+	@mkdir -p $(@D)
+	clang --target=wasm32 -std=c23 -Oz -mbulk-memory -fno-math-errno -Wall -Wextra -nostdlib -I$(WEB)/synth/libc -Isrc/graphics \
+		-Wl,--no-entry -Wl,--strip-all -o $@ $(filter %.c,$^)
+
+web: $(TEST_BUILD)/render-capture $(TEST_BUILD)/web-sounds $(WEB)/build/lens.wasm
 	@mkdir -p $(WEB)/build/raw
 	$(TEST_BUILD)/render-capture --museum --size 320x200 --frames 1 --output $(WEB)/build/last.rgba --export $(WEB)/build/raw
 	$(TEST_BUILD)/web-sounds $(WEB)/build/raw/sounds.wav $(WEB)/build/raw/sounds.json
@@ -1310,6 +1484,7 @@ help:
 	@echo "  test-frame - Run frame-scoped foreign-object integration harness"
 	@echo "  bench     - Run the unified benchmark CLI (all registered workloads)"
 	@echo "  ./make bench --list - List benchmark names and requirements"
+	@echo "  profile   - Run CPU benchmarks, engine timings, gprofng, Callgrind and Massif"
 	@echo "  help      - Show this help message"
 
 .PHONY: all libs test-keychords-monad install uninstall clean distclean rebuild run debug help

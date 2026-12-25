@@ -82,7 +82,7 @@ static bool parse_obj_vertices(const char *path, const vec4 color,
   if (!vertex_count || vertex_count > UINT32_MAX ||
       vertex_count > SIZE_MAX / sizeof(*vertices))
     goto done;
-  vertices = malloc(vertex_count * sizeof(*vertices));
+  vertices = calloc(vertex_count, sizeof(*vertices));
   if (!vertices)
     goto done;
 
@@ -134,6 +134,10 @@ static Mesh upload_obj(Scene *target, const char *path, char *name,
   mesh.megaBaseVertex = UINT32_MAX;
   mesh.megaBaseIndex = UINT32_MAX;
   mesh.dynamicBaseVertex = UINT32_MAX;
+  /* 0 would be the first joint there is. */
+  mesh.jointOffset = -1;
+  mesh.emissiveStrength = 1.0f;
+  mesh.ior = 1.5f;
   mesh.textureIndex = -1;
   mesh.normalMapIndex = -1;
   mesh.metallicRoughIndex = -1;
@@ -151,11 +155,21 @@ static Mesh upload_obj(Scene *target, const char *path, char *name,
       target->meshes.count >= INT32_MAX ||
       !meshes_reserve(&target->meshes, target->meshes.count + 1))
     return mesh;
-  mesh.megaBaseVertex = megaBufferAllocate(&context, vertices, count);
-  if (mesh.megaBaseVertex == UINT32_MAX)
+  /* Meshlets need indices, and only what has meshlets is culled, outlined and
+   * casts a shadow. */
+  uint32_t *indices = malloc((size_t)count * sizeof(*indices));
+  if (!indices)
     return mesh;
-  mesh.vertexCount = count;
-  mesh.indexCount = 0;
+  for (uint32_t i = 0; i < count; ++i)
+    indices[i] = i;
+  const bool uploaded =
+      obs_renderer_upload(&mesh, vertices, count, indices, count);
+  free(indices);
+  if (!uploaded) {
+    mesh.megaBaseVertex = UINT32_MAX;
+    return mesh;
+  }
+  flushUploadStagingBuffer(&context);
   glm_vec3_copy(vertices[0].pos, mesh.aabbMin);
   glm_vec3_copy(vertices[0].pos, mesh.aabbMax);
   for (uint32_t i = 1; i < count; ++i) {

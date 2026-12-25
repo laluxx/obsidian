@@ -58,6 +58,43 @@ bool physics_raycast_body(const float origin[3], const float direction[3],
 bool physics_mesh_set_surface(Mesh *mesh, ObsSurface surface);
 bool physics_point_overlap_count(const float point[3], uint64_t *count);
 
+/// What happened in the last step
+
+/* Two bodies meeting, as they were just before it changed them. */
+typedef struct {
+  uint32_t body[2];
+  float velocity[2][3];
+  float weighs[2];  /* kg; INFINITY for what cannot move */
+  float at[3];
+  float normal[3];  /* from the first to the second */
+  float speed;      /* towards each other, m/s */
+} PhysicsImpact;
+/* One body lying on another. */
+typedef struct {
+  uint32_t upper, lower;
+  float height, weighs; /* of the upper one */
+} PhysicsRest;
+/* Valid until the next physics_step(); when a step had more than fit, the rest
+ * is left out. */
+size_t physics_impacts(const PhysicsImpact **impacts);
+size_t physics_rests(const PhysicsRest **rests);
+/* Energy the blow had to give away, J. */
+float physics_impact_energy(const PhysicsImpact *impact);
+
+/// Any convex shape
+
+/* Around its own origin; NULL when it cannot be made into one. */
+void *physics_hull_create(const float (*points)[3], uint32_t count);
+void physics_hull_free(void *hull);
+/* Replaces the body of `mesh`, at its present place, using its mass. */
+bool physics_mesh_set_hull(Mesh *mesh, const void *hull, ObsSurface surface);
+/* Takes the body out of the world, or puts it back as it was. */
+bool physics_mesh_set_present(Mesh *mesh, bool present);
+bool physics_mesh_is_present(const Mesh *mesh);
+ObsSurface physics_mesh_surface(const Mesh *mesh);
+/* Whatever body this is; false when it cannot move. */
+bool physics_set_velocity(uint32_t body_id, const float velocity[3]);
+
 /* Level geometry without a render mesh. Bodies live until physics_cleanup().
  * rotation is an xyzw quaternion or NULL. Mesh vertices are in world space. */
 bool physics_static_box_create(const float center[3],

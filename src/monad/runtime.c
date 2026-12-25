@@ -1,6 +1,7 @@
 /// runtime.c — Embedded Monad lifecycle and live module loading
 /// Implementation
 #define _POSIX_C_SOURCE 200809L
+#include "startup_trace.h"
 #include "runtime.h"
 #include "benchmark_manifest.h"
 #include "bindings.h"
@@ -806,6 +807,7 @@ void obs_monad_engine_boot_from_environment(void) {
   ++s_report.attempts;
   uint64_t start_ns = obs_reload_clock_ns();
   bool loaded = obs_monad_load_file(&s_engine, path, &result, &error);
+  obs_startup_mark("  boot module");
   if (!boot_record_result(path, loaded, result, &error, start_ns))
     return;
   if (!obs_monad_live_editor_enabled())
@@ -820,6 +822,7 @@ void obs_monad_engine_boot_from_environment(void) {
                          : "live editor image initialization failed");
     return;
   }
+  obs_startup_mark("  live evaluator");
   const char *editor_path = getenv("OBSIDIAN_MONAD_EDITOR_BOOT");
   if (!editor_path || !*editor_path)
     editor_path = "monad/obsidian/editor.mon";
