@@ -9,9 +9,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define AMBISONIC_ORDER 1
-#define AMBISONIC_CHANNELS 4
-#define REVERB_SECONDS 1.6f
+/* Second order: a wall to the left is heard on the left, not merely wide. */
+#define AMBISONIC_ORDER 2
+#define AMBISONIC_CHANNELS 9
+#define REVERB_SECONDS 2.2f
+#define RAYS 8192
+#define BOUNCES 48
 
 /// Library
 
@@ -21,6 +24,7 @@
     X(BinauralEffectReset) X(DirectEffectCreate) X(DirectEffectRelease)        \
     X(DirectEffectApply) X(DirectEffectReset) X(ReflectionEffectCreate)        \
     X(ReflectionEffectRelease) X(ReflectionEffectApply)                        \
+    X(ReflectionEffectReset) X(AmbisonicsDecodeEffectReset)                    \
     X(AmbisonicsDecodeEffectCreate) X(AmbisonicsDecodeEffectRelease)           \
     X(AmbisonicsDecodeEffectApply) X(SceneCreate) X(SceneRelease)              \
     X(SceneCommit) X(StaticMeshCreate) X(StaticMeshRelease) X(StaticMeshAdd)   \
@@ -103,8 +107,8 @@ static void trace_room(IPLCoordinateSpace3 listener) {
                               .source = listener,
                               .reverbScale = {1.0f, 1.0f, 1.0f}};
     IPLSimulationSharedInputs shared = {.listener = listener,
-                                        .numRays = 4096,
-                                        .numBounces = 24,
+                                        .numRays = RAYS,
+                                        .numBounces = BOUNCES,
                                         .duration = REVERB_SECONDS,
                                         .order = AMBISONIC_ORDER,
                                         .irradianceMinDistance = 1.0f};
@@ -143,7 +147,8 @@ bool obs_steam_open(void) {
     IPLContextSettings context = {.version = STEAMAUDIO_VERSION,
                                   .simdLevel = IPL_SIMDLEVEL_AVX2};
     IPLAudioSettings audio = {AUDIO_SAMPLE_RATE, OBS_SPATIAL_BLOCK};
-    IPLHRTFSettings hrtf = {.type = IPL_HRTFTYPE_DEFAULT, .volume = 1.0f};
+    IPLHRTFSettings hrtf = {.type = IPL_HRTFTYPE_DEFAULT, .volume = 1.0f,
+                                .normType = IPL_HRTFNORMTYPE_RMS};
     s_ir_frames = (int)(REVERB_SECONDS * AUDIO_SAMPLE_RATE);
     bool ok = ipl.ContextCreate(&context, &s_context) == IPL_STATUS_SUCCESS &&
               ipl.HRTFCreate(s_context, &audio, &hrtf, &s_hrtf) ==
@@ -260,8 +265,8 @@ bool obs_steam_set_world(const ObsAcousticBox *boxes, uint32_t count) {
         .sceneType = IPL_SCENETYPE_DEFAULT,
         .reflectionType = IPL_REFLECTIONEFFECTTYPE_CONVOLUTION,
         .maxNumOcclusionSamples = 32,
-        .maxNumRays = 4096,
-        .numDiffuseSamples = 256,
+        .maxNumRays = RAYS,
+        .numDiffuseSamples = 1024,
         .maxDuration = REVERB_SECONDS,
         .maxOrder = AMBISONIC_ORDER,
         .maxNumSources = OBS_SPATIAL_VOICES + 1,
@@ -360,8 +365,13 @@ void obs_steam_voice_reset(uint32_t voice) {
     ipl.BinauralEffectReset(s_binaural[voice]);
 }
 
+void obs_steam_room_reset(void) {
+    ipl.ReflectionEffectReset(s_reflection);
+    ipl.AmbisonicsDecodeEffectReset(s_decode);
+}
+
 void obs_steam_voice_apply(uint32_t voice, const float *mono,
-                           const float direction[3], bool binaural, float *left,
+                           const float direction[3], float placed, float *left,
                            float *right, float *openness) {
     IPLDirectEffectParams direct = s_heard[voice];
     float *source[1] = {(float *)mono}, *filtered[1] = {s_filtered};
@@ -373,7 +383,7 @@ void obs_steam_voice_apply(uint32_t voice, const float *mono,
     IPLBinauralEffectParams params = {
         .direction = vec(direction),
         .interpolation = IPL_HRTFINTERPOLATION_BILINEAR,
-        .spatialBlend = binaural ? 1.0f : 0.0f,
+        .spatialBlend = placed,
         .hrtf = s_hrtf};
     ipl.BinauralEffectApply(s_binaural[voice], &params, &mid, &out);
     for (int i = 0; i < OBS_SPATIAL_BLOCK; ++i) {

@@ -83,6 +83,63 @@ static void test_oblique_steps(ObsCharacter *c) {
     assert(!stalled);
 }
 
+/* Out of its depth it floats with the eyes dry, dives, comes up and gets out. */
+static void test_swimming(ObsCharacter *c) {
+    const float surface = 40.0f, floor = 36.0f;
+    box(200, floor - 0.5f, 0, 20, 0.5f, 20, OBS_SURFACE_STONE);
+    box(212, floor + 1.0f, 0, 2, 3.05f, 20, OBS_SURFACE_STONE); /* a rim, 5 cm above */
+    obs_character_teleport(c, (float[]){200, floor + 0.5f, 0});
+    obs_character_set_water(c, surface);
+    const ObsCharacterInput idle = {0};
+    run(c, idle, 9.0f, 1 / 60.0f, NULL, NULL);
+    ObsCharacterView v = view_of(c);
+    assert(v.swimming && !v.grounded);
+    assert(v.eye[1] > surface + 0.05f && v.eye[1] < surface + 0.5f);
+    const float rest = v.feet[1];
+    run(c, idle, 2.0f, 1 / 60.0f, NULL, NULL);
+    assert(fabsf(view_of(c).feet[1] - rest) < 0.01f); /* without bobbing for ever */
+
+    const ObsCharacterInput dive = {.move = {0, 1}, .yaw = 1.5707963f, .pitch = -1.2f};
+    run(c, dive, 1.5f, 1 / 60.0f, NULL, NULL);
+    assert(view_of(c).eye[1] < surface - 0.8f);
+    /* The same at any frame rate. */
+    const float deep = view_of(c).feet[1];
+    obs_character_teleport(c, (float[]){200, rest, 0});
+    run(c, idle, 1.0f, 1 / 144.0f, NULL, NULL);
+    run(c, dive, 1.5f, 1 / 144.0f, NULL, NULL);
+    assert(fabsf(view_of(c).feet[1] - deep) < 0.15f);
+    run(c, idle, 6.0f, 1 / 60.0f, NULL, NULL);
+    assert(view_of(c).eye[1] > surface);
+
+    /* Level strokes, then a kick over the rim. */
+    obs_character_teleport(c, (float[]){206, rest, 0});
+    ObsCharacterInput stroke = {.move = {0, 1}};
+    run(c, stroke, 3.0f, 1 / 60.0f, NULL, NULL);
+    assert(view_of(c).feet[0] < 210.0f && view_of(c).feet[0] > 209.0f);
+    for (int i = 0; i < 4 && !view_of(c).grounded; ++i) {
+        stroke.jump = true;
+        run(c, stroke, 0.5f, 1 / 60.0f, NULL, NULL);
+        stroke.jump = false;
+        run(c, stroke, 0.2f, 1 / 60.0f, NULL, NULL);
+    }
+    run(c, idle, 0.5f, 1 / 60.0f, NULL, NULL);
+    v = view_of(c);
+    assert(v.grounded && !v.swimming && v.feet[1] > surface);
+
+    /* Being moved with the world does not stop anyone. */
+    obs_character_set_water(c, -INFINITY);
+    box(200, 60, 0, 30, 0.5f, 5, OBS_SURFACE_STONE);
+    box(200, 80, 0, 30, 0.5f, 5, OBS_SURFACE_STONE);
+    obs_character_teleport(c, (float[]){190, 60.52f, 0});
+    run(c, (ObsCharacterInput){.move = {0, 1}}, 1.0f, 1 / 60.0f, NULL, NULL);
+    const ObsCharacterView before = view_of(c);
+    obs_character_shift(c, (float[]){2, 20, 1});
+    v = view_of(c);
+    assert(fabsf(v.feet[0] - before.feet[0] - 2) < 1e-3f && fabsf(v.feet[1] - before.feet[1] - 20) < 1e-3f);
+    run(c, (ObsCharacterInput){.move = {0, 1}}, 1 / 60.0f, 1 / 60.0f, NULL, NULL);
+    assert(view_of(c).speed > 0.9f * before.speed && view_of(c).grounded);
+}
+
 static void test_character(void) {
     static Scene world;
     scene_init(&world);
@@ -200,6 +257,7 @@ static void test_character(void) {
     assert(heard.steps > 2 && heard.last == OBS_SURFACE_GRASS);
 
     test_oblique_steps(c);
+    test_swimming(c);
     obs_character_destroy(c);
     physics_cleanup();
     assert(!obs_character_create((float[]){0, 0, 0}, NULL));

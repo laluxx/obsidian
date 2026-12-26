@@ -1309,7 +1309,9 @@ int alloc_slot(mat4 model) {
   if (staticCount > UINT32_MAX - dynamic_draw_count - 1)
     return -1;
   uint32_t slot = staticCount + dynamic_draw_count;
-  if (slot > INT_MAX || !obs_mesh_ssbo_reserve(&context, slot + 1))
+  /* flushMeshSSBO made room for these. Growing here would free the table that
+   * the commands recorded so far read from, and the card would hang. */
+  if (slot >= context.meshDirtyCapacity)
     return -1;
 
   MeshGPUData *d = &((MeshGPUData *)context.meshSSBOMapped[frame_index])[slot];
@@ -2039,8 +2041,14 @@ bool obs_renderer_restore_static_mesh(Scene *owner, const char *name,
       !metadata->vertexCount || (metadata->indexCount && !indices) ||
       owner->tree.count > SCENE_TREE_MAX_NODES - 2 ||
       owner->meshes.count >= INT_MAX ||
-      !meshes_reserve(&owner->meshes, owner->meshes.count + 1))
+      !meshes_reserve(&owner->meshes, owner->meshes.count + 1)) {
+    static bool told; /* a full scene must not lose things in silence */
+    if (owner && !told && owner->tree.count > SCENE_TREE_MAX_NODES - 2) {
+      fprintf(stderr, "[Scene] full: %d nodes, \"%s\" and what follows is missing\n", owner->tree.count, name ? name : "");
+      told = true;
+    }
     return false;
+  }
 
   Mesh restored = *metadata;
   restored.name = strdup(name);
@@ -2499,8 +2507,8 @@ void cone(vec3 origin, float height, float radius, Color color) {
   }
   for (int i = 0; i < segs; i++) {
     indices[idx++] = bc;
-    indices[idx++] = bc + 2 + i;
     indices[idx++] = bc + 1 + i;
+    indices[idx++] = bc + 2 + i;
   }
 
   primitive_commit(&m, "Cone", verts, v, indices, idx);

@@ -2,6 +2,9 @@
 #include "museum_hall.h"
 #include "context.h"
 #include "museum_build.h"
+#include "museum_panel.h"
+#include "museum_fluids.h"
+#include "museum_lights.h"
 #include "museum_matter.h"
 #include "museum_sound.h"
 #include "physics.h"
@@ -108,7 +111,9 @@ static void build_shell(void) {
              OBS_FINISH_TILE, OBS_SURFACE_STONE);
 
   /* West: whole but for one slit that lets the evening in. */
-  wall(w, 0.0f, n, WEST, TALL, 1.5f);
+  wall(w, 0.0f, n, WEST, TALL, OBS_FLUIDS_DOOR_N);
+  wall(w, OBS_FLUIDS_DOOR_TOP, OBS_FLUIDS_DOOR_N, WEST, TALL, OBS_FLUIDS_DOOR_S);
+  wall(w, 0.0f, OBS_FLUIDS_DOOR_S, WEST, TALL, 1.5f);
   wall(w, 0.0f, 1.75f, WEST, TALL, s);
   /* North: low, open to the water. */
   wall(WEST, 0.0f, n, -16.5f, LOW, NORTH);
@@ -159,17 +164,49 @@ static void build_shell(void) {
 
 static void build_court(void) {
   const float w = WEST - THICK, n = NORTH - THICK, east = -8.32f;
-  static const float water[3] = {0.07f, 0.11f, 0.125f};
   static const float black[3] = {0.055f, 0.055f, 0.065f};
   raw(w, -0.9f, -3.7f, east, 0.0f, n);              /* along the hall */
   raw(-10.0f, -0.9f, COURT, east, 0.0f, -3.7f);     /* and along the first one */
   raw(w, -0.9f, COURT, WEST, 1.0f, -3.7f);
   raw(w, 0.0f, -3.7f, WEST, 1.0f, n);
-  (void)part(WEST, -0.9f, COURT, -10.0f, -0.11f, -3.7f, water, 0.04f, OBS_FINISH_PLAIN,
-             OBS_SURFACE_WATER);
+  /* A pale bed, so that the light the waves throw on it can be seen. */
+  static const float sand[3] = {0.78f, 0.74f, 0.66f};
+  (void)part(WEST, -0.95f, COURT, -10.0f, OBS_HALL_BED, -3.7f, sand, 0.6f, OBS_FINISH_TILE,
+             OBS_SURFACE_STONE);
+  /* Two steps lead in, all along the hall. */
+  for (int i = 0; i < 2; ++i)
+    (void)part(-13.4f, OBS_HALL_BED, -4.5f + 0.4f * (float)i, -10.0f,
+               OBS_HALL_BED + 0.2f * (float)(i + 1), -4.1f + 0.4f * (float)i, sand, 0.6f,
+               OBS_FINISH_TILE, OBS_SURFACE_STONE);
   for (int i = 0; i < 4; ++i)
-    raw(-14.9f - 0.05f * (float)i, -0.5f, -4.75f - 0.92f * (float)i,
+    raw(-14.9f - 0.05f * (float)i, OBS_HALL_BED, -4.75f - 0.92f * (float)i,
         -13.9f - 0.05f * (float)i, -0.02f, -4.1f - 0.92f * (float)i);
+  /* A few round stones, half in and half out. */
+  static const float pebble[][4] = {{-11.6f, -7.4f, 0.34f, 0.2f}, {-12.3f, -8.1f, 0.24f, 0.9f},
+                                    {-11.1f, -8.2f, 0.19f, 1.7f}, {-19.8f, -4.9f, 0.30f, 2.2f},
+                                    {-19.2f, -8.0f, 0.22f, 0.5f}, {-16.2f, -5.2f, 0.16f, 1.1f}};
+  for (size_t i = 0; i < sizeof(pebble) / sizeof(pebble[0]); ++i) {
+    static float line[11][2];
+    const float r = pebble[i][2];
+    for (int k = 0; k < 11; ++k) {
+      const float a = GLM_PIf * ((float)k / 10.0f - 0.5f);
+      line[k][0] = k % 10 ? r * cosf(a) * (1.0f + 0.08f * sinf(3.0f * a)) : 0.0f;
+      line[k][1] = 0.62f * r * sinf(a);
+    }
+    const size_t mesh = obs_build_lathe(line, 11, 24);
+    if (mesh == SIZE_MAX)
+      continue;
+    Mesh *m = &scene->meshes.items[mesh];
+    glm_vec3_copy((vec3){0.17f, 0.165f, 0.155f}, m->baseColorFactor);
+    m->roughnessFactor = 0.55f;
+    glm_translate_make(m->model, (vec3){pebble[i][0], OBS_HALL_BED + 0.5f * r, pebble[i][1]});
+    glm_rotate_y(m->model, pebble[i][3], m->model);
+    glm_scale(m->model, (vec3){1.25f, 1.0f, 0.9f});
+    glm_mat4_copy(m->model, m->local_transform);
+    (void)physics_static_box_create(
+        (float[]){pebble[i][0], OBS_HALL_BED + 0.45f * r, pebble[i][1]},
+        (float[]){0.8f * r, 0.5f * r, 0.6f * r}, NULL, OBS_SURFACE_STONE);
+  }
   /* What the engine is named after. */
   (void)part(-18.4f, -0.5f, -6.9f, -17.1f, 3.5f, -6.45f, black, 0.06f, OBS_FINISH_PLAIN,
              OBS_SURFACE_GLASS);
@@ -475,6 +512,7 @@ static void build_bottles(void) {
     Mesh *m = &scene->meshes.items[light];
     glm_vec3_copy((vec3){1.0f, 0.93f, 0.82f}, m->emissiveFactor);
     m->emissiveStrength = 1.6f;
+    (void)obs_light_add(OBS_LIGHT_TUBE, (float[]){x, 1.90f, back + 0.03f}, 0.16f, light);
   }
   for (int row = 0; row < 3; ++row)
     (void)part(x - 0.62f, 0.86f + 0.42f * (float)row, back + 0.03f, x + 0.62f,
@@ -518,6 +556,8 @@ void obs_hall_bottle(int kind) {
 #define MOST_FORCE 4.0e6f
 static const Stuff *const KINDS_OF[SAMPLES] = {&GLASS, &ROCK, &WOOD, &STEEL, &GOLD};
 
+bool obs_hall_sample_lit(int kind);
+static void build_press_button(void);
 static void build_press(void) {
   const float x = PRESS_X, z = PRESS_Z;
   static const float paint[3] = {0.86f, 0.62f, 0.12f};
@@ -539,6 +579,7 @@ static void build_press(void) {
                             OBS_SURFACE_METAL);
   }
   hall.piston_y = REST_Y;
+  build_press_button();
   for (int i = 0; i < SAMPLES; ++i) {
     make_box(&hall.samples[i], KINDS_OF[i], (float[]){x, ANVIL + SAMPLE / 2 + 0.002f, z},
              (float[]){SAMPLE, SAMPLE, SAMPLE}, 0.0f, 40, i != 4);
@@ -547,9 +588,26 @@ static void build_press(void) {
   }
 }
 
+static const char *const PRESS_NAME = "PRESS";
+static void press_it(int unused) { (void)unused; obs_hall_sample(SAMPLES); }
+static bool pressing(int unused) { (void)unused; return obs_hall_sample_lit(SAMPLES); }
+
+/* Where one looks for it: on the machine, and on what lies in it. */
+static void build_press_button(void) {
+  const ObsPanelButton button = {PRESS_NAME, press_it, pressing, 0};
+  (void)obs_panel_add_big((float[]){PRESS_X, 0.44f, PRESS_Z + 0.345f}, (float[]){0, 0.12f, 1}, 0.075f,
+                          (float[]){0.78f, 0.035f, 0.02f}, &button);
+  (void)obs_panel_add_target((float[]){PRESS_X, ANVIL + 0.16f, PRESS_Z}, 0.20f, &button);
+}
+
 void obs_hall_sample(int kind) {
   if (kind >= SAMPLES) {
-    hall.press = hall.press == RESTING ? SINKING : RISING;
+    /* What is crushed already is replaced; one button does it all. */
+    const Mesh *m = mesh_of(&hall.samples[hall.sample]);
+    const bool going = hall.press == SINKING || hall.press == PRESSING;
+    if (!going && (!m || !m->visible || m->broken))
+      put_home(&hall.samples[hall.sample]);
+    hall.press = going ? RISING : SINKING;
     return;
   }
   for (int i = 0; i < SAMPLES; ++i)

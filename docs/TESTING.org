@@ -84,6 +84,30 @@ filter interfaces; the test also covers their single-owner teardown path.
 After a failing GPU test look at =journalctl -k | grep Xid=: a hung card shows up
 later as an unrelated failed allocation.
 
+** Water and worlds
+
+| Command                     | Needs | Proves |
+|-----------------------------+-------+--------|
+| =make test-pool=            | CPU   | dispersion, conserved volume, floating bodies, gentle splashes without foam |
+| =make test-rain-sound=      | CPU   | every drop by what it fell on; louder with more, no beat, silence when dry |
+| =make test-collider=        | CPU   | each simple shape is recognised, hollow and crooked ones are not |
+| =make test-headless-collider= | GPU | =C= through the live keymap: fits, toggles, several at once; =G= keeps to the selection |
+| =make test-headless-museum-tour= | GPU | nine places and home; every lamp turns off, on, and stays on |
+| =make test-headless-museum-play= | GPU | a visitor plays: chess, prism, fox, press, piano, harp, lanterns; knobs by hand and by wheel; the stair, roof, chimes, telescope and sundial; arriving in another world; storm; every new room on foot; loudness |
+| =build/tests/chess=, =optics=, =instruments= | CPU | rules and search, rays, pitch, seams, calls and the endless air; part of =make test-native= |
+| =make test-buoyancy=        | CPU   | Jolt bodies float, swim or sink, and the water calms down |
+| =make test-spray=           | CPU   | drops fly, land and are few; waves break where the bed says |
+| =make test-fluid=           | CPU   | steel sinks in water and honey, swims in mercury as Archimedes says |
+| =make test-headless-fluids= | GPU   | four tanks keep their volume to a layer of cells and come to rest |
+| =make test-liquid-sound=    | CPU   | pitch and decay of bubbles, liquids, live flows |
+| =make test-character-controller= | CPU | swimming, diving, climbing out, crossing worlds |
+| =make test-headless-worlds= | GPU   | both corridors on foot, each world's look put on and off, and handles above 1,024 meshes |
+
+Each museum process takes about 1.5 GB of video memory: on a 12 GB card run at most four at once, or
+they fail for want of it.
+
+None of them judges beauty or how it sounds to an ear.
+
 * Run on the development workstation
 
 #+begin_src sh

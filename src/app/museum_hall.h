@@ -1,9 +1,14 @@
+
 /// museum_hall — the hall where things break, and the court before it
 #pragma once
 #include "mesh_links.h"
 #include <stdbool.h>
 
 /// Building
+
+/* The basin in the court: its bed, and how high the water stands. */
+#define OBS_HALL_BED -0.60f
+#define OBS_HALL_WATER -0.11f
 
 void obs_hall_build(void);
 /* Metres outside of everything built here; negative inside. */

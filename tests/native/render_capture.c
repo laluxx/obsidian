@@ -11,12 +11,15 @@
 #include "editor.h"
 #include "editor_frames.h"
 #include "gizmo.h"
+#include "fluid.h"
 #include "shatter.h"
 #include "wall_text.h"
 #include "gltf_loader.h"
 #include "keychords.h"
 #include "museum.h"
+#include "museum_lights.h"
 #include "physics.h"
+#include "post.h"
 #include "scene.h"
 #include "scene_buffers.h"
 #include "spatial.h"
@@ -106,8 +109,10 @@ static bool press_chord(const char *chord) {
 }
 
 int main(int argc, char **argv) {
-  bool orbit = false, museum = false, walk = false, blur = true;
-  bool press_all = false, click = false, edit = false;
+  bool orbit = false, museum = false, walk = false, blur = true, tour = false, steel = false;
+  float home_yaw = 0.0f, home_pitch = 0.0f;
+  int places[10], place_count = 0;
+  bool lights_off = false, press_all = false, click = false, edit = false;
   float focus = 0.0f; /* wheel steps */
   const char *press[8];
   uint32_t press_count = 0;
@@ -131,14 +136,18 @@ int main(int argc, char **argv) {
       orbit = true;
       continue;
     }
-    if (!strcmp(arg, "--museum") || !strcmp(arg, "--walk") ||
-        !strcmp(arg, "--no-dof") || !strcmp(arg, "--press-all") ||
+    if (!strcmp(arg, "--museum") || !strcmp(arg, "--walk") || !strcmp(arg, "--tour") ||
+        !strcmp(arg, "--no-dof") || !strcmp(arg, "--press-all") || !strcmp(arg, "--lights-off") ||
+        !strcmp(arg, "--drop-steel") ||
         !strcmp(arg, "--click") || !strcmp(arg, "--edit")) {
       edit |= !strcmp(arg, "--edit");
       click |= !strcmp(arg, "--click");
       press_all |= !strcmp(arg, "--press-all");
+      lights_off |= !strcmp(arg, "--lights-off");
       museum |= !strcmp(arg, "--museum");
       walk |= !strcmp(arg, "--walk");
+      tour |= !strcmp(arg, "--tour");
+      steel |= !strcmp(arg, "--drop-steel");
       blur &= !!strcmp(arg, "--no-dof");
       continue;
     }
@@ -166,6 +175,8 @@ int main(int argc, char **argv) {
       scenes[scene_count++] = value;
     else if (!strcmp(arg, "--press") && press_count < 8)
       press[press_count++] = value;
+    else if (!strcmp(arg, "--place") && place_count < 10)
+      places[place_count++] = atoi(value);
     else if (!strcmp(arg, "--chord") && chord_count < 8)
       chords[chord_count++] = value;
     else if (!strcmp(arg, "--command") && command_count < 8)
@@ -216,7 +227,7 @@ int main(int argc, char **argv) {
             "usage: %s --scene GLTF [--scene GLTF] --output RAW "
             "[--eye x,y,z] [--target x,y,z] [--size WxH] [--frames N] "
             "[--ibl HDR] [--msaa N] [--orbit] [--no-shadows] "
-            "[--museum [--walk] [--no-dof] [--press LABEL] [--press-all] [--click] [--edit [--cube] [--booting] [--chord KEYS] [--command NAME] [--eval FORM] [--hold X,Y] [--type TEXT] [--select MESH] [--pointer X,Y] [--wheel X,Y,STEPS]] [--focus STEPS] [--audio F32LE]] [--bake FILE] [--export FOLDER]\n",
+            "[--museum [--walk] [--tour] [--no-dof] [--press LABEL] [--press-all] [--lights-off] [--drop-steel] [--click] [--edit [--cube] [--booting] [--chord KEYS] [--command NAME] [--eval FORM] [--hold X,Y] [--type TEXT] [--select MESH] [--pointer X,Y] [--wheel X,Y,STEPS]] [--focus STEPS] [--audio F32LE]] [--bake FILE] [--export FOLDER]\n",
             argv[0]);
     return EXIT_FAILURE;
   }
@@ -256,6 +267,8 @@ int main(int argc, char **argv) {
   camera.yaw = glm_deg(atan2f(look[2], look[0]));
   camera.pitch = glm_deg(asinf(look[1]));
   if (museum) {
+    home_yaw = camera.yaw;
+    home_pitch = glm_deg(atan2f(target[1] - eye[1] - 1.68f, hypotf(look[0], look[2]) * glm_vec3_distance(target, eye)));
     obs_museum_place(eye, camera.yaw,
                      glm_deg(atan2f(target[1] - eye[1] - 1.68f,
                                     hypotf(look[0], look[2]) *
@@ -308,7 +321,10 @@ int main(int argc, char **argv) {
       const ObsMuseumInput input = {.move = {0.0f, walk ? 1.0f : 0.0f},
                                     .toggle_focus = !blur && frame == 0,
                                     .click = click && frame == 40,
+                                    .place = place_count && frame % 40 == 5 && (int)frame / 40 < place_count ? places[frame / 40] : 0,
                                     .focus = frame == 40 ? focus : 0.0f};
+      if (place_count && frame % 40 == 5 && (int)frame / 40 < place_count && !places[frame / 40])
+        obs_museum_place(eye, home_yaw, home_pitch); /* 0: back to where --eye said */
       if (frame == 1)
         for (uint32_t p = 0; p < press_count; ++p) {
           bool found = false;
@@ -320,6 +336,26 @@ int main(int argc, char **argv) {
             return EXIT_FAILURE;
           }
         }
+      /* Through every world and home, saying what each is like. */
+      if (tour && frame % (frames / 4) == frames / 4 - 1) {
+        static const float stops[4][3] = {{-695.0f, 0, 8}, {700.0f, 0.02f, 1}, {0.5f, 0, 6.5f}};
+        const ObsPostSettings *p = &postSettings;
+        const LightingData *l = CTX_LIGHTING(&context);
+        float pull[3] = {0};
+        (void)physics_get_gravity(pull);
+        printf("tour %u: %d %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f | %.3f %.3f %.3f\n",
+               frame / (frames / 4), p->curve, p->saturation, p->bloom, p->vignette, p->grain,
+               p->occlusion, p->paint, p->toning, p->dark[2], p->bright[0], l->ambientIntensity,
+               l->skyShade[3], shadowSettings.sun_angle_deg, pull[1]);
+        if (frame + 1 < frames)
+          obs_museum_place(stops[frame / (frames / 4)], 0.0f, 0.0f);
+      }
+      if (lights_off && frame == 2)
+        for (int i = 0; i < obs_light_count(); ++i)
+          obs_light_set(i, false);
+      if (steel && frame == frames / 2) /* once everything is calm */
+        for (int i = 0; i < OBS_FLUID_TANKS; ++i)
+          obs_fluid_drop(i, 0.085f, 7850.0f);
       if (press_all && frame && frame % 2 == 0 &&
           (int)(frame / 2) <= obs_museum_button_count())
         obs_museum_press((int)(frame / 2) - 1);
@@ -416,6 +452,14 @@ int main(int argc, char **argv) {
     fclose(sound);
   if (museum)
     printf("sound peak %.3f\n", (double)loudest);
+  for (int i = 0; museum && i < OBS_FLUID_TANKS; ++i) {
+    float ball[3] = {0}, unused;
+    const bool there = obs_fluid_ball(i, ball, &unused);
+    if (obs_fluid_tank(i))
+      printf("tank %d: fill %.3f level %.3f speed %.3f ball %.3f thickness %g\n", i, (double)obs_fluid_tank(i)->fill,
+             (double)obs_fluid_level(i), (double)obs_fluid_speed(i), there ? (double)ball[1] : -1.0,
+             (double)obs_fluid_tank(i)->viscosity);
+  }
   if (museum)
     obs_museum_shutdown();
   free(column);

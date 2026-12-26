@@ -21,6 +21,9 @@ typedef struct {
 
 bool audio_init(void);
 void audio_shutdown(void);
+/* Opens the device again when it has stopped asking for sound; true when it did.
+ * A thread of its own calls this, `now` being any steady clock in seconds. */
+bool audio_revive_if_silent(double now);
 
 AudioBuffer *audio_buffer_create(uint32_t frame_count);
 void         audio_buffer_destroy(AudioBuffer *buf);

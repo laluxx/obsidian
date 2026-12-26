@@ -281,6 +281,15 @@ $(TEST_BUILD)/sculpt-api: tests/native/sculpt_api.c tests/fixtures/sculpt_api_co
 # Monad-generated PCM playback and typed native synthesis against an embed seam
 # and a fake audio device (no ALSA/miniaudio needed). The host only validates
 # and adapts samples; device traffic is recorded, not mixed.
+$(TEST_BUILD)/chess: tests/native/chess.c src/app/chess.c src/app/chess.h
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) -Isrc/app tests/native/chess.c src/app/chess.c -lm -o $@
+$(TEST_BUILD)/instruments: tests/native/instruments.c src/audio/air.c src/audio/air.h src/audio/foley.c src/audio/acoustics.c src/audio/foley.h src/audio/acoustics.h
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) tests/native/instruments.c src/audio/air.c src/audio/foley.c src/audio/acoustics.c -lm -o $@
+$(TEST_BUILD)/optics: tests/native/optics.c src/app/optics.c src/app/optics.h
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) -Isrc/app tests/native/optics.c src/app/optics.c -lm -o $@
 $(TEST_BUILD)/audio-synth: tests/native/audio_synth.c tests/fixtures/audio_api_contract.h src/monad/audio_api.c src/monad/audio_api.h
 	@mkdir -p $(TEST_BUILD)
 	$(CC) $(TEST_NATIVE_CFLAGS) -DOBS_MONAD_AUDIO_TEST -D_POSIX_C_SOURCE=200809L -Isrc/monad -Isrc/audio -Itests/fixtures \
@@ -823,7 +832,7 @@ test-native: $(TEST_BUILD)/viewport-coordinates
 
 test-native: $(TEST_BUILD)/sdf-appearance-clipboard
 
-test-native: $(TEST_BUILD)/scene-gesture $(TEST_BUILD)/emacs-scene-undo $(TEST_BUILD)/sculpt-api $(TEST_BUILD)/audio-synth $(TEST_BUILD)/sdf-sculpt $(TEST_BUILD)/agent-engine $(TEST_BUILD)/headless-job $(TEST_BUILD)/gltf-cook-static $(TEST_BUILD)/render-graph-contract $(TEST_BUILD)/audio-lifetime $(TEST_BUILD)/gltf-source-plan $(TEST_BUILD)/gltf-joint-count $(TEST_BUILD)/async-gltf-controller $(TEST_BUILD)/texture-refs $(TEST_BUILD)/cache-textures $(TEST_BUILD)/cache-texture-lease $(TEST_BUILD)/mesh-storage $(TEST_BUILD)/scene-load-vk-contract $(TEST_BUILD)/pending-scene-load $(TEST_BUILD)/geometry-async $(TEST_BUILD)/geometry-pending $(TEST_BUILD)/geometry-scene-upload $(TEST_BUILD)/geometry-upload-flight $(TEST_BUILD)/geometry-upload-memory $(TEST_BUILD)/geometry-upload-batch $(TEST_BUILD)/geometry-budget $(TEST_BUILD)/omdl-cache $(TEST_BUILD)/gltf-topology-fixture $(TEST_BUILD)/node-topology $(TEST_BUILD)/material-assets $(TEST_BUILD)/node-overrides $(TEST_BUILD)/mesh-properties $(TEST_BUILD)/object-identity $(TEST_BUILD)/slot-index $(TEST_BUILD)/dispatch-metrics $(TEST_BUILD)/keymap-image $(TEST_BUILD)/effect-policy $(TEST_BUILD)/live-binding-txn $(TEST_BUILD)/source-stage $(TEST_BUILD)/source-preflight $(TEST_BUILD)/repl-model $(TEST_BUILD)/font-utf8 $(TEST_BUILD)/hotreload-stats $(TEST_BUILD)/hotreload-watcher $(TEST_BUILD)/frame-state $(TEST_BUILD)/publication $(TEST_BUILD)/publication-queue $(TEST_BUILD)/publication-queue-repl $(TEST_BUILD)/publication-metrics $(TEST_BUILD)/sdf-appearance-clipboard
+test-native: $(TEST_BUILD)/chess $(TEST_BUILD)/instruments $(TEST_BUILD)/optics $(TEST_BUILD)/scene-gesture $(TEST_BUILD)/emacs-scene-undo $(TEST_BUILD)/sculpt-api $(TEST_BUILD)/audio-synth $(TEST_BUILD)/sdf-sculpt $(TEST_BUILD)/agent-engine $(TEST_BUILD)/headless-job $(TEST_BUILD)/gltf-cook-static $(TEST_BUILD)/render-graph-contract $(TEST_BUILD)/audio-lifetime $(TEST_BUILD)/gltf-source-plan $(TEST_BUILD)/gltf-joint-count $(TEST_BUILD)/async-gltf-controller $(TEST_BUILD)/texture-refs $(TEST_BUILD)/cache-textures $(TEST_BUILD)/cache-texture-lease $(TEST_BUILD)/mesh-storage $(TEST_BUILD)/scene-load-vk-contract $(TEST_BUILD)/pending-scene-load $(TEST_BUILD)/geometry-async $(TEST_BUILD)/geometry-pending $(TEST_BUILD)/geometry-scene-upload $(TEST_BUILD)/geometry-upload-flight $(TEST_BUILD)/geometry-upload-memory $(TEST_BUILD)/geometry-upload-batch $(TEST_BUILD)/geometry-budget $(TEST_BUILD)/omdl-cache $(TEST_BUILD)/gltf-topology-fixture $(TEST_BUILD)/node-topology $(TEST_BUILD)/material-assets $(TEST_BUILD)/node-overrides $(TEST_BUILD)/mesh-properties $(TEST_BUILD)/object-identity $(TEST_BUILD)/slot-index $(TEST_BUILD)/dispatch-metrics $(TEST_BUILD)/keymap-image $(TEST_BUILD)/effect-policy $(TEST_BUILD)/live-binding-txn $(TEST_BUILD)/source-stage $(TEST_BUILD)/source-preflight $(TEST_BUILD)/repl-model $(TEST_BUILD)/font-utf8 $(TEST_BUILD)/hotreload-stats $(TEST_BUILD)/hotreload-watcher $(TEST_BUILD)/frame-state $(TEST_BUILD)/publication $(TEST_BUILD)/publication-queue $(TEST_BUILD)/publication-queue-repl $(TEST_BUILD)/publication-metrics $(TEST_BUILD)/sdf-appearance-clipboard
 	@$(TEST_BUILD)/viewport-coordinates
 	@$(TEST_BUILD)/sdf-viewport
 	@$(TEST_BUILD)/sdf-typed-viewport
@@ -833,6 +842,9 @@ test-native: $(TEST_BUILD)/scene-gesture $(TEST_BUILD)/emacs-scene-undo $(TEST_B
 	@$(TEST_BUILD)/scene-gesture
 	@$(TEST_BUILD)/emacs-scene-undo
 	@$(TEST_BUILD)/sculpt-api
+	@$(TEST_BUILD)/chess
+	@$(TEST_BUILD)/optics
+	@$(TEST_BUILD)/instruments
 	@$(TEST_BUILD)/audio-synth
 	@$(TEST_BUILD)/sdf-sculpt
 	@$(TEST_BUILD)/agent-engine
@@ -1139,6 +1151,72 @@ $(TEST_BUILD)/shatter-sound: tests/native/shatter_sound.c src/audio/foley.c src/
 	$(CC) $(CFLAGS) $(INCLUDES) $(filter %.c,$^) -o $@ -lm
 test-native: test-shatter-sound
 
+.PHONY: test-liquid-sound
+test-liquid-sound: $(TEST_BUILD)/liquid-sound
+	$<
+$(TEST_BUILD)/liquid-sound: tests/native/liquid_sound.c src/audio/liquid.c src/audio/acoustics.c src/audio/liquid.h src/audio/acoustics.h
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) $(filter %.c,$^) -o $@ -lm
+test-native: test-liquid-sound
+
+.PHONY: test-rain-sound
+test-rain-sound: $(TEST_BUILD)/rain-sound
+	$<
+$(TEST_BUILD)/rain-sound: tests/native/rain_sound.c src/audio/rain.c src/audio/rain.h
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) $(filter %.c,$^) -o $@ -lm -lpthread
+test-native: test-rain-sound
+
+.PHONY: test-collider
+test-collider: $(TEST_BUILD)/collider
+	$<
+$(TEST_BUILD)/collider: tests/native/collider.c src/physics/collider.c src/physics/collider.h
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) $(filter %.c,$^) -o $@ -lm
+test-native: test-collider
+
+.PHONY: test-pool
+test-pool: $(TEST_BUILD)/pool
+	$<
+$(TEST_BUILD)/pool: tests/native/pool.c src/physics/pool.c src/physics/pool.h
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) $(filter %.c,$^) -o $@ -lm
+test-native: test-pool
+
+.PHONY: test-spray
+test-spray: $(TEST_BUILD)/spray
+	@$(TEST_BUILD)/spray
+$(TEST_BUILD)/spray: tests/native/spray.c src/physics/spray.c src/physics/spray.h src/physics/surf.c src/physics/surf.h
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(TEST_NATIVE_CFLAGS) -Isrc/physics tests/native/spray.c src/physics/spray.c src/physics/surf.c -lm -o $@
+test-native: test-spray
+
+.PHONY: test-fluid
+test-fluid: $(TEST_BUILD)/fluid
+	$<
+$(TEST_BUILD)/fluid: tests/native/fluid.c $(LIB_OBJECTS) $(JOLTC_STATIC)
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) $< $(LIB_OBJECTS) -o $@ $(LDFLAGS)
+test-native: test-fluid
+
+# Needs a GPU, but no display.
+.PHONY: test-headless-fluids
+test-headless-fluids: $(TEST_BUILD)/render-capture
+	python3 tests/headless_fluids.py $<
+
+.PHONY: test-buoyancy
+test-buoyancy: $(TEST_BUILD)/buoyancy
+	$<
+$(TEST_BUILD)/buoyancy: tests/native/buoyancy.c $(LIB_OBJECTS) $(JOLTC_STATIC)
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) $< $(LIB_OBJECTS) -o $@ $(LDFLAGS)
+test-native: test-buoyancy
+
+# Needs a GPU, but no display.
+.PHONY: test-headless-worlds
+test-headless-worlds: $(TEST_BUILD)/render-capture
+	python3 tests/headless_worlds.py $<
+
 # Needs a GPU, but no display.
 .PHONY: test-headless-shatter
 test-headless-shatter: $(TEST_BUILD)/shatter
@@ -1158,6 +1236,27 @@ $(TEST_BUILD)/museum-force: tests/native/museum_force.c $(LIB_OBJECTS) $(JOLTC_S
 test-headless-pick: $(TEST_BUILD)/pick
 	$<
 $(TEST_BUILD)/pick: tests/native/pick.c $(LIB_OBJECTS) $(JOLTC_STATIC)
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) $< $(LIB_OBJECTS) -o $@ $(LDFLAGS)
+
+.PHONY: test-headless-museum-tour
+test-headless-museum-tour: $(TEST_BUILD)/museum-tour
+	$<
+$(TEST_BUILD)/museum-tour: tests/native/museum_tour.c $(LIB_OBJECTS) $(JOLTC_STATIC)
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) $< $(LIB_OBJECTS) -o $@ $(LDFLAGS)
+
+.PHONY: test-headless-museum-play
+test-headless-museum-play: $(TEST_BUILD)/museum-play
+	$<
+$(TEST_BUILD)/museum-play: tests/native/museum_play.c $(LIB_OBJECTS) $(JOLTC_STATIC)
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) $< $(LIB_OBJECTS) -o $@ $(LDFLAGS)
+
+.PHONY: test-headless-collider
+test-headless-collider: $(TEST_BUILD)/collider-toggle
+	env -u OBSIDIAN_MONAD_BOOT $<
+$(TEST_BUILD)/collider-toggle: tests/native/collider_toggle.c $(LIB_OBJECTS) $(JOLTC_STATIC)
 	@mkdir -p $(TEST_BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) $< $(LIB_OBJECTS) -o $@ $(LDFLAGS)
 

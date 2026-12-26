@@ -85,7 +85,7 @@ int main(void) {
             .stage_ns = {[OBS_GPU_PROFILE_FRAME] = sequence * 10,
                          [OBS_GPU_PROFILE_SHADOWS] = sequence * 3,
                          [OBS_GPU_PROFILE_SHADOW_CASCADE_0] = sequence * 2},
-            .stage_mask = (UINT32_C(1) << OBS_GPU_PROFILE_FRAME) |
+            .stage_mask = (UINT64_C(1) << OBS_GPU_PROFILE_FRAME) |
                           (UINT32_C(1) << OBS_GPU_PROFILE_SHADOWS) |
                           (UINT32_C(1) << OBS_GPU_PROFILE_SHADOW_CASCADE_0)
         };
@@ -99,7 +99,7 @@ int main(void) {
     assert(bench.frames[2].gpu_sampled && bench.frames[2].gpu_ns == 40);
     assert(bench.frames[0].gpu_stage_ns[OBS_GPU_PROFILE_SHADOWS] == 6);
     assert(bench.frames[0].gpu_stage_mask ==
-           ((UINT32_C(1) << OBS_GPU_PROFILE_FRAME) |
+           ((UINT64_C(1) << OBS_GPU_PROFILE_FRAME) |
             (UINT32_C(1) << OBS_GPU_PROFILE_SHADOWS) |
             (UINT32_C(1) << OBS_GPU_PROFILE_SHADOW_CASCADE_0)));
     assert(obs_engine_bench_write(&bench));

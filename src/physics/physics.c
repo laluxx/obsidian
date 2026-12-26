@@ -242,42 +242,189 @@ bool physics_is_initialized(void) {
     return physics_system != NULL;
 }
 
+/// Shapes for a mesh
+
+/* Its triangles, scaled but not turned. Free both. */
+static bool read_mesh(const Mesh *m, const vec3 scale, float (**points)[3], uint32_t **indices) {
+    *points = NULL;
+    *indices = NULL;
+    if (m->megaBaseVertex == UINT32_MAX || m->megaBaseIndex == UINT32_MAX || !m->vertexCount ||
+        m->indexCount < 3)
+        return false;
+    Vertex *v = malloc((size_t)m->vertexCount * sizeof(*v));
+    *indices = malloc((size_t)m->indexCount * sizeof(**indices));
+    *points = malloc((size_t)m->vertexCount * sizeof(**points));
+    const bool ok = v && *indices && *points &&
+                    megaBufferReadbackRange(&context, context.megaVertexBuffer,
+                                            (VkDeviceSize)m->megaBaseVertex * sizeof(*v),
+                                            (VkDeviceSize)m->vertexCount * sizeof(*v), v) &&
+                    megaBufferReadbackRange(&context, context.megaIndexBuffer,
+                                            (VkDeviceSize)m->megaBaseIndex * sizeof(**indices),
+                                            (VkDeviceSize)m->indexCount * sizeof(**indices), *indices);
+    for (uint32_t i = 0; ok && i < m->vertexCount; ++i)
+        for (int a = 0; a < 3; ++a) (*points)[i][a] = v[i].pos[a] * scale[a];
+    free(v);
+    if (ok) return true;
+    free(*points);
+    free(*indices);
+    *points = NULL;
+    *indices = NULL;
+    return false;
+}
+
+static JPH_Shape *simple_shape(ObsColliderKind kind, const ObsColliderForm *f) {
+    /* Jolt rejects shapes thinner than their convex radius. */
+    const float small = fminf(f->half[0], fminf(f->half[1], f->half[2]));
+    JPH_Shape *shape = NULL;
+    if (kind == OBS_COLLIDER_BOX) {
+        const JPH_Vec3 half = {fmaxf(f->half[0], 0.01f), fmaxf(f->half[1], 0.01f), fmaxf(f->half[2], 0.01f)};
+        JPH_BoxShapeSettings *box =
+            JPH_BoxShapeSettings_Create(&half, fminf(JPH_DEFAULT_CONVEX_RADIUS, 0.5f * fmaxf(small, 0.01f)));
+        shape = (JPH_Shape *)JPH_BoxShapeSettings_CreateShape(box);
+        JPH_ShapeSettings_Destroy((JPH_ShapeSettings *)box);
+    } else if (kind == OBS_COLLIDER_BALL || (kind == OBS_COLLIDER_PILL && f->reach < 1.0e-3f)) {
+        shape = (JPH_Shape *)JPH_SphereShape_Create(fmaxf(f->radius, 0.01f));
+    } else if (kind == OBS_COLLIDER_PILL) {
+        shape = (JPH_Shape *)JPH_CapsuleShape_Create(f->reach, fmaxf(f->radius, 0.01f));
+    } else {
+        const float r = fmaxf(f->radius, 0.01f), h = fmaxf(f->reach, 0.01f);
+        JPH_CylinderShapeSettings *drum =
+            JPH_CylinderShapeSettings_Create(h, r, fminf(JPH_DEFAULT_CONVEX_RADIUS, 0.5f * fminf(r, h)));
+        shape = (JPH_Shape *)JPH_CylinderShapeSettings_CreateShape(drum);
+        JPH_ShapeSettings_Destroy((JPH_ShapeSettings *)drum);
+    }
+    const bool round = kind == OBS_COLLIDER_PILL || kind == OBS_COLLIDER_CYLINDER;
+    const bool lies = round && f->axis != 1;
+    const float away = fabsf(f->centre[0]) + fabsf(f->centre[1]) + fabsf(f->centre[2]);
+    if (!shape || (!lies && away < 1.0e-4f)) return shape;
+    /* Jolt's stand along y, about their middle. */
+    const float q = 0.70710678f;
+    const JPH_Vec3 at = {f->centre[0], f->centre[1], f->centre[2]};
+    const JPH_Quat turn = !lies ? (JPH_Quat){0, 0, 0, 1} : f->axis ? (JPH_Quat){q, 0, 0, q} : (JPH_Quat){0, 0, -q, q};
+    JPH_Shape *moved = (JPH_Shape *)JPH_RotatedTranslatedShape_Create(&at, &turn, shape);
+    JPH_Shape_Destroy(shape);
+    return moved;
+}
+
+static int by_place(const void *a, const void *b) {
+    const float *p = a, *q = b;
+    for (int i = 0; i < 3; ++i)
+        if (p[i] != q[i]) return p[i] < q[i] ? -1 : 1;
+    return 0;
+}
+/* Meshes repeat a corner once for every face; a hull wants it once, and none
+ * closer to another than it could tell apart. */
+static JPH_Shape *wrap(const float (*points)[3], uint32_t count) {
+    float low = INFINITY, high = -INFINITY;
+    for (uint32_t i = 0; i < count; ++i)
+        for (int a = 0; a < 3; ++a) low = fminf(low, points[i][a]), high = fmaxf(high, points[i][a]);
+    const float grain = 1.0e-4f * (high - low);
+    float(*once)[3] = malloc((size_t)count * sizeof(*once));
+    if (!once || !(grain > 0.0f)) return free(once), NULL;
+    for (uint32_t i = 0; i < count; ++i)
+        for (int a = 0; a < 3; ++a) once[i][a] = roundf(points[i][a] / grain) * grain;
+    qsort(once, count, sizeof(*once), by_place);
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < count; ++i)
+        if (!kept || by_place(once[kept - 1], once[i])) memmove(once[kept++], once[i], sizeof(*once));
+    JPH_Shape *hull = physics_hull_create((const float(*)[3])once, kept);
+    free(once);
+    return hull;
+}
+
+static JPH_Shape *every_triangle(const float (*points)[3], uint32_t count, const uint32_t *indices,
+                                 uint32_t index_count) {
+    const uint32_t triangle_count = index_count / 3;
+    JPH_IndexedTriangle *triangles = calloc(triangle_count, sizeof(*triangles));
+    if (!triangles) return NULL;
+    for (uint32_t i = 0; i < triangle_count; ++i) {
+        triangles[i].i1 = indices[3 * i];
+        triangles[i].i2 = indices[3 * i + 1];
+        triangles[i].i3 = indices[3 * i + 2];
+    }
+    _Static_assert(sizeof(JPH_Vec3) == sizeof(float[3]), "packed vertices");
+    JPH_MeshShapeSettings *settings =
+        JPH_MeshShapeSettings_Create2((const JPH_Vec3 *)points, count, triangles, triangle_count);
+    free(triangles);
+    if (!settings) return NULL;
+    JPH_Shape *shape = (JPH_Shape *)JPH_MeshShapeSettings_CreateShape(settings);
+    JPH_ShapeSettings_Destroy((JPH_ShapeSettings *)settings);
+    return shape;
+}
+
+bool physics_mesh_match(const Mesh *m, float match[OBS_COLLIDER_COUNT]) {
+    memset(match, 0, OBS_COLLIDER_COUNT * sizeof(*match));
+    if (!m) return false;
+    vec3 scale;
+    glm_decompose_scalev((vec4 *)m->model, scale);
+    float(*points)[3];
+    uint32_t *indices;
+    if (!read_mesh(m, scale, &points, &indices)) return false;
+    const bool ok = obs_collider_match((const float(*)[3])points, m->vertexCount, indices, m->indexCount, match);
+    const float volume = match[OBS_COLLIDER_HULL];
+    match[OBS_COLLIDER_HULL] = 0.0f;
+    JPH_Shape *hull = ok ? wrap((const float(*)[3])points, m->vertexCount) : NULL;
+    if (hull) {
+        const float room = JPH_Shape_GetVolume(hull);
+        match[OBS_COLLIDER_HULL] = room > 0.0f ? fminf(volume / room, 1.0f) : 0.0f;
+        JPH_Shape_Destroy(hull);
+    }
+    free(points);
+    free(indices);
+    return ok;
+}
+
+uint32_t physics_mesh_wire(const Mesh *m, float (*segments)[2][3], uint32_t most) {
+    JPH_BodyInterface *bi = physics_mesh_has_body(m) ? JPH_PhysicsSystem_GetBodyInterface(physics_system) : NULL;
+    const JPH_Shape *shape = bi ? JPH_BodyInterface_GetShape(bi, m->physics_body_id) : NULL;
+    if (!shape || JPH_Shape_GetSubType(shape) != JPH_ShapeSubType_ConvexHull) return 0;
+    const JPH_ConvexHullShape *hull = (const JPH_ConvexHullShape *)shape;
+    JPH_Vec3 middle; /* its points are told from there */
+    JPH_Shape_GetCenterOfMass(shape, &middle);
+    uint32_t written = 0;
+    for (uint32_t f = 0; f < JPH_ConvexHullShape_GetNumFaces(hull); ++f) {
+        uint32_t corner[64];
+        const uint32_t n = JPH_ConvexHullShape_GetFaceVertices(hull, f, 64, corner);
+        for (uint32_t i = 0; i < n && i < 64 && written < most; ++i) {
+            const uint32_t next = corner[(i + 1) % (n < 64 ? n : 64)];
+            if (corner[i] > next) continue; /* every edge borders two faces */
+            JPH_Vec3 a, b;
+            JPH_ConvexHullShape_GetPoint(hull, corner[i], &a);
+            JPH_ConvexHullShape_GetPoint(hull, next, &b);
+            memcpy(segments[written][0], &(JPH_Vec3){a.x + middle.x, a.y + middle.y, a.z + middle.z}, sizeof(vec3));
+            memcpy(segments[written++][1], &(JPH_Vec3){b.x + middle.x, b.y + middle.y, b.z + middle.z}, sizeof(vec3));
+        }
+    }
+    return written;
+}
+
 bool physics_rebuild_mesh(Mesh* m) {
     if (!physics_system || !m) return false;
-    if (m->collider_type < 0 || m->collider_type > 2) return false;
+    if (m->collider_type < 0 || m->collider_type >= OBS_COLLIDER_COUNT) return false;
     JPH_BodyInterface* bi = JPH_PhysicsSystem_GetBodyInterface(physics_system);
 
     physics_destroy_body(m);
 
-    if (m->collider_type == 0) return true;
-    vec3 size;
-    glm_vec3_sub(m->aabbMax, m->aabbMin, size);
-    glm_vec3_scale(size, 0.5f, size);
-
+    if (m->collider_type == OBS_COLLIDER_NONE) return true;
     vec3 scale;
     mat4 rotation;
     glm_decompose_rs(m->local_transform, rotation, scale);
 
     JPH_Shape* shape = NULL;
-
-    if (m->collider_type == 1) { // Box
-        float hx = fmaxf(size[0] * scale[0], 0.01f);
-        float hy = fmaxf(size[1] * scale[1], 0.01f);
-        float hz = fmaxf(size[2] * scale[2], 0.01f);
-        JPH_Vec3 extents = {hx, hy, hz};
-
-        /* Jolt rejects boxes thinner than their convex radius. */
-        const float radius = fminf(JPH_DEFAULT_CONVEX_RADIUS, 0.5f * fminf(hx, fminf(hy, hz)));
-        JPH_BoxShapeSettings* box_settings = JPH_BoxShapeSettings_Create(&extents, radius);
-        shape = (JPH_Shape*)JPH_BoxShapeSettings_CreateShape(box_settings);
-        JPH_ShapeSettings_Destroy((JPH_ShapeSettings*)box_settings);
-    } else if (m->collider_type == 2) { // Sphere
-        float r = fmaxf(size[0]*scale[0], fmaxf(size[1]*scale[1], size[2]*scale[2]));
-        if (r < 0.01f) r = 0.01f;
-
-        JPH_SphereShapeSettings* sphere_settings = JPH_SphereShapeSettings_Create(r);
-        shape = (JPH_Shape*)JPH_SphereShapeSettings_CreateShape(sphere_settings);
-        JPH_ShapeSettings_Destroy((JPH_ShapeSettings*)sphere_settings);
+    if (m->collider_type <= OBS_COLLIDER_CYLINDER) {
+        const ObsColliderForm form =
+            obs_collider_form((ObsColliderKind)m->collider_type, m->aabbMin, m->aabbMax, scale);
+        shape = simple_shape((ObsColliderKind)m->collider_type, &form);
+    } else {
+        float(*points)[3];
+        uint32_t *indices;
+        if (!read_mesh(m, scale, &points, &indices)) return false;
+        /* What moves has to be convex. */
+        shape = m->collider_type == OBS_COLLIDER_EXACT && m->mass <= 0.0f
+                    ? every_triangle((const float(*)[3])points, m->vertexCount, indices, m->indexCount)
+                    : wrap((const float(*)[3])points, m->vertexCount);
+        free(points);
+        free(indices);
     }
 
     if (!shape) return false;
@@ -313,6 +460,19 @@ bool physics_rebuild_mesh(Mesh* m) {
     m->physics_body_id = JPH_Body_GetID(body);
     JPH_BodyInterface_AddBody(bi, m->physics_body_id, JPH_Activation_Activate);
     return m->physics_body_id != 0;
+}
+
+bool physics_mesh_set_collider(Mesh *m, ObsColliderKind kind) {
+    if (!physics_system || !m) return false;
+    const int before = m->collider_type;
+    const float grip = m->friction;
+    m->collider_type = (int)kind;
+    if (kind && !before && grip == 0.0f) m->friction = 0.6f; /* untouched, not ice */
+    if (physics_rebuild_mesh(m)) return true;
+    m->collider_type = before;
+    m->friction = grip;
+    (void)physics_rebuild_mesh(m);
+    return false;
 }
 
 void physics_step(float dt) {
@@ -1034,21 +1194,8 @@ bool physics_static_mesh_create(const float (*vertices)[3],
         return false;
     for (uint32_t i = 0; i < index_count; ++i)
         if (indices[i] >= vertex_count) return false;
-    const uint32_t triangle_count = index_count / 3;
-    JPH_IndexedTriangle *triangles = calloc(triangle_count, sizeof(*triangles));
-    if (!triangles) return false;
-    for (uint32_t i = 0; i < triangle_count; ++i) {
-        triangles[i].i1 = indices[3 * i];
-        triangles[i].i2 = indices[3 * i + 1];
-        triangles[i].i3 = indices[3 * i + 2];
-    }
-    _Static_assert(sizeof(JPH_Vec3) == sizeof(float[3]), "packed vertices");
-    JPH_MeshShapeSettings *settings = JPH_MeshShapeSettings_Create2(
-        (const JPH_Vec3 *)vertices, vertex_count, triangles, triangle_count);
-    free(triangles);
-    if (!settings) return false;
-    JPH_Shape *shape = (JPH_Shape *)JPH_MeshShapeSettings_CreateShape(settings);
-    JPH_ShapeSettings_Destroy((JPH_ShapeSettings *)settings);
+    JPH_Shape *shape = every_triangle(vertices, vertex_count, indices, index_count);
+    if (!shape) return false;
     const float origin[3] = {0}, identity[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     return add_static_shape(shape, origin, identity, surface) != 0;
 }

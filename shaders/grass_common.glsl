@@ -22,7 +22,7 @@ layout(push_constant) uniform GrassPush {
     float bladeHeight;
     float bladeWidth;
     float time;
-    float _pad;
+    uint  foot, middle, tip; // 0 is meadow green
     vec4  wind;    // direction x, z; strength
     vec4  visitor; // xyz, radius
 } pc;

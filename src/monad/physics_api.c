@@ -385,6 +385,37 @@ static monad_status_t collider_type(monad_object_space_t *space, size_t argc,
   return monad_value_make_i64(space, mesh->collider_type, out, error);
 }
 
+static monad_status_t mesh_match(monad_object_space_t *space, size_t argc,
+                                 monad_value_t *const *args, monad_value_t **out,
+                                 void *ctx, monad_error_t *error) {
+  Mesh *mesh = NULL;
+  int64_t kind = 0;
+  if (argc != 2 || !args || !out || !physics_mesh_value(args[0], ctx, &mesh, error) ||
+      monad_value_as_i64(args[1], &kind, error) != MONAD_OK || kind < 0 ||
+      kind >= OBS_COLLIDER_COUNT)
+    return obs_host_invalid(error, "expected a live scene mesh and a collider 0..6");
+  float match[OBS_COLLIDER_COUNT];
+  (void)physics_mesh_match(mesh, match);
+  return monad_value_make_f64(space, match[kind], out, error);
+}
+
+static monad_status_t mesh_collider_set(monad_object_space_t *space, size_t argc,
+                                        monad_value_t *const *args, monad_value_t **out,
+                                        void *ctx, monad_error_t *error) {
+  Mesh *mesh = NULL;
+  int64_t kind = -1;
+  if (!physics_write_allowed(error) || argc != 2 || !args || !out ||
+      !physics_mesh_value(args[0], ctx, &mesh, error) ||
+      monad_value_as_i64(args[1], &kind, error) != MONAD_OK || kind < 0 ||
+      kind >= OBS_COLLIDER_COUNT)
+    return obs_host_invalid(error, "expected a live scene mesh and a collider 0..6");
+  const bool made = physics_mesh_set_collider(mesh, (ObsColliderKind)kind);
+  extern bool scene_topology_dirty;
+  scene_topology_dirty = true;
+  *out = monad_value_bool(space, made);
+  return *out ? MONAD_OK : MONAD_ERROR_OUT_OF_MEMORY;
+}
+
 static monad_status_t physics_ready(monad_object_space_t *space, size_t argc,
                                     monad_value_t *const *args,
                                     monad_value_t **out, void *ctx,
@@ -471,11 +502,11 @@ static monad_status_t mesh_configure(monad_object_space_t *space, size_t argc,
       monad_value_as_f64(args[2], &mass, error) != MONAD_OK ||
       monad_value_as_f64(args[3], &friction, error) != MONAD_OK ||
       monad_value_as_f64(args[4], &restitution, error) != MONAD_OK ||
-      collider < 0 || collider > 2 || !isfinite(mass) || mass < 0.0 ||
+      collider < 0 || collider >= OBS_COLLIDER_COUNT || !isfinite(mass) || mass < 0.0 ||
       mass > 1.0e9 || !isfinite(friction) || friction < 0.0 || friction > 1.0 ||
       !isfinite(restitution) || restitution < 0.0 || restitution > 1.0)
     return obs_host_invalid(error,
-                            "mesh-physics-configure!: collider 0..2, mass >= "
+                            "mesh-physics-configure!: collider 0..6, mass >= "
                             "0, friction/restitution 0..1 required");
 
   const int old_collider = mesh->collider_type;
@@ -896,8 +927,13 @@ bool obs_monad_register_physics_api(ObsMonadRuntime *host,
       {"physics-ready?",
        "True when Obsidian's Jolt PhysicsSystem is initialized.", 0,
        physics_ready, NULL},
-      {"mesh-collider-type", "Collider: 0 none, 1 box, 2 sphere.", 1,
+      {"mesh-collider-type", "Collider: 0 none, 1 box, 2 ball, 3 pill, 4 cylinder, 5 hull, 6 exact.", 1,
        collider_type, NULL},
+      {"mesh-collider-match",
+       "How well a kind of collider matches the shape of a mesh, 0..1.", 2,
+       mesh_match, NULL},
+      {"mesh-collider!", "Give a mesh a collider of this kind, 0 for none; f if it cannot be made.", 2,
+       mesh_collider_set, NULL},
       {"mesh-mass", "Body mass in kilograms; 0 means static.", 1, mesh_mass,
        NULL},
       {"mesh-friction", "Jolt body friction coefficient.", 1, mesh_friction,

@@ -49,10 +49,15 @@ typedef struct {
 } ObsGeometryUploadBatch;
 
 /// Plan, prepare, publish
-/* On failure, outputs are unchanged. The only allocation is in prepare;
- * source data must be read completely before GPU submission is attempted. */
+/* Preparation leaves `out` unchanged on failure. File data must be read
+ * completely before GPU submission is attempted. */
 bool obs_geometry_upload_plan(const ObsGeometryBudget *budget,
                               ObsGeometryUploadPlan *out);
+/* Read planned streams directly into caller-owned staging memory. A short
+ * read may leave partial destination bytes; never submit them. */
+bool obs_geometry_upload_read_file(FILE *file,
+                                   const ObsGeometryUploadPlan *plan,
+                                   void *destination, size_t destination_bytes);
 bool obs_geometry_upload_prepare_file(FILE *file,
                                       const ObsGeometryBudget *budget,
                                       ObsGeometryUploadBatch *out);

@@ -60,6 +60,10 @@
 - =src/audio/spatial.[ch]= mixes 48 voices. =spatial_steam.[ch]= opens Steam
   Audio with =dlopen= for HRTF, occlusion and reverb; if that fails the
   built-in path is used. Tracing stays off the audio callback.
+- =src/audio/audio.c= keeps sounding when the system does not: a watch thread
+  sees that the callback has stopped beating, closes the device on a helper
+  thread (closing a dead one may hang) and opens another. Samples that are not
+  finite never leave the mixer.
 - =src/graphics/shadow_cache.[ch]= splits casters into a resting layer, cached
   per cascade, and moving ones drawn over a copy of it. Cascades move in
   256-texel steps so that a walking camera keeps its cached tiles.
@@ -212,6 +216,74 @@ the defaults, are in =monad/obsidian/interface.mon=.
 
 =src/editor/authored.c= remembers what was changed by hand while editing, field by
 field, and puts it over what scripts write while playing.
+
+* Water and the other worlds
+
+- =physics/pool= solves a basin on the CPU: heights and velocities as cosine series, stepped with
+  the exact dispersion of the depth. =obs_pool_carry= gives a body its lift, drag and turning, and
+  the water the opposite. It knows nothing of Jolt or Vulkan.
+- =physics/buoyancy= is the only link to rigid bodies: every frame, before =physics_step=, it visits
+  dynamic meshes above a pool. Impulses are shared with the added mass of the water; without that,
+  things lighter than water pump themselves up.
+- =graphics/water= draws up to six pools, four falls and one sea. It runs after the opaque scene is
+  resolved and before glass, copies colour and depth, and owns every image it needs. The sea is an
+  FFT of three cascades in =sea.comp=; =obs_water_set_bed= tells it where the ground is.
+- =physics/surf= says when and where waves break on a beach, once in C and once in
+  =water_surf.glsl=, so that picture, sound and spray agree. =physics/spray= flies drops.
+- =water_shore.frag= adds to dry things what water does to them: thrown-up light and a wet
+  edge. It knows no walls; =obs_water_set_room= tells it where they are.
+- =graphics/fluid= solves up to four tanks in =fluid.comp=: particles carry velocity and its
+  gradient (APIC), a staggered grid of 64x36x16 carries pressure (red/black over-relaxation) and
+  viscosity (implicit, so honey does not limit the step). Pressure also evens out how many
+  particles share a cell; without that, volume drifts. =fluid_tank.frag= marches a density
+  volume splatted from the particles. Nothing is solved while no tank is near.
+- =audio/liquid= is the synthesiser. One-shots fill a mono buffer. An =ObsStream= is state that the
+  audio thread fills in blocks through =obs_voice_stream=; the owner only posts an =ObsFlow=. No
+  Monad and no allocation happen there.
+- =app/museum_water= looks after every basin of the museum, whoever wades, and the voices.
+  Basins further than sixty metres from the camera stand still.
+- =app/museum_worlds= builds the baths (x = 700) and the town (x = -700) in the same scene, out of
+  each other's sight. A corridor exists twice; =obs_worlds_cross= moves a walker from one to the
+  other in the dark. Which world one is in follows from the position alone. Grass, sea, daylight and
+  the ambient volume exist once and are exchanged there. =skyShade.w= selects the painted sky.
+- =app/museum_tour= holds the nine places, the forecourt, the brass line and the way there: it asks
+  for the visitor to be moved while the picture is dark. Its line is laid last, by rays, around
+  whatever stands on the floor. =app/museum_lights= is the one list of lamps; who owns a
+  lamp reads its level each frame, and a click only turns it over.
+- =app/chess= (rules and search) and =app/optics= (rays through prisms, lenses and mirrors) know
+  nothing of the engine. =app/museum_chess= and =app/museum_bench= give them a body. The search
+  runs on a thread of its own with a copy of the position, and only its move comes back.
+- =app/museum_suite= is the music room, planetarium and study; =app/museum_glow= the light world
+  (x = 1400); =app/museum_fox= the fox that follows. =app/museum_rooms= is the one table of rooms:
+  bounds, the line said on entering, and which ambience is heard.
+- =app/museum_ambience= is the one table of ambiences: a chord, moving air, and up to five things
+  that happen now and then, some only at night or in rain. Near a door the other world leaks through.
+  =audio/air= plays the chord: a stream without a loop that is retuned voice by voice while it sounds.
+- =app/museum_sound= sends every voice through one of seven buses; the desk in =app/museum_north=
+  sets them. =obs_spatial_bands= is what its bars read. The reverb is not sent what lies below 150 Hz:
+  small rooms answered a landing with a boom three times as loud as the step.
+- A knob is a button whose =press= is =obs_panel_grab= and whose argument is a dial
+  (=obs_panel_dial=): get, set, and how its value is said. While one is held, =obs_panel_turn=
+  keeps the mouse from the head. Several buttons may share a dial, as the clock and the sundial do.
+- The museum's time of day is one number, 0 to 4 and round again. =day_at= mixes the four
+  =ObsDaylight= entries; after dusk the sun sets before the moon rises. Bounced light still comes
+  from the nearest of the four bakes.
+- =app/museum_storm= is lightning: a sun for a few frames, a bolt, and a thunder due after
+  distance / 340 m/s. =skyShade.w= below 0 closes the photographed sky with clouds.
+- From inside the western rooms, rays decide which pools, falls and tanks can be seen; the others
+  are neither drawn nor, for tanks, solved (=obs_water_set_hidden=). One comes back as soon as a ray
+  meets it, so it can be missing for a few frames.
+- The bake worker takes the light of the world one stands in first, then the others.
+- =audio/rain= plays drops that =physics/spray= saw land; =app/museum_rain= hands them over through a
+  lock-free ring, to six places that follow where it rains. Nothing falls, nothing sounds.
+- =physics/collider= measures how well a mesh matches each simple shape. It decides nothing; the
+  rule is Monad's. =physics_rebuild_mesh= places the shape around the bounds, not the origin.
+- =app/museum_fluids= is the wing with the tanks, their buttons and sounds. =obs_build_dim= keeps
+  its walls out of the bounced light, which at night is lamplight.
+- Each world has an =ObsWorldLook= (paint, toning, gravity, walk) besides its daylight. What is
+  edited in a world is kept for that world.
+- =mesh_ssbo= is grown before a frame is recorded, with room for =MAX_DYNAMIC_MESHES=.
+  =alloc_slot= never grows it: recorded commands already hold its address.
 
 * Gizmo picking and glTF transform ownership
 

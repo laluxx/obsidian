@@ -22,8 +22,9 @@ void obs_steam_simulate(const ObsListener *ears,
 /* Mixer, with spatial.c's lock held. */
 void obs_steam_publish(void); /* makes the last simulation audible */
 void obs_steam_voice_reset(uint32_t voice);
+void obs_steam_room_reset(void); /* forgets what still echoes */
 void obs_steam_voice_apply(uint32_t voice, const float *mono,
-                           const float direction[3], bool binaural, float *left,
+                           const float direction[3], float placed, float *left,
                            float *right, float *openness);
 void obs_steam_reverb_apply(const float *send, const ObsListener *ears,
                             bool binaural, float level, float *left, float *right);

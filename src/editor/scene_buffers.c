@@ -527,7 +527,7 @@ static bool scn_read_custom_mesh(FILE *file, Scene *owner, uint32_t version) {
       fread(&collider_type, sizeof(collider_type), 1, file) != 1 ||
       !scn_read_floats(file, physics, 3) || matcap_mode < 0 ||
       matcap_mode > 2 || alpha_mode < 0 || alpha_mode > 2 ||
-      collider_type < 0 || collider_type > 3)
+      collider_type < 0 || collider_type > 6)
     return false;
   name[name_length] = '\0';
   metadata.vertexCount = vertex_count;

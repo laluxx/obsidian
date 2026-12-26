@@ -115,7 +115,7 @@ typedef struct {
 // A node in the scene tree (UI-facing hierarchy, not the GPU mesh array)
 // Nodes are stored in a flat array; children/siblings are linked by index.
 // -1 means "no entry".
-#define SCENE_TREE_MAX_NODES 4096
+#define SCENE_TREE_MAX_NODES 12288 /* two for every mesh */
 enum { OBS_SCENE_NODE_OBJECT = 0, OBS_SCENE_NODE_CAMERA = 1 };
 
 typedef struct {

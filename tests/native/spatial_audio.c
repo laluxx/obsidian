@@ -2,6 +2,7 @@
 /// OBSIDIAN_AUDIO_DUMP=DIR also writes what it renders as WAV files.
 #include "audio.h"
 #include "foley.h"
+#include "liquid.h"
 #include "spatial.h"
 #include <assert.h>
 #include <math.h>
@@ -369,6 +370,86 @@ static void test_spread(void) {
     assert(fabs(both / N) < 0.7 * l * r);
 }
 
+/// Water
+
+typedef struct { uint32_t at, calls; } Tone;
+static void tone(void *state, float *mono, uint32_t frames) {
+    Tone *t = state;
+    assert(frames <= OBS_VOICE_CHUNK);
+    for (uint32_t i = 0; i < frames; ++i)
+        mono[i] = 0.5f * sinf(6.2831853f * 3000.0f * (float)(t->at++ % 48000u) / 48000.0f);
+    ++t->calls;
+}
+
+static void test_live(bool steam) {
+    static float mix[2 * 48000];
+    assert(obs_spatial_init_offline(steam));
+    obs_spatial_set_reverb(0.0f);
+    const ObsListener ears = {.forward = {0, 0, -1}, .up = {0, 1, 0}};
+    Tone state = {0};
+    float heard[2][2];
+    for (int wet = 0; wet < 2; ++wet) {
+        const ObsVoice v = obs_voice_stream(tone, &state, &(ObsVoiceDesc){
+            .position = {0, 0, -1}, .gain = 0.5f, .reverb = -1.0f, .wet = wet});
+        assert(v);
+        for (int under = 0; under < 2; ++under) {
+            obs_spatial_set_immersed((float)under);
+            for (int i = 0; i < 60; ++i) {
+                obs_spatial_update(&ears, 1.0f / 60.0f);
+                memset(mix, 0, 1600 * sizeof(float));
+                obs_spatial_render(mix, 800);
+            }
+            memset(mix, 0, sizeof(mix));
+            obs_spatial_render(mix, 24000);
+            heard[wet][under] = level(mix, 24000, 2);
+            for (int i = 0; i < 24000; ++i) /* no seam where chunks or the ring meet */
+                assert(fabsf(mix[2 * i + 2] - mix[2 * i]) < 0.35f || i == 23999);
+        }
+        assert(obs_voice_playing(v));
+        obs_voice_end(v);
+        assert(!obs_voice_playing(v));
+        const uint32_t calls = state.calls;
+        obs_spatial_render(mix, 4096);
+        assert(state.calls == calls); /* its state is the caller's again */
+    }
+    printf("%s: air %.3f -> %.4f under water, water %.4f -> %.3f\n", obs_spatial_backend(),
+           (double)heard[0][0], (double)heard[0][1], (double)heard[1][0], (double)heard[1][1]);
+    assert(heard[0][0] > 6.0f * heard[0][1]); /* the surface keeps them apart */
+    assert(heard[1][1] > 6.0f * heard[1][0]);
+
+    /* Every slot a live waterfall, in a room: what one block costs. */
+    static ObsStream falls[48];
+    obs_spatial_set_immersed(0.0f);
+    obs_spatial_set_reverb(1.0f);
+    const ObsAcousticBox room[] = {{{-6, -1.2f, -6}, {6, -1, 6}, OBS_SURFACE_STONE},
+                                   {{-6, 3, -6}, {6, 3.2f, 6}, OBS_SURFACE_STONE},
+                                   {{-6, -1, -6.2f}, {6, 3, -6}, OBS_SURFACE_GLASS},
+                                   {{-6, -1, 6}, {6, 3, 6.2f}, OBS_SURFACE_WOOD}};
+    obs_spatial_set_world(room, 4);
+    const ObsFlow flow = obs_flow_fall(&OBS_LIQUID_WATER, 12.0f, 2.4f);
+    for (uint32_t i = 0; i < 48; ++i) {
+        obs_stream_start(&falls[i], &OBS_LIQUID_WATER, i + 1);
+        obs_stream_set(&falls[i], &flow);
+        assert(obs_voice_stream(obs_stream_fill, &falls[i], &(ObsVoiceDesc){
+            .position = {sinf((float)i) * 3, 0, cosf((float)i) * 3}, .gain = 0.05f, .spread = 0.5f}));
+    }
+    double worst = 0, sum = 0;
+    for (int i = 0; i < 200; ++i) {
+        struct timespec from, to;
+        if (i % 2 == 0) obs_spatial_update(&ears, 1.0f / 60.0f);
+        memset(mix, 0, 1024 * sizeof(float));
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &from);
+        obs_spatial_render(mix, 512);
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &to);
+        const double ms = (double)(to.tv_sec - from.tv_sec) * 1e3 + (double)(to.tv_nsec - from.tv_nsec) / 1e6;
+        if (i > 20) worst = fmax(worst, ms), sum += ms;
+    }
+    printf("%s: 48 live waterfalls: %.2f ms a block, worst %.2f, of 10.67\n",
+           obs_spatial_backend(), sum / 179, worst);
+    assert(sum / 179 < 8.0);
+    obs_spatial_shutdown(); /* with all of them still running */
+}
+
 int main(void) {
     test_acoustics();
     test_foley();
@@ -376,5 +457,7 @@ int main(void) {
     test_mixer(true);
     puts("ok: foley and spatial audio");
     test_spread();
+    test_live(false);
+    test_live(true);
     return 0;
 }

@@ -8,18 +8,14 @@ layout(location = 2) in vec4 inBlade;
 layout(location = 3) flat in uint inPetal;
 layout(location = 0) out vec4 outColor;
 
-layout(set = 0, binding = 0) uniform UBO {
-    mat4  vp;
-    mat4  view;
-    mat4  proj;
-    vec4  cameraPos;
-    float time;
-} ubo;
+#extension GL_EXT_buffer_reference : require
+#include "grass_common.glsl"
 
 #define LIGHTING_SET 3
 #include "lighting.glsl"
 #include "shadow_sampling.glsl"
 #include "sky_volume.glsl"
+#include "dream_sky.glsl"
 
 // Blades overlap many times per pixel, so four jittered taps stand in for the
 // full penumbra search that ordinary surfaces use.
@@ -53,6 +49,12 @@ void main() {
     vec3 fresh = mix(vec3(0.012, 0.040, 0.010), vec3(0.085, 0.215, 0.028), smoothstep(0.0, 0.6, t));
     fresh      = mix(fresh, vec3(0.200, 0.310, 0.060), smoothstep(0.55, 1.0, t));
     vec3 dry   = mix(vec3(0.050, 0.055, 0.016), vec3(0.390, 0.340, 0.120), t);
+    if (pc.tip != 0u) {
+        vec3 foot = pow(unpackUnorm4x8(pc.foot).rgb, vec3(2.0)), middle = pow(unpackUnorm4x8(pc.middle).rgb, vec3(2.0));
+        vec3 tip  = pow(unpackUnorm4x8(pc.tip).rgb, vec3(2.0));
+        fresh = mix(mix(foot, middle, smoothstep(0.0, 0.6, t)), tip, smoothstep(0.55, 1.0, t));
+        dry   = mix(foot * 1.3, tip * vec3(1.15, 1.0, 0.85), t);
+    }
     vec3 albedo = mix(fresh, dry, inBlade.z * inBlade.z * 0.75);
     albedo *= 1.0 - 0.16 * (1.0 - abs(inBlade.y)) * (1.0 - far); // midrib
 
@@ -76,7 +78,7 @@ void main() {
         float diffuse = clamp(NdotL * 0.8 + 0.2, 0.0, 1.0);
         // Light leaking through thin blades glows when looking at the sun.
         float through = pow(clamp(dot(V, -L), 0.0, 1.0), 3.0) * translucent + 0.16;
-        vec3  filtered = albedo * (inPetal != 0u ? vec3(1.0) : vec3(1.25, 1.15, 0.35));
+        vec3  filtered = albedo * (inPetal != 0u || pc.tip != 0u ? vec3(1.1) : vec3(1.25, 1.15, 0.35));
         // Waxy blades mirror the sun along their length.
         vec3  H     = normalize(L + V);
         float F     = 0.04 + 0.96 * pow(1.0 - max(dot(V, H), 0.0), 5.0);
@@ -86,6 +88,8 @@ void main() {
     }
     vec3 ambient = lighting.iblEnabled != 0
                  ? texture(irradianceMap, vec3(N.x, -N.y, N.z)).rgb : vec3(1.0);
+    if (lighting.skyShade.w > 0.0)
+        ambient = mix(ambient, dreamGlow(N, normalize(-lighting.sun.direction.xyz)), lighting.skyShade.w);
     SkyAmbient sky = skyAmbient(inPos, vec3(0.0, 1.0, 0.0), N, N);
     ambient = ambient * sky.diffuse + sky.bounce * (1.0 - sky.diffuse);
     light  += ambient * albedo * occlusion * lighting.ambientIntensity * 1.2 *

@@ -30,8 +30,8 @@ static bool allocate(VulkanContext *ctx, VkMemoryRequirements req,
   return false;
 }
 
-bool obs_gpu_buffer_create(VulkanContext *ctx, VkDeviceSize size,
-                           ObsGpuBuffer *out) {
+static bool create_buffer(VulkanContext *ctx, VkDeviceSize size, bool host,
+                          ObsGpuBuffer *out) {
   *out = (ObsGpuBuffer){0};
   const VkBufferCreateInfo info = {
       .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
@@ -45,13 +45,14 @@ bool obs_gpu_buffer_create(VulkanContext *ctx, VkDeviceSize size,
   VkMemoryRequirements req;
   vkGetBufferMemoryRequirements(ctx->device, out->buffer, &req);
   if (!allocate(ctx, req,
-                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                host ? VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                           VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+                     : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
                 true, &out->memory) ||
       vkBindBufferMemory(ctx->device, out->buffer, out->memory, 0) !=
           VK_SUCCESS ||
-      vkMapMemory(ctx->device, out->memory, 0, size, 0, &out->mapped) !=
-          VK_SUCCESS) {
+      (host && vkMapMemory(ctx->device, out->memory, 0, size, 0,
+                           &out->mapped) != VK_SUCCESS)) {
     obs_gpu_buffer_destroy(ctx, out);
     return false;
   }
@@ -60,6 +61,15 @@ bool obs_gpu_buffer_create(VulkanContext *ctx, VkDeviceSize size,
       .buffer = out->buffer};
   out->address = vkGetBufferDeviceAddress(ctx->device, &address);
   return true;
+}
+
+bool obs_gpu_buffer_create(VulkanContext *ctx, VkDeviceSize size,
+                           ObsGpuBuffer *out) {
+  return create_buffer(ctx, size, true, out);
+}
+bool obs_gpu_buffer_create_local(VulkanContext *ctx, VkDeviceSize size,
+                                 ObsGpuBuffer *out) {
+  return create_buffer(ctx, size, false, out);
 }
 
 void obs_gpu_buffer_destroy(VulkanContext *ctx, ObsGpuBuffer *buffer) {
@@ -121,19 +131,10 @@ static bool upload_volume(VulkanContext *ctx, VkBuffer source, VkImage image,
   return ok;
 }
 
-bool obs_gpu_volume_create(VulkanContext *ctx, const uint32_t size[3],
-                           const float *rgba, ObsGpuImage *out) {
+bool obs_gpu_volume_target_create(VulkanContext *ctx, const uint32_t size[3],
+                                  VkFormat format, VkImageUsageFlags usage,
+                                  ObsGpuImage *out) {
   *out = (ObsGpuImage){0};
-  const size_t values = (size_t)size[0] * size[1] * size[2] * 4;
-  const VkFormat format = VK_FORMAT_R16G16B16A16_SFLOAT;
-  ObsGpuBuffer staging;
-  if (!values ||
-      !obs_gpu_buffer_create(ctx, values * sizeof(_Float16), &staging))
-    return false;
-  _Float16 *texels = staging.mapped;
-  for (size_t i = 0; i < values; ++i)
-    texels[i] = (_Float16)rgba[i];
-
   const VkImageCreateInfo info = {
       .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
       .imageType = VK_IMAGE_TYPE_3D,
@@ -143,7 +144,7 @@ bool obs_gpu_volume_create(VulkanContext *ctx, const uint32_t size[3],
       .arrayLayers = 1,
       .samples = VK_SAMPLE_COUNT_1_BIT,
       .tiling = VK_IMAGE_TILING_OPTIMAL,
-      .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT};
+      .usage = usage};
   bool ok = vkCreateImage(ctx->device, &info, NULL, &out->image) == VK_SUCCESS;
   if (ok) {
     VkMemoryRequirements req;
@@ -151,8 +152,7 @@ bool obs_gpu_volume_create(VulkanContext *ctx, const uint32_t size[3],
     ok = allocate(ctx, req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false,
                   &out->memory) &&
          vkBindImageMemory(ctx->device, out->image, out->memory, 0) ==
-             VK_SUCCESS &&
-         upload_volume(ctx, staging.buffer, out->image, size);
+             VK_SUCCESS;
   }
   const VkImageViewCreateInfo view = {
       .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
@@ -162,6 +162,27 @@ bool obs_gpu_volume_create(VulkanContext *ctx, const uint32_t size[3],
       .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
   ok = ok &&
        vkCreateImageView(ctx->device, &view, NULL, &out->view) == VK_SUCCESS;
+  if (!ok)
+    obs_gpu_image_destroy(ctx, out);
+  return ok;
+}
+
+bool obs_gpu_volume_create(VulkanContext *ctx, const uint32_t size[3],
+                           const float *rgba, ObsGpuImage *out) {
+  *out = (ObsGpuImage){0};
+  const size_t values = (size_t)size[0] * size[1] * size[2] * 4;
+  ObsGpuBuffer staging;
+  if (!values ||
+      !obs_gpu_buffer_create(ctx, values * sizeof(_Float16), &staging))
+    return false;
+  _Float16 *texels = staging.mapped;
+  for (size_t i = 0; i < values; ++i)
+    texels[i] = (_Float16)rgba[i];
+  const bool ok =
+      obs_gpu_volume_target_create(
+          ctx, size, VK_FORMAT_R16G16B16A16_SFLOAT,
+          VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, out) &&
+      upload_volume(ctx, staging.buffer, out->image, size);
   obs_gpu_buffer_destroy(ctx, &staging);
   if (!ok)
     obs_gpu_image_destroy(ctx, out);
@@ -180,9 +201,22 @@ bool obs_gpu_view_create(VulkanContext *ctx, VkImage image, VkFormat format,
   return vkCreateImageView(ctx->device, &view, NULL, out) == VK_SUCCESS;
 }
 
-bool obs_gpu_target_create(VulkanContext *ctx, VkExtent2D size, uint32_t mips,
-                           VkFormat format, VkImageUsageFlags usage,
-                           ObsGpuImage *out) {
+bool obs_gpu_layer_view_create(VulkanContext *ctx, VkImage image,
+                               VkFormat format, uint32_t mip, uint32_t first,
+                               uint32_t layers, VkImageView *out) {
+  const VkImageViewCreateInfo view = {
+      .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+      .image = image,
+      .viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY,
+      .format = format,
+      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, mip,
+                           mip ? 1 : VK_REMAINING_MIP_LEVELS, first, layers}};
+  return vkCreateImageView(ctx->device, &view, NULL, out) == VK_SUCCESS;
+}
+
+static bool create_image(VulkanContext *ctx, VkExtent2D size, uint32_t mips,
+                         uint32_t layers, VkFormat format,
+                         VkImageUsageFlags usage, ObsGpuImage *out) {
   *out = (ObsGpuImage){0};
   const VkImageCreateInfo info = {
       .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
@@ -190,7 +224,7 @@ bool obs_gpu_target_create(VulkanContext *ctx, VkExtent2D size, uint32_t mips,
       .format = format,
       .extent = {size.width, size.height, 1},
       .mipLevels = mips,
-      .arrayLayers = 1,
+      .arrayLayers = layers ? layers : 1,
       .samples = VK_SAMPLE_COUNT_1_BIT,
       .tiling = VK_IMAGE_TILING_OPTIMAL,
       .usage = usage};
@@ -202,11 +236,24 @@ bool obs_gpu_target_create(VulkanContext *ctx, VkExtent2D size, uint32_t mips,
                   &out->memory) &&
          vkBindImageMemory(ctx->device, out->image, out->memory, 0) ==
              VK_SUCCESS &&
-         obs_gpu_view_create(ctx, out->image, format, 0, &out->view);
+         (layers ? obs_gpu_layer_view_create(ctx, out->image, format, 0, 0,
+                                             layers, &out->view)
+                 : obs_gpu_view_create(ctx, out->image, format, 0, &out->view));
   }
   if (!ok)
     obs_gpu_image_destroy(ctx, out);
   return ok;
+}
+
+bool obs_gpu_target_create(VulkanContext *ctx, VkExtent2D size, uint32_t mips,
+                           VkFormat format, VkImageUsageFlags usage,
+                           ObsGpuImage *out) {
+  return create_image(ctx, size, mips, 0, format, usage, out);
+}
+bool obs_gpu_array_create(VulkanContext *ctx, VkExtent2D size, uint32_t mips,
+                          uint32_t layers, VkFormat format,
+                          VkImageUsageFlags usage, ObsGpuImage *out) {
+  return create_image(ctx, size, mips, layers, format, usage, out);
 }
 
 void obs_gpu_image_destroy(VulkanContext *ctx, ObsGpuImage *image) {
@@ -264,9 +311,11 @@ VkPipeline obs_gpu_pipeline_create(VulkanContext *ctx,
       .rasterizationSamples =
           desc->samples ? desc->samples : ctx->rasterizationSamples};
   const VkPipelineColorBlendAttachmentState target = {
-      .blendEnable = desc->blend,
-      .srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA,
-      .dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+      .blendEnable = desc->blend || desc->add,
+      .srcColorBlendFactor =
+          desc->add ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_SRC_ALPHA,
+      .dstColorBlendFactor = desc->add ? VK_BLEND_FACTOR_ONE
+                                       : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
       .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
       .colorWriteMask = 0xF};
   const VkPipelineColorBlendStateCreateInfo blend = {
@@ -276,7 +325,7 @@ VkPipeline obs_gpu_pipeline_create(VulkanContext *ctx,
   const VkPipelineDepthStencilStateCreateInfo depth = {
       .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
       .depthTestEnable = desc->depth,
-      .depthWriteEnable = desc->depth,
+      .depthWriteEnable = desc->depth && !desc->behind,
       .depthCompareOp = VK_COMPARE_OP_LESS};
   const VkDynamicState states[] = {VK_DYNAMIC_STATE_VIEWPORT,
                                    VK_DYNAMIC_STATE_SCISSOR};
@@ -311,5 +360,29 @@ VkPipeline obs_gpu_pipeline_create(VulkanContext *ctx,
     return VK_NULL_HANDLE;
   obs_vk_name_object(ctx, VK_OBJECT_TYPE_PIPELINE,
                      (uint64_t)(uintptr_t)pipeline, desc->name);
+  return pipeline;
+}
+
+VkPipeline obs_gpu_compute_create(VulkanContext *ctx, VkPipelineLayout layout,
+                                  const unsigned char *code, size_t size,
+                                  const char *name) {
+  const VkShaderModule module = obs_gpu_shader(ctx, code, size);
+  VkPipeline pipeline = VK_NULL_HANDLE;
+  if (!module)
+    return pipeline;
+  const VkComputePipelineCreateInfo info = {
+      .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+      .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+                .module = module,
+                .pName = "main"},
+      .layout = layout};
+  if (vkCreateComputePipelines(ctx->device, VK_NULL_HANDLE, 1, &info, NULL,
+                               &pipeline) != VK_SUCCESS)
+    pipeline = VK_NULL_HANDLE;
+  vkDestroyShaderModule(ctx->device, module, NULL);
+  if (pipeline)
+    obs_vk_name_object(ctx, VK_OBJECT_TYPE_PIPELINE,
+                       (uint64_t)(uintptr_t)pipeline, name);
   return pipeline;
 }

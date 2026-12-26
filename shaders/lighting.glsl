@@ -36,7 +36,7 @@ layout(set = LIGHTING_SET, binding = 0) uniform LightingUBO {
     vec4       shadowParams;      // x=tan(half light angle) y=1/atlas z=PCSS w=strength
     vec4       skyVolumeMin;      // xyz=corner w=1 when bound
     vec4       skyVolumeSize;     // xyz=extent w=probe spacing
-    vec4       skyShade;          // rgb=share of sky light removed (night)
+    vec4       skyShade;          // rgb=share of sky light removed (night); w=how far dream_sky replaces it
 } lighting;
 
 layout(set = LIGHTING_SET, binding = 1) uniform samplerCube irradianceMap;

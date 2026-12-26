@@ -15,6 +15,8 @@ typedef struct {
   const float *cover;   /* nx * nz growth 0..1; also scales blade height */
   float blade_height;
   float blade_width;
+  /* Linear colours of a blade's foot, middle and tip; all black is meadow green. */
+  float foot[3], middle[3], tip[3];
 } ObsGrassField;
 
 extern bool grassEnabled;

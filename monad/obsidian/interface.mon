@@ -146,6 +146,8 @@
           "Rotate, by the handles" "gizmo-mode-rotate-command"
           "Scale, or extrude" "editor-extrude-or-scale-command"
           "Grab under the pointer" "editor-start-grab-command"
+          "Grab the selection" "editor-grab-selection-command"
+          "Collider that fits" "editor-toggle-collider-command"
           "Edit the mesh itself" "toggle-mesh-edit-mode-command"
           "Undo" "editor-undo-command")
     (list "cube" "Build a scene"
@@ -357,18 +359,49 @@
           "shadow.near-detail" "shadow.corners"))
   (world-section "Picture"
     (list "picture.film" "picture.exposure" "picture.adapts" "picture.saturation"
-          "picture.bloom" "picture.vignette" "picture.grain"))
+          "picture.bloom" "picture.vignette" "picture.grain" "picture.paint"
+          "picture.toning" "picture.shadows" "picture.lights"))
   (world-section "Lens"
     (list "camera.angle" "lens.blur" "lens.focus" "lens.opening" "lens.max-blur"))
   (world-section "Air"
     (list "air.shafts" "air.dust" "air.haze" "air.haze-density" "air.warmth"
           "air.humidity"))
+  (world-section "Water"
+    (list "water.visible" "water.swallows" "water.glow" "water.murk"
+          "water.ripples" "water.roughness" "water.foam" "water.rain"))
+  (world-section "Liquid in the tank"
+    (list "fluid.thickness" "fluid.density" "fluid.fill" "fluid.pump"
+          "fluid.swallows" "fluid.glow" "fluid.light"))
+  (world-section "Sea"
+    (list "sea.wind" "sea.height" "sea.choppiness" "sea.level"))
   (world-section "Ground rules" (list "world.gravity" "world.grass"))
   (world-section "Editor" (list "editor.snap" "editor.bones" "render.culling-frozen")))
 
 (define (world-panel name)
   (let ([query (ui-search "Find a setting")])
     (if (equal? query "") (world-sections) (search-results query))))
+
+;;;; The sea at a word: (sea! 18.0 1.2) is a gale. Water is whichever is nearest.
+
+(define (sea! wind height)
+  (property! "sea.wind" wind)
+  (property! "sea.height" height))
+(define (sea-calm-command) (interactive) (sea! 2.0 0.6))
+(define (sea-breeze-command) (interactive) (sea! 6.5 1.0))
+(define (sea-gale-command) (interactive) (sea! 19.0 1.3))
+(define (water-clear-command)
+  (interactive)
+  (property! "water.murk" 0.03)
+  (property-three! "water.swallows" 0.10 0.030 0.024))
+(define (water-pond-command)
+  (interactive)
+  (property! "water.murk" 0.45)
+  (property-three! "water.swallows" 0.60 0.22 0.42))
+(obs-command-register! "" sea-calm-command)
+(obs-command-register! "" sea-breeze-command)
+(obs-command-register! "" sea-gale-command)
+(obs-command-register! "" water-clear-command)
+(obs-command-register! "" water-pond-command)
 
 ;;;; Looks: whole moods at once, and how to write a panel of your own
 

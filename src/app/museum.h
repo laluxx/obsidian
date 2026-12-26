@@ -12,6 +12,8 @@ typedef struct {
   bool jump, sprint, crouch;
   bool toggle_focus; /* pressed this frame */
   bool click;        /* presses the button in view, or throws a ball */
+  bool hold;         /* the same button, still down: turns what it was pressed on */
+  int place;         /* 1..9 to go there, 10 for the beginning, 0 to stay */
   float focus, lens; /* wheel steps: focus distance, and lens opening */
 } ObsMuseumInput;
 

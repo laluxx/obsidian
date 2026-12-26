@@ -56,7 +56,7 @@ typedef struct {
   vec4 shadowParams;      // x=tan(half light angle) y=1/atlas z=PCSS w=strength
   vec4 skyVolumeMin;      // xyz=corner w=1 when a sky volume is bound
   vec4 skyVolumeSize;     // xyz=extent w=probe spacing
-  vec4 skyShade;          // rgb=share of sky light removed; 0 is daylight
+  vec4 skyShade;          // rgb=share of sky light removed; 0 is daylight. w=-1 closed by clouds .. 0 photographed .. 1 painted sky
 } LightingData;
 _Static_assert(sizeof(LightingData) <=
                    sizeof(((VulkanContext *)0)->lightingDataRaw),
@@ -474,7 +474,7 @@ typedef struct {
   float dispersion;
 
   // Physics
-  int collider_type; // 0 = None, 1 = Box, 2 = Sphere
+  int collider_type; // an ObsColliderKind
   float mass;        // 0.0 = Static, > 0.0 = Dynamic
   float friction;
   float restitution;

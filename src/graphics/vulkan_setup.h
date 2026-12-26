@@ -73,7 +73,6 @@ void bindlessRegisterTexture(VulkanContext *ctx, uint32_t slot,
 
 /* ── SSBO + indirect ───────────────────────────────────────────── */
 void createMeshSSBO(VulkanContext *ctx, uint32_t maxMeshes);
-bool obs_mesh_ssbo_reserve(VulkanContext *ctx, uint32_t required_meshes);
 void createIndirectBuffer(VulkanContext *ctx, uint32_t maxMeshes);
 void updateMeshSSBOAndIndirect(VulkanContext *ctx, Meshes *meshes);
 void markMeshesSSBODirty(VulkanContext *ctx);

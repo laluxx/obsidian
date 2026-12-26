@@ -703,6 +703,53 @@ define z-transform-axis
       (if editor-grab-select-under-cursor
           (editor-grab-cursor-and-select)
           (editor-grab-cursor-without-selection))))
+;; Whatever the pointer is on: only what is selected moves.
+(define (editor-grab-selection-command)
+  (interactive)
+  (editor-grab-selected-mesh))
+;; Colliders, from the cheapest to the most faithful. The first one that matches
+;; the shape well enough is the right one; what nothing matches keeps its own
+;; triangles, or a hull around them when it has to move.
+(define collider-good-enough 0.84)
+(define hull-good-enough 0.72)
+;; Selected meshes are told by their place among the selected, from 0.
+(define (collider-fits? n kind)
+  (if (= kind 5)
+      (> (selected-collider-match n kind) hull-good-enough)
+      (> (selected-collider-match n kind) collider-good-enough)))
+(define (fitting-collider n kind)
+  (if (> kind 5)
+      (if (selected-moves? n) 5 6)
+      (if (collider-fits? n kind) kind (fitting-collider n (+ kind 1)))))
+(define (collider-text kind)
+  (if (= kind 1) "Collider: box"
+  (if (= kind 2) "Collider: ball"
+  (if (= kind 3) "Collider: pill"
+  (if (= kind 4) "Collider: drum"
+  (if (= kind 5) "Collider: hull around it"
+      "Collider: its exact shape"))))))
+(define (any-collider? n)
+  (if (< n 0) f
+      (if (selected-collides? n) t (any-collider? (- n 1)))))
+(define (remove-colliders n)
+  (if (< n 0) t
+      (begin (selected-collider! n 0) (remove-colliders (- n 1)))))
+(define (fit-collider n)
+  (let ([kind (fitting-collider n 1)])
+    (begin (selected-collider! n kind) kind)))
+(define (fit-colliders n)
+  (if (< n 0) t
+      (begin (fit-collider n) (fit-colliders (- n 1)))))
+(define (toggle-colliders count)
+  (if (= count 0) (editor-notify! "Select something to give it a collider")
+  (if (any-collider? (- count 1))
+      (begin (remove-colliders (- count 1)) (editor-notify! "Collider removed"))
+  (if (= count 1) (editor-notify! (collider-text (fit-collider 0)))
+      (begin (fit-colliders (- count 1))
+             (editor-notify! "Every part has a collider that fits"))))))
+(define (editor-toggle-collider-command)
+  (interactive)
+  (toggle-colliders (selected-meshes)))
 (define (editor-start-rotate-command)
   (interactive)
   (editor-rotate-under-cursor))
@@ -1064,6 +1111,8 @@ define z-transform-axis
 (define-key global-map "c" editor-open-color-picker-command "Pick mesh or SDF color" 0)
 (define-key global-map "C-g" editor-close-color-picker-command "Close color picker" 0)
 (define-key global-map "g" editor-start-grab-command "Grab (translate)" 0)
+(define-key global-map "G" editor-grab-selection-command "Grab the selection" 0)
+(define-key global-map "C" editor-toggle-collider-command "Toggle a fitting collider" 0)
 (define-key global-map "r" editor-start-rotate-command "Rotate object under cursor" 0)
 (define-key global-map "h" editor-toggle-visibility-command "Toggle visibility" 0)
 (define-key global-map "M-d" editor-snap-cursor-selected-command "Snap cursor to selected mesh" 0)

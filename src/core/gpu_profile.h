@@ -16,6 +16,7 @@ typedef enum ObsGpuProfileStage {
     OBS_GPU_PROFILE_SHADOW_CASCADE_3,
     OBS_GPU_PROFILE_MAIN_FORWARD,
     OBS_GPU_PROFILE_TRANSMISSION_COPY,
+    OBS_GPU_PROFILE_WATER,
     OBS_GPU_PROFILE_TRANSPARENT_WIREFRAME,
     OBS_GPU_PROFILE_POST,
     OBS_GPU_PROFILE_UI,
@@ -40,8 +41,8 @@ typedef enum ObsGpuProfileStage {
     OBS_GPU_PROFILE_STAGE_COUNT
 } ObsGpuProfileStage;
 
-_Static_assert(OBS_GPU_PROFILE_STAGE_COUNT <= 32,
-               "GPU profile stage mask must fit in uint32_t");
+_Static_assert(OBS_GPU_PROFILE_STAGE_COUNT <= 64,
+               "GPU profile stage mask must fit in uint64_t");
 
 static inline const char *obs_gpu_profile_stage_name(ObsGpuProfileStage stage) {
     switch (stage) {
@@ -55,6 +56,7 @@ static inline const char *obs_gpu_profile_stage_name(ObsGpuProfileStage stage) {
     case OBS_GPU_PROFILE_SHADOW_CASCADE_3: return "shadow.cascade.3";
     case OBS_GPU_PROFILE_MAIN_FORWARD: return "main_forward";
     case OBS_GPU_PROFILE_TRANSMISSION_COPY: return "transmission_copy";
+    case OBS_GPU_PROFILE_WATER: return "water";
     case OBS_GPU_PROFILE_TRANSPARENT_WIREFRAME: return "transparent_wireframe";
     case OBS_GPU_PROFILE_POST: return "post";
     case OBS_GPU_PROFILE_UI: return "ui";
@@ -95,7 +97,7 @@ typedef struct ObsGpuFrameProfile {
     uint64_t frame_sequence;
     uint64_t gpu_ns;
     uint64_t stage_ns[OBS_GPU_PROFILE_STAGE_COUNT];
-    uint32_t stage_mask;
+    uint64_t stage_mask;
 } ObsGpuFrameProfile;
 
 #define OBS_GPU_PROFILE_QUERY_COUNT(frames) \

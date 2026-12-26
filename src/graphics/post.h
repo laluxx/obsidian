@@ -33,6 +33,9 @@ typedef struct {
   float air_density;   /* per metre, for shafts */
   float haze[3];       /* radiance that distance fades towards */
   float haze_density;  /* per metre */
+  float paint;         /* 0 a photograph .. 1 brush strokes */
+  float toning;        /* 0..1: how far tones lean to the next two */
+  float dark[3], bright[3]; /* for shadows and lights; grey leans nowhere */
 } ObsPostSettings;
 
 #define OBS_POST_SETTINGS_DEFAULT                                              \

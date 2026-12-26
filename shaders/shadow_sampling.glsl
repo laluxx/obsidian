@@ -28,7 +28,7 @@ vec2 shadowTile(int cascade) {
 vec3 shadowAtlas(vec3 p, out int cascade) {
     for (cascade = 0; cascade < SHADOW_CASCADES; cascade++) {
         vec3 s = (lighting.cascadeSpace[cascade] * vec4(p, 1.0)).xyz;
-        if (max(abs(s.x), abs(s.y)) <= 0.97)
+        if (max(abs(s.x), abs(s.y)) <= 0.97 && (s.z < 1.0 || cascade == SHADOW_CASCADES - 1))
             return vec3((s.xy * 0.5 + 0.5) / float(SHADOW_GRID) + shadowTile(cascade), s.z);
     }
     cascade = 0;
@@ -110,8 +110,10 @@ float shadowVisibility(vec3 worldPos, vec3 Ng, vec3 L) {
     const float BAND = 0.1;
     float vis = 1.0;
     for (int i = 0; i < SHADOW_CASCADES; i++) {
-        vec2  c    = abs((lighting.cascadeSpace[i] * vec4(worldPos, 1.0)).xy);
-        float edge = max(c.x, c.y) + 2.0 * SHADOW_MAX_RADIUS * float(SHADOW_GRID) * lighting.shadowParams.y;
+        vec3  c    = (lighting.cascadeSpace[i] * vec4(worldPos, 1.0)).xyz;
+        // Behind the last thing a map was drawn for it knows nothing: ask the next.
+        if (c.z >= 0.9999 && i < SHADOW_CASCADES - 1) continue;
+        float edge = max(abs(c.x), abs(c.y)) + 2.0 * SHADOW_MAX_RADIUS * float(SHADOW_GRID) * lighting.shadowParams.y;
         if (edge >= 1.0) continue;
         vis = sampleShadowCascade(i, worldPos, Ng, NdotL);
         float blend = smoothstep(1.0 - BAND, 1.0, edge);

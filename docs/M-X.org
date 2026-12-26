@@ -123,7 +123,8 @@ annotations.
 Transform commands are also Monad keymap bindings. =g= starts translation;
 =g x 2= constrains the active transform to X and snaps motion in 2-meter
 steps. =g 1= selects 1-meter translation snapping. =g 0= moves the active
-object origin to world zero. =C-g= cancels an active transform and restores
+object origin to world zero. =G= translates what is selected, wherever the
+pointer is, and =C= toggles a collider that fits. =C-g= cancels an active transform and restores
 its pre-transform state. =f= smoothly frames the current selection while
 preserving the camera's view direction on the first press.
 
