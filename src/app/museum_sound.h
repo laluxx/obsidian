@@ -44,6 +44,8 @@ void obs_museum_sound_hit(const ObsGround *struck, const ObsBody *striker,
                           float speed, const float at[3]);
 void obs_museum_sound_bar(const ObsMatter *matter, float hz, float force,
                           const float at[3]);
+/* The same, hardly touched: `level` is how loud it is, all the way to nothing. */
+void obs_museum_sound_chime(const ObsMatter *matter, float hz, float level, const float at[3]);
 /* The faders of the listening room: how loud each kind of sound is, 0..2. */
 typedef enum { OBS_BUS_STEPS, OBS_BUS_THINGS, OBS_BUS_MUSIC, OBS_BUS_WEATHER, OBS_BUS_LIFE, OBS_BUS_WATER, OBS_BUS_ROOMS, OBS_BUS_COUNT } ObsMuseumBus;
 void obs_museum_sound_set_bus(ObsMuseumBus bus, float gain);
@@ -98,6 +100,11 @@ void obs_museum_sound_button(bool down, const float at[3]);
 void obs_museum_sound_switch(bool on, bool tube, const float at[3]);
 void obs_museum_sound_throw(float speed, float size);
 void obs_museum_sound_swell(float hz);
+
+/* A plate kept singing by a bow: one tone, 0..1, and how high. */
+void obs_museum_sound_plate(float level, float hz, const float at[3]);
+/* Hot metal goes into water, 0 hardly warm .. 1 white. */
+void obs_museum_sound_quench(float heat, const float at[3]);
 
 /* A tone that can be carried around the room. */
 void obs_museum_sound_hum(bool on, const float at[3]);

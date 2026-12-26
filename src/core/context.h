@@ -320,6 +320,12 @@ typedef struct {
   VkImage shadowRestImage;
   VkDeviceMemory shadowRestMemory;
   VkImageView shadowRestView;
+  /* What glass does to the sun, tile for tile beside the atlas. */
+  VkImage glassImage[MAX_FRAMES_IN_FLIGHT];
+  VkDeviceMemory glassMemory[MAX_FRAMES_IN_FLIGHT];
+  VkImageView glassView[MAX_FRAMES_IN_FLIGHT];
+  VkSampler glassSampler;
+  bool glassReady[MAX_FRAMES_IN_FLIGHT];
   uint64_t shadowRestKey[4];
   uint32_t shadowRestValid;
   uint32_t shadowRestDirty; /* cached tiles to redraw this frame */

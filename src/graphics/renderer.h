@@ -57,6 +57,9 @@ typedef struct {
   vec4 skyVolumeMin;      // xyz=corner w=1 when a sky volume is bound
   vec4 skyVolumeSize;     // xyz=extent w=probe spacing
   vec4 skyShade;          // rgb=share of sky light removed; 0 is daylight. w=-1 closed by clouds .. 0 photographed .. 1 painted sky
+  vec4 reflections;       // x=1 + levels of the last frame, blurred; 0 none. y=1 when glass tints the sun
+  vec4 annexMin;          // a second light volume, as above
+  vec4 annexSize;
 } LightingData;
 _Static_assert(sizeof(LightingData) <=
                    sizeof(((VulkanContext *)0)->lightingDataRaw),
@@ -375,7 +378,7 @@ typedef struct {
   int vertexOffset;
   int matcapMode;
   float aoStrength; // glTF occlusionTexture.strength
-  int _pad3;
+  uint32_t layers;  // unorm bytes: clearcoat, anisotropy, translucency
 } MeshGPUData;
 
 extern PushConstants pushConstants;
@@ -472,6 +475,10 @@ typedef struct {
   vec3 attenuationColor;
   float attenuationDistance;
   float dispersion;
+
+  float clearcoat;    // lacquer over everything, 0..1
+  float anisotropy;   // brushed along the tangent, 0..1
+  float translucency; // light from behind that comes through, 0..1; alabaster, paper
 
   // Physics
   int collider_type; // an ObsColliderKind

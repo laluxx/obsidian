@@ -538,6 +538,22 @@ uint32_t obs_foley_pipe(float hz, float seconds, ObsFoleySeed *seed, float *mono
     return finish(mono, end + 0.12f, 0.6f);
 }
 
+uint32_t obs_foley_quench(float heat, ObsFoleySeed *seed, float *mono) {
+    memset(mono, 0, FRAMES * sizeof(*mono));
+    /* First steam keeps the water off and it only hisses; then the film breaks,
+     * and it boils in bursts, lower and lower as the metal cools. */
+    const float film = 0.10f + 0.32f * heat;
+    hiss(mono, 0, 5200.0f, 1.1f, 0.03f, 0.18f + 0.22f * heat, 0.10f + 0.16f * heat, seed);
+    hiss(mono, at_time(0.4f * film), 2300.0f, 0.9f, 0.08f, 0.24f + 0.20f * heat, 0.16f * heat, seed);
+    const int bursts = (int)(20.0f + 90.0f * heat);
+    for (int i = 0; i < bursts; ++i) {
+        const float t = unit(seed), when = film + (1.8f - film) * t * t;
+        ring(mono, at_time(when), vary(seed, 1500.0f - 1050.0f * t, 0.5f), 0.004f + 0.010f * unit(seed), (0.05f + 0.10f * heat) * (1.0f - 0.8f * t), 0.0003f);
+    }
+    thump(mono, 0, 95.0f, 0.05f, 0.10f + 0.10f * heat);
+    return finish(mono, 2.2f, 0.5f + 0.3f * heat);
+}
+
 uint32_t obs_foley_swell(float hz, float seconds, ObsFoleySeed *seed,
                          float *mono) {
     memset(mono, 0, FRAMES * sizeof(*mono));

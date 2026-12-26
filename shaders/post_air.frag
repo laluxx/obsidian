@@ -20,6 +20,11 @@ layout(push_constant) uniform AirPush {
 #ifndef SHAFT_STEPS
 #define SHAFT_STEPS 20
 #endif
+#if SHADOW_CASCADES > 1
+#define COLOURED(p) glassTint(p, 1.0)
+#else
+#define COLOURED(p) vec3(1.0)
+#endif
 const int   STEPS = SHAFT_STEPS;
 const float REACH = 36.0;
 
@@ -41,19 +46,20 @@ float sunlit(vec3 p) {
     vec3 s = shadowAtlas(p, c);
     return s.z >= 1.0 ? 1.0 : textureLod(shadowMap, s, 0.0);
 }
-float shafts(vec3 dir, float distance_, float noise) {
-    if (pc.eye.w <= 0.0 || lighting.sun.color.w <= 0.0 || lighting.shadowsEnabled == 0) return 0.0;
+vec3 shafts(vec3 dir, float distance_, float noise) {
+    if (pc.eye.w <= 0.0 || lighting.sun.color.w <= 0.0 || lighting.shadowsEnabled == 0) return vec3(0.0);
     float len  = min(distance_, REACH);
     float mu   = dot(dir, normalize(-lighting.sun.direction.xyz));
     const float g = 0.62;
     float phase = (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * mu, 1.5) * 0.0796 + 0.015;
-    float sum = 0.0;
+    vec3 sum = vec3(0.0);
     for (int i = 0; i < STEPS; i++) {
         // Steps lengthen with distance, where the eye resolves less.
         float a = (float(i) + noise) / float(STEPS);
         float t = len * a * a;
         vec3  p = pc.eye.xyz + dir * t;
-        sum += sunlit(p) * exp(-max(p.y, 0.0) * 0.16 - t * pc.density) * 2.0 * a * len / float(STEPS);
+        float lit = sunlit(p);
+        if (lit > 0.0) sum += lit * COLOURED(p) * exp(-max(p.y, 0.0) * 0.16 - t * pc.density) * 2.0 * a * len / float(STEPS);
     }
     return sum * phase * pc.density * pc.eye.w;
 }
@@ -96,5 +102,5 @@ void main() {
     vec3  along = ray(inUV);
     float unit_ = length(along);
     outColor = vec4(shafts(along / unit_, z * unit_, noise),
-                    raw >= 1.0 ? 1.0 : occlusion(inUV, z, noise), z, 1.0);
+                    raw >= 1.0 ? 1.0 : occlusion(inUV, z, noise));
 }

@@ -65,7 +65,7 @@ struct MeshData {
     int   vertexOffset;
     int   matcapMode;
     float aoStrength;
-    int   _pad3;
+    uint  layers; // unorm: coat, combed, glow
 };
 
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer MeshBuffer {
@@ -122,6 +122,8 @@ layout(location = 0) out vec4 outColor;
 
 #include "dream_sky.glsl"
 #define DREAM_WORLD
+#include "screen_reflection.glsl"
+#define MIRRORED(from, Ng, R, roughness) screenReflection(from, Ng, R, roughness)
 #include "pbr_shading.glsl"
 
 /// Main
@@ -217,6 +219,11 @@ void main() {
     s.roughness = roughness;
     s.ao        = ao;
     s.reflects  = pc.iblEnabled != 0;
+    vec4 layers = unpackUnorm4x8(m.layers);
+    s.T         = normalize(inTBN[0]);
+    s.coat      = layers.x;
+    s.combed    = min(layers.y, 0.95);
+    s.glow      = layers.z;
 
     // ── Emissive ──────────────────────────────────────────────────────────────
     s.emissive = m.emissiveFactor * m.emissiveStrength;

@@ -19,5 +19,5 @@ float obs_exposure_settle(ObsExposure *eye, float elapsed) {
   const float speed = eye->metered > eye->adapted ? 2.6f : 1.2f;
   eye->adapted += (eye->metered - eye->adapted) * (1.0f - expf(-speed * elapsed));
   /* Correct only part of the way, so dim rooms still read as dim. */
-  return exp2f(fminf(fmaxf((-1.2f - eye->adapted) * 0.55f, -1.6f), 1.5f));
+  return exp2f(fminf(fmaxf((-0.75f - eye->adapted) * 0.60f, -1.6f), 1.8f));
 }

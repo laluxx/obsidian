@@ -21,6 +21,9 @@ typedef enum {
   OBS_FINISH_STEEL,   /* brushed */
   OBS_FINISH_MOSAIC,  /* small glazed tiles, as in baths */
   OBS_FINISH_SAND,    /* rippled by wind */
+  OBS_FINISH_CONCRETE, /* cast against boards that lay flat */
+  OBS_FINISH_TERRAZZO, /* chips of stone, ground smooth */
+  OBS_FINISH_MARBLE,   /* clouded and veined; alabaster too */
   OBS_FINISH_COUNT
 } ObsFinish;
 
@@ -53,6 +56,14 @@ size_t obs_build_prism(const float (*outline)[2], size_t count, float tall, cons
 size_t obs_build_ball(const float at[3], float radius, const float color[3], float roughness);
 /* Lets a mesh shine; harmless for SIZE_MAX. Returns it. */
 size_t obs_build_glow(size_t mesh, const float color[3], float strength);
+/* Lacquer over it, how far it is brushed along its grain, and how much light
+ * from behind comes through; each 0..1. Harmless for SIZE_MAX. Returns it. */
+size_t obs_build_layers(size_t mesh, float lacquer, float brushed, float translucent);
+/* Grains lying flat on a square `side` metres wide from `at`, as `lies` says in
+ * 0..1: [figures + 1][count][2], the first as they lie when every one of the
+ * `figures` weights is 0. The weights are read from the mesh's morph_data. */
+size_t obs_build_grains(const float (*lies)[2], size_t count, size_t figures, const float at[3], float side,
+                        float size, const float *weights);
 /* The same later, when it changes; only then is anything sent. */
 void obs_build_shine(size_t mesh, const float color[3], float strength);
 /* Moves something that is only seen. */
@@ -78,8 +89,9 @@ void obs_build_acoustics(void);
  * disk. The first is ready on return; a worker thread prepares the others. */
 bool obs_build_ambient(const ObsSkyGrid *grids, const ObsSkyLight *lights,
                        size_t count);
-/* Shows one bake. False while it is still being prepared: ask again. */
-bool obs_build_ambient_show(size_t index);
+/* Shows one bake, in slot 0 for the house and 1 for the hall beside it. False
+ * while it is still being prepared: ask again. */
+bool obs_build_ambient_show(size_t index, uint32_t slot);
 void obs_build_shutdown(void);
 
 /// Export

@@ -61,6 +61,10 @@ void obs_post_window_destroy(VulkanContext *ctx, ObsWindow *w);
 void obs_post_shutdown(VulkanContext *ctx);
 
 VkImage obs_post_scene_image(const ObsWindow *w, uint32_t frame);
+/* The picture without focus or lens, blurred twice as wide with each of so many
+ * mip levels, as a frame slot left it; 0 when nothing blurred it. */
+uint32_t obs_post_blurred(const ObsWindow *w, uint32_t frame, VkImageView *view);
+VkSampler obs_post_sampler(void);
 VkImageView obs_post_scene_view(const ObsWindow *w, uint32_t frame);
 
 /* Depth of the outlined meshes alone. Draw into it, or leave it, before

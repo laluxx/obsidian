@@ -126,3 +126,28 @@ float shadowVisibility(vec3 worldPos, vec3 Ng, vec3 L) {
     }
     return mix(1.0, vis * facing, lighting.shadowParams.w);
 }
+
+#if SHADOW_CASCADES > 1
+/// Glass
+// What is left of white sunlight after the glass between it and a point.
+vec3 glassTint(vec3 worldPos, float taps) {
+    if (lighting.reflections.y <= 0.0) return vec3(1.0);
+    int  cascade;
+    vec3 s = shadowAtlas(worldPos, cascade);
+    if (s.z >= 1.0) return vec3(1.0);
+    float texel = lighting.cascadeTexelWorld[cascade], range = lighting.cascadeDepthRange[cascade];
+    float px = lighting.shadowParams.y, near = s.z - 0.02 / range;
+    vec4  here = textureLod(glassMap, s.xy, 0.0);
+    if (taps < 2.0) return here.a < near ? here.rgb : vec3(1.0);
+    float gap = here.a < 1.0 ? max(s.z - here.a, 0.0) * range : 3.0;
+    float radius = clamp(gap * lighting.shadowParams.x / texel, 1.0, 14.0);
+    float phi = shadowNoise(gl_FragCoord.xy) * 6.28318531;
+    vec2  tile = shadowTile(cascade), lo = tile + px, hi = tile + 1.0 / float(SHADOW_GRID) - px;
+    vec3  sum = vec3(0.0);
+    for (float i = 0.0; i < taps; i++) {
+        vec4 g = textureLod(glassMap, clamp(s.xy + shadowVogel(int(i), int(taps), phi) * radius * px, lo, hi), 0.0);
+        sum += g.a < near ? g.rgb : vec3(1.0);
+    }
+    return sum / taps;
+}
+#endif

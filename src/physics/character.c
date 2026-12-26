@@ -29,9 +29,15 @@ const ObsCharacterTuning OBS_CHARACTER_TUNING_DEFAULT = {
     .bob = 1.0f,
 };
 
+#define DEBRIS 32u /* loose pieces around the feet that are kept track of */
+typedef struct { JPH_BodyID body; uint64_t tag; float mass, at[3]; } Debris;
+
 struct ObsCharacter {
     ObsCharacterTuning tuning;
     JPH_CharacterVirtual *body;
+    JPH_BodyFilter *filter;
+    Debris debris[DEBRIS];
+    uint32_t debris_count;
     JPH_Shape *stand_shape, *crouch_shape;
 
     float previous[3], current[3];
@@ -105,9 +111,82 @@ static void update_crouch(ObsCharacter *c, JPH_PhysicsSystem *system,
      * simply stays crouched until there is headroom. */
     if (JPH_CharacterVirtual_SetShape(
             c->body, wanted ? c->crouch_shape : c->stand_shape,
-            wanted ? INFINITY : 0.02f, OBS_PHYSICS_LAYER_MOVING, system, NULL,
+            wanted ? INFINITY : 0.02f, OBS_PHYSICS_LAYER_MOVING, system, c->filter,
             NULL))
         c->crouched = wanted;
+}
+
+/// Debris
+
+bool obs_character_ignores(float mass, const float size[3]) {
+    const float across = fmaxf(size[0], size[2]);
+    const bool small = fmaxf(across, size[1]) < 0.30f;
+    const bool flat = size[1] < 0.09f && across < 0.75f;
+    return mass < 6.0f && (small || flat);
+}
+
+static bool JPH_API_CALL any_body(void *data, JPH_BodyID id) {
+    (void)data, (void)id;
+    return true;
+}
+
+/* Asked for every body near the capsule, several times in a tick. */
+static bool JPH_API_CALL stands_in_the_way(void *data, const JPH_Body *asked) {
+    ObsCharacter *c = data;
+    JPH_Body *body = (JPH_Body *)asked;
+    if (!JPH_Body_IsDynamic(body)) return true;
+    const float inverse = JPH_MotionProperties_GetInverseMassUnchecked(
+        JPH_Body_GetMotionPropertiesUnchecked(body));
+    if (inverse <= 0.0f) return true;
+    JPH_AABox box;
+    JPH_Body_GetWorldSpaceBounds(body, &box);
+    const float size[3] = {box.max.x - box.min.x, box.max.y - box.min.y,
+                           box.max.z - box.min.z};
+    if (!obs_character_ignores(1.0f / inverse, size)) return true;
+    const JPH_BodyID id = JPH_Body_GetID(body);
+    for (uint32_t i = 0; i < c->debris_count; ++i)
+        if (c->debris[i].body == id) return false;
+    if (c->debris_count < DEBRIS)
+        c->debris[c->debris_count++] = (Debris){
+            id, JPH_Body_GetUserData(body), 1.0f / inverse,
+            {0.5f * (box.min.x + box.max.x), box.min.y, 0.5f * (box.min.z + box.max.z)}};
+    return false;
+}
+
+/* Shoes part what lies before them, and crunch on what stays. */
+static void push_debris(ObsCharacter *c, JPH_PhysicsSystem *system, bool stepped) {
+    JPH_BodyInterface *bodies = JPH_PhysicsSystem_GetBodyInterface(system);
+    const Debris *under = NULL;
+    const float speed = hypotf(c->velocity[0], c->velocity[2]);
+    const float reach = c->tuning.radius + 0.06f;
+    for (uint32_t i = 0; i < c->debris_count; ++i) {
+        const Debris *d = &c->debris[i];
+        const float x = d->at[0] - c->current[0], z = d->at[2] - c->current[2];
+        const float away = hypotf(x, z);
+        if (away > reach || d->at[1] > c->current[1] + 0.35f) continue;
+        if (!under || d->mass > under->mass) under = d;
+        const float ahead = speed > 0.05f
+            ? (x * c->velocity[0] + z * c->velocity[2]) / speed : -1.0f;
+        if (speed < 0.4f || ahead < 0.0f || !c->grounded) continue;
+        JPH_Vec3 now;
+        JPH_BodyInterface_GetLinearVelocity(bodies, d->body, &now);
+        const float nx = x / fmaxf(away, 0.02f), nz = z / fmaxf(away, 0.02f);
+        const float wish = 0.55f * fminf(speed, 3.0f) * (1.0f - 0.5f * away / reach);
+        const float lack = wish - (now.x * nx + now.z * nz);
+        if (lack <= 0.0f) continue;
+        JPH_BodyInterface_ActivateBody(bodies, d->body);
+        JPH_BodyInterface_AddLinearVelocity(
+            bodies, d->body, &(JPH_Vec3){nx * lack, 0.12f * lack, nz * lack});
+    }
+    if (stepped && under && c->grounded) {
+        const ObsSurface floor = c->surface;
+        c->surface = under->tag < OBS_SURFACE_COUNT ? (ObsSurface)under->tag : floor;
+        push_event(c, OBS_CHARACTER_TREAD, 0.3f + 0.12f * speed);
+        ObsCharacterEvent *e = &c->events[(c->event_head - 1u) % EVENT_CAPACITY];
+        e->mass = under->mass;
+        for (int a = 0; a < 3; ++a) e->at[a] = under->at[a];
+        c->surface = floor;
+    }
 }
 
 /// Water
@@ -175,7 +254,8 @@ static bool swim(ObsCharacter *c, const ObsCharacterInput *input) {
 
 /// Simulation
 
-static void tick_gait(ObsCharacter *c, float distance) {
+/* True when a foot came down. */
+static bool tick_gait(ObsCharacter *c, float distance) {
     const ObsCharacterTuning *t = &c->tuning;
     const bool walking = c->grounded && c->speed > 0.35f;
     c->bob_weight = approach(c->bob_weight,
@@ -194,24 +274,27 @@ static void tick_gait(ObsCharacter *c, float distance) {
             if (c->speed < 0.05f && phase < 0.55f && phase > 0.0f)
                 c->gait = floorf(c->gait);
         }
-        return;
+        return false;
     }
     if (c->gait == floorf(c->gait)) c->gait += 0.55f;
     const float stride = 0.55f + 0.28f * c->speed;
     const float before = floorf(c->gait);
     c->gait += distance / stride;
-    if (floorf(c->gait) > before) {
+    const bool stepped = floorf(c->gait) > before;
+    if (stepped) {
         c->foot ^= 1;
         push_event(c, OBS_CHARACTER_FOOTSTEP,
                    (c->crouched ? 0.18f : 0.30f) +
                        0.55f * c->speed / t->sprint_speed);
     }
     if (c->gait > 1024.0f) c->gait -= 1024.0f;
+    return stepped;
 }
 
 static void tick(ObsCharacter *c, JPH_PhysicsSystem *system,
                  const ObsCharacterInput *input) {
     const ObsCharacterTuning *t = &c->tuning;
+    c->debris_count = 0;
     update_crouch(c, system, input->crouch);
 
     JPH_CharacterVirtual_UpdateGroundVelocity(c->body);
@@ -293,8 +376,8 @@ static void tick(ObsCharacter *c, JPH_PhysicsSystem *system,
         .walkStairsStepDownExtra = {0.0f, 0.0f, 0.0f},
     };
     JPH_CharacterVirtual_ExtendedUpdate(c->body, TICK, &step,
-                                        OBS_PHYSICS_LAYER_MOVING, system, NULL,
-                                        NULL);
+                                        OBS_PHYSICS_LAYER_MOVING, system,
+                                        c->filter, NULL);
 
     JPH_RVec3 position;
     JPH_CharacterVirtual_GetPosition(c->body, &position);
@@ -352,7 +435,8 @@ static void tick(ObsCharacter *c, JPH_PhysicsSystem *system,
     const float ground_z = moved_z - ground.z * TICK;
     const float distance = hypotf(ground_x, ground_z);
     c->speed = approach(c->speed, distance / TICK, 30.0f, TICK);
-    tick_gait(c, distance);
+    const bool stepped = tick_gait(c, distance);
+    push_debris(c, system, stepped || (c->grounded && !was_grounded && impact > 1.2f));
 
     c->dip_velocity += (-190.0f * c->dip - 22.0f * c->dip_velocity) * TICK;
     c->dip += c->dip_velocity * TICK;
@@ -375,7 +459,10 @@ ObsCharacter *obs_character_create(const float feet[3],
     c->stand_shape = standing_cylinder(c->tuning.stand_height, c->tuning.radius);
     c->crouch_shape =
         standing_cylinder(c->tuning.crouch_height, c->tuning.radius);
-    if (!c->stand_shape || !c->crouch_shape) {
+    static const JPH_BodyFilter_Procs procs = {any_body, stands_in_the_way};
+    JPH_BodyFilter_SetProcs(&procs);
+    c->filter = JPH_BodyFilter_Create(c);
+    if (!c->stand_shape || !c->crouch_shape || !c->filter) {
         obs_character_destroy(c);
         return NULL;
     }
@@ -407,6 +494,7 @@ ObsCharacter *obs_character_create(const float feet[3],
 void obs_character_destroy(ObsCharacter *c) {
     if (!c) return;
     if (c->body) JPH_CharacterBase_Destroy((JPH_CharacterBase *)c->body);
+    if (c->filter) JPH_BodyFilter_Destroy(c->filter);
     if (c->stand_shape) JPH_Shape_Destroy(c->stand_shape);
     if (c->crouch_shape) JPH_Shape_Destroy(c->crouch_shape);
     free(c);
@@ -428,7 +516,7 @@ void obs_character_teleport(ObsCharacter *c, const float feet[3]) {
     const JPH_RVec3 position = {feet[0], feet[1], feet[2]};
     JPH_CharacterVirtual_SetPosition(c->body, &position);
     JPH_CharacterVirtual_RefreshContacts(c->body, OBS_PHYSICS_LAYER_MOVING,
-                                         system, NULL, NULL);
+                                         system, c->filter, NULL);
     for (int i = 0; i < 3; ++i) {
         c->previous[i] = c->current[i] = feet[i];
         c->velocity[i] = 0.0f;
@@ -463,7 +551,7 @@ void obs_character_shift(ObsCharacter *c, const float delta[3]) {
     const JPH_RVec3 position = {c->current[0], c->current[1], c->current[2]};
     JPH_CharacterVirtual_SetPosition(c->body, &position);
     JPH_CharacterVirtual_RefreshContacts(c->body, OBS_PHYSICS_LAYER_MOVING,
-                                         system, NULL, NULL);
+                                         system, c->filter, NULL);
 }
 
 void obs_character_set_water(ObsCharacter *c, float surface) {

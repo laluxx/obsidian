@@ -65,6 +65,11 @@ static const Place PLACES[OBS_AMBIENCE_COUNT] = {
     [OBS_AMBIENCE_WORKSHOP] = {"The workshop", {{65.41f, 98.0f, 130.81f, 196.0f}, 0.20f, 0.16f, 0.20f, 3.0f}, 0, 0,
         {{TAP, 8.0f, 26.0f, 3.0f, 8.0f, 2.0f, 0.32f, 0, ALWAYS}, {GROAN, 30.0f, 80.0f, 8.0f, 14.0f, 4.0f, 0.18f, 96.0f, ALWAYS}}},
 
+    [OBS_AMBIENCE_NAVE] = {"The nave", {{36.71f, 73.42f, 110.0f, 164.81f, 220.0f, 329.63f}, 0.40f, 0.16f, 0.20f, 2.0f}, 0, 0,
+        {{SHIMMER, 14.0f, 36.0f, 9.0f, 15.0f, 9.0f, 0.13f, 587.33f, ALWAYS}, {GROAN, 40.0f, 95.0f, 12.0f, 15.0f, 11.0f, 0.22f, 55.0f, ALWAYS},
+         {BIRD, 9.0f, 28.0f, 24.0f, 40.0f, 10.0f, 0.5f, 0, BY_DAY}, {THUNDER, 16.0f, 40.0f, 60.0f, 110.0f, 40.0f, 0.9f, 0, IN_RAIN},
+         {OWL, 30.0f, 70.0f, 24.0f, 40.0f, 10.0f, 0.5f, 0, AT_NIGHT}}},
+
     [OBS_AMBIENCE_BATHS] = {"The baths", {{69.30f, 103.83f, 110.0f, 138.59f, 207.65f}, 0.40f, 0.22f, 0.13f, 2.6f}, 0, 0,
         {{TAP, 6.0f, 21.0f, 8.0f, 20.0f, 2.0f, 0.55f, 0, ALWAYS}, {GROAN, 15.0f, 42.0f, 14.0f, 26.0f, 3.0f, 0.55f, 78.0f, ALWAYS},
          {DROP, 3.0f, 10.0f, 3.0f, 10.0f, 0.0f, 0.7f, 0, ALWAYS}}},

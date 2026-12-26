@@ -671,6 +671,13 @@ static void render_block(float *stereo) {
     measure(stereo);
 }
 
+/* However much happens at once, it bends instead of breaking: nothing changes
+ * up to four fifths, and full scale is never passed. */
+static float bend(float x) {
+    const float a = fabsf(x);
+    return a <= 0.8f ? x : copysignf(0.8f + 0.2f * tanhf((a - 0.8f) / 0.2f), x);
+}
+
 void obs_spatial_render(float *stereo, uint32_t frames) {
     pthread_mutex_lock(&s_lock);
     while (s_ready && frames) {
@@ -681,7 +688,7 @@ void obs_spatial_render(float *stereo, uint32_t frames) {
         const uint32_t left = BLOCK - s_pending_at;
         const uint32_t count = frames < left ? frames : left;
         for (uint32_t i = 0; i < count * 2; ++i)
-            stereo[i] += s_pending[s_pending_at * 2 + i];
+            stereo[i] += bend(s_pending[s_pending_at * 2 + i]);
         stereo += count * 2;
         s_pending_at += count;
         frames -= count;

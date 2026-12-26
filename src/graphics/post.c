@@ -45,6 +45,8 @@ struct ObsPost {
   ObsGpuImage selection[MAX_FRAMES_IN_FLIGHT];
   bool selected; /* this frame drew into it */
   ObsGpuImage bloom[MAX_FRAMES_IN_FLIGHT];
+  VkImageView blurred[MAX_FRAMES_IN_FLIGHT]; /* every level of it */
+  bool blurs[MAX_FRAMES_IN_FLIGHT];
   VkImageView bloom_level[MAX_FRAMES_IN_FLIGHT][BLOOM_LEVELS];
   VkDescriptorSet sets[MAX_FRAMES_IN_FLIGHT][SET_COUNT];
   ObsGpuBuffer meter[MAX_FRAMES_IN_FLIGHT];
@@ -73,6 +75,8 @@ static bool ensure_layouts(VulkanContext *ctx) {
       .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
       .magFilter = VK_FILTER_LINEAR,
       .minFilter = VK_FILTER_LINEAR,
+      .mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR,
+      .maxLod = VK_LOD_CLAMP_NONE,
       .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
       .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
       .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
@@ -182,6 +186,13 @@ bool obs_post_window_create(VulkanContext *ctx, ObsWindow *w) {
       ok = obs_gpu_view_create(ctx, post->bloom[f].image,
                                OBS_SCENE_COLOR_FORMAT, l,
                                &post->bloom_level[f][l]);
+    const VkImageViewCreateInfo every = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        .image = post->bloom[f].image,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D,
+        .format = OBS_SCENE_COLOR_FORMAT,
+        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, post->bloom_levels, 0, 1}};
+    ok = ok && vkCreateImageView(ctx->device, &every, NULL, &post->blurred[f]) == VK_SUCCESS;
     VkDescriptorSetLayout layouts[SET_COUNT];
     for (uint32_t i = 0; i < SET_COUNT; ++i)
       layouts[i] = s_set_layout;
@@ -216,6 +227,8 @@ void obs_post_window_destroy(VulkanContext *ctx, ObsWindow *w) {
     for (uint32_t l = 0; l < BLOOM_LEVELS; ++l)
       if (post->bloom_level[f][l])
         vkDestroyImageView(ctx->device, post->bloom_level[f][l], NULL);
+    if (post->blurred[f])
+      vkDestroyImageView(ctx->device, post->blurred[f], NULL);
     obs_gpu_image_destroy(ctx, &post->scene[f]);
     obs_gpu_image_destroy(ctx, &post->air[f]);
     obs_gpu_image_destroy(ctx, &post->selection[f]);
@@ -232,6 +245,13 @@ void obs_post_window_destroy(VulkanContext *ctx, ObsWindow *w) {
 VkImage obs_post_scene_image(const ObsWindow *w, uint32_t frame) {
   return w->post ? w->post->scene[frame].image : VK_NULL_HANDLE;
 }
+
+uint32_t obs_post_blurred(const ObsWindow *w, uint32_t frame, VkImageView *view) {
+  *view = w->post ? w->post->blurred[frame] : VK_NULL_HANDLE;
+  return w->post && w->post->blurs[frame] ? w->post->bloom_levels : 0;
+}
+
+VkSampler obs_post_sampler(void) { return s_sampler; }
 
 VkImageView obs_post_scene_view(const ObsWindow *w, uint32_t frame) {
   return w->post ? w->post->scene[frame].view : VK_NULL_HANDLE;
@@ -736,9 +756,11 @@ void obs_post_record(VulkanContext *ctx, ObsWindow *w, VkCommandBuffer cmd,
   }
   if (postSettings.bloom > 0.0f || postSettings.auto_exposure) {
     record_bloom(ctx, w, cmd, source);
+    post->blurs[f] = true;
   } else {
     begin_target(cmd, post->bloom[f].image, 0);
     end_target(cmd, post->bloom[f].image, 0, 1);
+    post->blurs[f] = false;
     post->metered[f] = 0;
   }
 
