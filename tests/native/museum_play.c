@@ -10,6 +10,7 @@
 #include "museum_fox.h"
 #include "museum_glow.h"
 #include "museum_hall.h"
+#include "museum_nave.h"
 #include "museum_north.h"
 #include "museum_panel.h"
 #include "museum_rain.h"
@@ -386,6 +387,78 @@ static void north(void) {
   run(200);
 }
 
+/// The great hall
+
+static void nave(void) {
+  press("Morning");
+  stand(6.4f, 0.02f, -43.4f, -90.0f, 0.0f);
+  walk(260, false);
+  expect(camera.position[2] < -51.0f, "the passage leads through", camera.position[2]);
+  run(20);
+  expect(obs_ambience_here() == OBS_AMBIENCE_NAVE, "it sounds like itself", obs_ambience_here());
+
+  press("Let go");
+  float apart = 0.0f, together = 1.0f;
+  for (int i = 0; i < 1800; ++i) { /* half a round: every other one is back, the rest are across */
+    run(1);
+    for (int b = 1; b < OBS_NAVE_BALLS; ++b)
+      apart = fmaxf(apart, fabsf(obs_nave_swing(b) - obs_nave_swing(0)));
+  }
+  for (int b = 0; b < OBS_NAVE_BALLS; ++b)
+    together = fminf(together, obs_nave_swing(b) * (b % 2 ? -1.0f : 1.0f) / 0.30f);
+  expect(apart > 0.4f, "the balls part", apart);
+  expect(together > 0.75f, "and half a round later stand in two rows", together);
+  press("Hold them");
+  run(240);
+  expect(fabsf(obs_nave_swing(3)) < 0.03f, "they can be held", obs_nave_swing(3));
+
+  printf("loudest so far %g\n", (double)s_loudest);
+  int rung = obs_nave_rung();
+  (void)before("Strike it", 10.6f, 0.02f, -65.0f); /* the last of that name hangs last */
+  click();
+  expect(obs_nave_rung() == rung + 1, "a tube rings when it is touched", obs_nave_rung() - rung);
+  run(60);
+  rung = obs_nave_rung();
+  stand(10.3f, 0.02f, -68.15f, 0.0f, 0.0f);
+  for (int i = 0; i < 5 && obs_nave_rung() == rung; ++i) {
+    look_at((float[]){12.7f, 3.3f, -68.15f});
+    click();
+    run(90);
+  }
+  expect(obs_nave_rung() > rung, "and when a ball hits it", obs_nave_rung() - rung);
+
+  printf("loudest so far %g\n", (double)s_loudest);
+  stand(11.4f, 0.02f, -52.8f, -90.0f, -20.0f);
+  expect(obs_nave_figure() < 0, "the sand lies anyhow", obs_nave_figure());
+  press("The next figure");
+  run(300);
+  const int first = obs_nave_figure();
+  expect(first >= 0, "it takes a shape", first);
+  press("The next figure");
+  run(300);
+  expect(obs_nave_figure() == first + 1, "and another", obs_nave_figure());
+  printf("loudest so far %g\n", (double)s_loudest);
+  press("Smooth the sand");
+  run(90);
+  expect(obs_nave_figure() < 0, "until somebody brushes it", obs_nave_figure());
+
+  (void)before("Fire", 1.6f, 0.02f, -67.0f);
+  turn(400.0f);
+  run(900);
+  expect(obs_nave_kelvin(1, 0) > 1100.0f, "iron gets hot enough to shine", obs_nave_kelvin(1, 0));
+  expect(obs_nave_kelvin(0, 12) > obs_nave_kelvin(3, 12) + 60.0f, "copper passes it on and quartz does not", obs_nave_kelvin(0, 12) - obs_nave_kelvin(3, 12));
+  press("Into the water");
+  run(120);
+  expect(obs_nave_kelvin(1, 0) < 700.0f, "water puts it out", obs_nave_kelvin(1, 0));
+
+  stand(-0.9f, 0.02f, -50.65f, -90.0f, 0.0f);
+  walk(330, false);
+  expect(camera.position[1] > 5.9f, "the stair goes up to the bridge", camera.position[1]);
+  stand(0.8f, 4.62f, -61.5f, 0.0f, 0.0f);
+  walk(300, false);
+  expect(camera.position[1] > 5.9f && camera.position[0] > 11.5f, "and that across", camera.position[0]);
+}
+
 /// Weather
 
 static void weather(void) {
@@ -436,7 +509,24 @@ static void arrival(void) {
   expect(obs_ambience_calls() < calls + 40, "and is not a crowd", obs_ambience_calls() - calls);
 }
 
-int main(void) {
+/* All of them, or those named on the command line. */
+static const struct { const char *name; void (*play)(void); } PARTS[] = {
+    {"chess", chess},
+    {"bench", bench},
+    {"fox", fox},
+    {"press machine", press_machine},
+    {"suite", suite},
+    {"rooms", rooms},
+    {"light world", light_world},
+    {"elsewhere", elsewhere},
+    {"knobs", knobs},
+    {"north", north},
+    {"nave", nave},
+    {"weather", weather},
+    {"arrival", arrival},
+};
+
+int main(int argc, char **argv) {
   setenv("OBSIDIAN_AUDIO", "off", 1);
   obs_set_editor_enabled(false);
   if (!obs_headless_init(160, 90, true))
@@ -445,32 +535,17 @@ int main(void) {
   if (!obs_museum_init())
     return EXIT_FAILURE;
   run(30);
-  expect(obs_museum_button_count() < 500, "there is room for more buttons", obs_museum_button_count());
+  expect(obs_museum_button_count() < 700, "there is room for more buttons", obs_museum_button_count());
   expect(scene->tree.count < SCENE_TREE_MAX_NODES - 1024, "and for more things", scene->tree.count);
-  chess();
-  loud("chess");
-  bench();
-  loud("bench");
-  fox();
-  loud("fox");
-  press_machine();
-  loud("press machine");
-  suite();
-  loud("suite");
-  rooms();
-  loud("rooms");
-  light_world();
-  loud("light world");
-  elsewhere();
-  loud("elsewhere");
-  knobs();
-  loud("knobs");
-  north();
-  loud("north");
-  weather();
-  loud("weather");
-  arrival();
-  loud("arrival");
+  for (size_t i = 0; i < sizeof(PARTS) / sizeof(PARTS[0]); ++i) {
+    bool wanted = argc < 2;
+    for (int a = 1; a < argc; ++a)
+      wanted = wanted || !strcmp(argv[a], PARTS[i].name);
+    if (!wanted)
+      continue;
+    PARTS[i].play();
+    loud(PARTS[i].name);
+  }
   obs_museum_shutdown();
   printf("%s\n", s_failed ? "FAILED" : "PASS: museum, played");
   return s_failed ? EXIT_FAILURE : EXIT_SUCCESS;

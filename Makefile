@@ -96,7 +96,7 @@ SHADER_COMPS = $(wildcard $(SHADER_DIR)/*.comp)
 SHADER_TASKS = $(wildcard $(SHADER_DIR)/*.task)
 SHADER_MESHS = $(wildcard $(SHADER_DIR)/*.mesh)
 IBL_FP16_SPVS = $(SHADER_DIR)/equirect2cube.fp16.comp.spv $(SHADER_DIR)/irradiance.fp16.comp.spv $(SHADER_DIR)/prefilter.fp16.comp.spv
-PICK_SPVS = $(SHADER_DIR)/pbr.pick.frag.spv $(SHADER_DIR)/sdf.pick.frag.spv
+PICK_SPVS = $(SHADER_DIR)/pbr.pick.frag.spv $(SHADER_DIR)/sdf.pick.frag.spv $(SHADER_DIR)/shadow.tint.frag.spv
 SHADER_SPVS = $(SHADER_VERTS:.vert=.vert.spv) $(SHADER_FRAGS:.frag=.frag.spv) $(SHADER_COMPS:.comp=.comp.spv) $(SHADER_TASKS:.task=.task.spv) $(SHADER_MESHS:.mesh=.mesh.spv) $(IBL_FP16_SPVS) $(PICK_SPVS)
 SPV_HEADERS = $(SHADER_SPVS:.spv=.spv.h)
 
@@ -139,6 +139,9 @@ $(SHADER_DIR)/%.comp.spv: $(SHADER_DIR)/%.comp
 # The same fragments writing names instead of colours
 $(SHADER_DIR)/%.pick.frag.spv: $(SHADER_DIR)/%.frag
 	$(GLSLANG) -V --target-env vulkan1.3 --define-macro OBS_PICK=1 $< -o $@
+# Shadow casters writing what glass does to the light instead of a depth
+$(SHADER_DIR)/%.tint.frag.spv: $(SHADER_DIR)/%.frag
+	$(GLSLANG) -V --target-env vulkan1.3 --define-macro OBS_TINT=1 $< -o $@
 $(SHADER_DIR)/%.fp16.comp.spv: $(SHADER_DIR)/%.comp
 	$(GLSLANG) -V --target-env vulkan1.3 --define-macro OBS_IBL_STORAGE_16F=1 $< -o $@
 $(SHADER_DIR)/%.task.spv: $(SHADER_DIR)/%.task
@@ -1045,6 +1048,14 @@ $(TEST_BUILD)/matcap-render: tests/native/matcap_render.c
 	$(CC) $(TEST_NATIVE_CFLAGS) $< -o $@
 
 # Camera-directed production-renderer capture used by graphics regressions.
+.PHONY: test-nave-models
+test-nave-models: $(TEST_BUILD)/nave-models
+	$<
+$(TEST_BUILD)/nave-models: tests/native/nave_models.c src/physics/heat.c src/physics/plate.c src/physics/heat.h src/physics/plate.h
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) $(filter %.c,$^) -o $@ -lm
+test-native: test-nave-models
+
 .PHONY: test-character-controller
 test-character-controller: $(TEST_BUILD)/character-controller
 	@$<

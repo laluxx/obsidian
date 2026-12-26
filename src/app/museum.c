@@ -15,6 +15,7 @@
 #include "museum_lights.h"
 #include "museum_panel.h"
 #include "museum_ambience.h"
+#include "museum_nave.h"
 #include "museum_north.h"
 #include "museum_rooms.h"
 #include "museum_storm.h"
@@ -206,8 +207,8 @@ static const Exhibit EXHIBITS[EXHIBIT_COUNT] = {
               GLTF "IridescenceLamp.glb", 0.0f, 0.60f, 90},
     [BARN] = {"Barn lamp", "Let the filament cool, and watch it go", 2.8f, -43.2f, 0.95f, 0.6f,
               GLTF "AnisotropyBarnLamp.glb", 0.0f, 0.48f, 90, OBS_SURFACE_METAL},
-    [FRIDGE] = {"Refrigerator", "The light does go out. Nobody ever sees it", 5.7f, -43.8f, 0.06f,
-                1.2f, GLTF "CommercialRefrigerator.glb", 0.0f, 2.15f, 90,
+    [FRIDGE] = {"Refrigerator", "The light does go out. Nobody ever sees it", -1.4f, -29.1f, 0.06f,
+                1.2f, GLTF "CommercialRefrigerator.glb", 180.0f, 2.15f, 270,
                 OBS_SURFACE_METAL},
     [GARAGE] = {"Cutter", "Rust, scrap and three coats of paint", -15.6f, -37.2f, 0, 0,
                 LOCAL "cutter-low.glb", 0.0f, -1.0f, 90, OBS_SURFACE_METAL},
@@ -340,7 +341,7 @@ static struct {
   bool days_pass;
   float day_left; /* seconds of this hour */
   int fox_target;
-  int hour, hour_shown; /* the second lags while its light is baked */
+  int hour, hour_shown, nave_shown; /* the others lag while their light is baked */
   float hour_mix, time, time_from, time_to; /* 0 morning .. 3 night, and round again */
   int hour_dial;
   float open_air; /* as heard */
@@ -365,7 +366,7 @@ static struct {
   bool capture, captured, escape_held, focus_held, click_held;
   double cursor[2], wheel;
   GLFWscrollfun editor_wheel;
-} museum = {.over = -1, .turned = -1, .caption = -1, .hovered = -1, .lab = SIZE_MAX, .orbit_ball = SIZE_MAX,
+} museum = {.over = -1, .turned = -1, .caption = -1, .hovered = -1, .nave_shown = -1, .lab = SIZE_MAX, .orbit_ball = SIZE_MAX,
             .lantern_mesh = SIZE_MAX, .filament_mesh = SIZE_MAX,
             .coal_mesh = SIZE_MAX, .tune = -1.0f};
 
@@ -392,8 +393,8 @@ static void wall(float x0, float y0, float z0, float x1, float y1, float z1) {
 }
 
 static void slab(float x0, float x1, float z0, float z1) {
-  solid(x0, -0.9f, z0, x1, 0.0f, z1, FLOOR, 0.40f, OBS_FINISH_TILE,
-        OBS_SURFACE_STONE);
+  (void)obs_build_layers(obs_build_solid((float[]){x0, -0.9f, z0}, (float[]){x1, 0.0f, z1}, FLOOR, 0.34f, OBS_FINISH_TILE,
+                                         OBS_SURFACE_STONE), 0.30f, 0, 0); /* sealed, and worn smooth */
 }
 
 static void build_pavilion(void) {
@@ -413,7 +414,22 @@ static void build_pavilion(void) {
   wall(7.5f, 0.0f, north, HALL_EAST + 0.1f, CEILING, HALL_NORTH);
   /* Two staggered partitions. */
   wall(HALL_WEST, 0.0f, -9.3f, 2.2f, CEILING, -9.0f);
-  wall(-2.6f, 0.0f, -18.9f, HALL_EAST - 1.4f, CEILING, -18.6f);
+  /* The first thing one sees: the stone it is named after, cut into slabs and
+   * polished until the garden and whoever comes stand in it. */
+  static const float black[3] = {0.21f, 0.205f, 0.215f}, bronze[3] = {0.76f, 0.52f, 0.28f};
+  for (int i = 0; i < 4; ++i) {
+    const float x = -5.0f + 1.8f * (float)i;
+    (void)obs_build_layers(obs_build_solid((float[]){x + 0.004f, 0.10f, -9.0f}, (float[]){x + 1.796f, CEILING - 0.10f, -8.93f}, black, 0.16f,
+                                           OBS_FINISH_MARBLE, OBS_SURFACE_GLASS), 1.0f, 0, 0);
+  }
+  for (int i = 0; i < 2; ++i) {
+    const size_t trim = obs_build_box((float[]){-1.4f, i ? CEILING - 0.05f : 0.05f, -8.96f}, (float[]){7.2f, 0.09f, 0.07f}, NULL, bronze, 0.3f, OBS_FINISH_STEEL);
+    if (trim != SIZE_MAX)
+      scene->meshes.items[trim].metallicFactor = 1.0f;
+    (void)obs_build_layers(trim, 0, 0.7f, 0);
+  }
+  /* The second stops short, so that the last hall is seen from the first. */
+  wall(-2.6f, 0.0f, -18.9f, 4.9f, CEILING, -18.6f);
   /* Roof slabs part to let bands of sunlight cross the floor. */
   static const float roof[][2] = {{HALL_WEST - WALL, -4.0f},
                                   {-3.45f, 1.0f},
@@ -446,7 +462,9 @@ static void build_pavilion(void) {
   wall(w - t, 0.0f, back, w, CEILING, OBS_SUITE_STUDY_N);
   wall(w - t, 0.0f, OBS_SUITE_STUDY_S, w, CEILING, north);
   wall(w - t, OBS_SUITE_DOOR, OBS_SUITE_STUDY_N, w, CEILING, OBS_SUITE_STUDY_S);
-  wall(w, 0.0f, back, HALL_EAST + 0.1f, CEILING, end);
+  wall(w, 0.0f, back, OBS_NAVE_DOOR_W, CEILING, end);
+  wall(OBS_NAVE_DOOR_W, OBS_NAVE_DOOR_TALL, back, OBS_NAVE_DOOR_E, CEILING, end);
+  wall(OBS_NAVE_DOOR_E, 0.0f, back, HALL_EAST + 0.1f, CEILING, end);
   static const float between[][2] = {
       {ANNEX_NORTH, -42.6f}, {-39.4f, -33.4f}, {-30.2f, HALL_NORTH - WALL}};
   for (int i = 0; i < 3; ++i)
@@ -489,10 +507,14 @@ static void build_pavilion(void) {
     solid(DECK_EAST + 0.38f * (float)i, -1.2f, -9.5f,
           DECK_EAST + 0.38f * (float)(i + 1), DECK_TOP - 0.16f * (float)(i + 1),
           -2.5f, STONE, 0.8f, OBS_FINISH_PLASTER, OBS_SURFACE_STONE);
-  for (int i = 0; i < 3; ++i)
-    solid(-3.0f, -1.2f, south + 0.38f * (float)i, 4.0f,
-          -0.16f * (float)(i + 1), south + 0.38f * (float)(i + 1), STONE, 0.8f,
-          OBS_FINISH_PLASTER, OBS_SURFACE_STONE);
+  for (int i = 0; i < 3; ++i) {
+    const float top = -0.16f * (float)(i + 1), z = south + 0.38f * (float)i;
+    (void)obs_build_layers(obs_build_solid((float[]){-3.0f, -1.2f, z}, (float[]){4.0f, top, z + 0.38f}, STONE, 0.55f, OBS_FINISH_CONCRETE,
+                                           OBS_SURFACE_STONE), 0.15f, 0, 0);
+    /* Each step above carries a thread of light. */
+    (void)obs_build_glow(obs_build_box((float[]){0.5f, top + 0.135f, z + 0.004f}, (float[]){6.9f, 0.014f, 0.012f}, NULL, LAMP_COLOR, 0.6f, OBS_FINISH_PLAIN),
+                         LAMP_COLOR, 3.0f);
+  }
 }
 
 /// Meadow
@@ -505,7 +527,7 @@ static float from_building(float x, float z) {
                                 WING_SOUTH + 0.7f);
   const float annex = obs_outside(x, z, WING_WEST - 0.4f, HALL_EAST + 1.2f,
                                  ANNEX_NORTH - 0.8f, HALL_NORTH);
-  const float force = fminf(fminf(fminf(obs_hall_outside(x, z), fminf(obs_fluids_outside(x, z), obs_suite_outside(x, z))), obs_worlds_outside(x, z)), obs_tour_outside(x, z)) - 0.8f;
+  const float force = fminf(fminf(fminf(fminf(obs_hall_outside(x, z), obs_nave_outside(x, z)), fminf(obs_fluids_outside(x, z), obs_suite_outside(x, z))), obs_worlds_outside(x, z)), obs_tour_outside(x, z)) - 0.8f;
   return fmaxf(fminf(fminf(fminf(hall, wing), annex), force), 0.0f);
 }
 
@@ -542,7 +564,7 @@ static float grass_cover(float x, float z) {
                                 WING_SOUTH + 0.05f);
   const float annex = obs_outside(x, z, WING_WEST - 0.35f, HALL_EAST + 0.45f,
                                  ANNEX_NORTH - 0.35f, HALL_NORTH);
-  const float force = fminf(fminf(fminf(obs_hall_outside(x, z), fminf(obs_fluids_outside(x, z), obs_suite_outside(x, z))), obs_worlds_outside(x, z)), obs_tour_outside(x, z)) - 0.05f;
+  const float force = fminf(fminf(fminf(fminf(obs_hall_outside(x, z), obs_nave_outside(x, z)), fminf(obs_fluids_outside(x, z), obs_suite_outside(x, z))), obs_worlds_outside(x, z)), obs_tour_outside(x, z)) - 0.05f;
   float cover = obs_smooth(0.0f, 0.5f, fminf(fminf(fminf(hall, wing), annex), force));
   if (x > HALL_EAST && x < DECK_EAST + 1.0f && z > -9.7f && z < -2.3f)
     cover = 0.0f;
@@ -661,6 +683,21 @@ static bool instance_bounds(const GLTFInstance *instance, vec3 low, vec3 high) {
   return instance->mesh_count && high[1] > low[1];
 }
 
+/* What their files say and the loader does not keep: lacquer over paint, metal
+ * that was brushed, and leaves and china with light behind them. */
+static void lay_on(size_t index, const GLTFInstance *instance) {
+  static const struct { ExhibitId id; float lacquer, brushed, translucent; } LAYERS[] = {
+      {CONCEPT, 1.0f, 0, 0},  {TOYCAR, 0.8f, 0, 0},    {BARN, 0, 0.8f, 0},    {TEACUP, 0.4f, 0, 0.7f},
+      {PLANT, 0, 0, 0.8f},    {SHOE, 0.15f, 0, 0},     {CAMERA, 0.3f, 0, 0},  {WATCH, 0, 0.5f, 0}, {FISH, 0.7f, 0, 0},
+      {BOOMBOX, 0.3f, 0, 0},  {BOTTLE, 0, 0.6f, 0},    {AVOCADO, 0.25f, 0, 0}};
+  for (size_t k = 0; k < sizeof(LAYERS) / sizeof(LAYERS[0]); ++k)
+    for (size_t i = 0; LAYERS[k].id == index && i < instance->mesh_count; ++i) {
+      const size_t at = instance->mesh_start_index + i;
+      if (scene->meshes.items[at].transmissionFactor < 0.05f)
+        (void)obs_build_layers(at, LAYERS[k].lacquer, LAYERS[k].brushed, LAYERS[k].translucent);
+    }
+}
+
 static void place_exhibit(size_t index) {
   const Exhibit *e = &EXHIBITS[index];
   const bool outside = e->x > DECK_EAST;
@@ -678,8 +715,8 @@ static void place_exhibit(size_t index) {
       solid(e->x - 0.36f, base, e->z - 0.36f, e->x + 0.36f, base + e->plinth - 0.07f, e->z + 0.36f, oak, 0.5f,
             OBS_FINISH_WOOD, OBS_SURFACE_WOOD);
     } else {
-      solid(e->x - r, base, e->z - r, e->x + r, base + e->plinth, e->z + r,
-            PLASTER, 0.85f, OBS_FINISH_PLASTER, OBS_SURFACE_STONE);
+      (void)obs_build_layers(obs_build_solid((float[]){e->x - r, base, e->z - r}, (float[]){e->x + r, base + e->plinth, e->z + r}, PLASTER, 0.42f,
+                                             OBS_FINISH_MARBLE, OBS_SURFACE_STONE), 0.2f, 0, 0.0f);
     }
     if (!outside && index != CHESS) /* it seems to float on a line of light, which wakes for whoever comes */
       stage->gleam = obs_build_glow(obs_build_box((float[]){e->x, base + 0.016f, e->z},
@@ -704,6 +741,7 @@ static void place_exhibit(size_t index) {
       m->visible = false;
   }
   stage->instance = (int32_t)before;
+  lay_on(index, instance);
   instance->playback.own_time = true;
   stage->variants = obs_gltf_variants_open(e->path, scene, instance);
   animate_scene(scene, 0.0f);
@@ -1143,10 +1181,12 @@ static void apply_daylight(const ObsDaylight *d) {
   obs_spatial_set_air(&air);
 }
 
+/* Of the bakes: the house at four hours, the other worlds, the great hall at four. */
+#define NAVE_LIGHT (4 + OBS_WORLD_COUNT - 1)
 static void bake_ambient(void) {
   const ObsSkyGrid grid = {{-31.1f, -0.9f, -46.4f}, 0.25f, {174, 34, 238}};
-  ObsSkyLight lights[4 + OBS_WORLD_COUNT - 1];
-  ObsSkyGrid grids[4 + OBS_WORLD_COUNT - 1] = {grid, grid, grid, grid};
+  ObsSkyLight lights[NAVE_LIGHT + 4];
+  ObsSkyGrid grids[NAVE_LIGHT + 4] = {grid, grid, grid, grid};
   for (int h = 0; h < 4; ++h) {
     lights[h] = (ObsSkyLight){.sky = {0.9f, 1.0f, 1.1f}};
     for (int a = 0; a < 3; ++a) {
@@ -1170,7 +1210,12 @@ static void bake_ambient(void) {
       lights[i].sun[a] = d->color[a] * d->color[3] / (1.0f - d->shade[a]);
     }
   }
-  if (!obs_build_ambient(grids, lights, 4 + OBS_WORLD_COUNT - 1))
+  for (int h = 0; h < 4; ++h) {
+    ObsSkyGrid *g = &grids[NAVE_LIGHT + h];
+    obs_nave_light_grid(g->origin, &g->cell, g->size);
+    lights[NAVE_LIGHT + h] = lights[h];
+  }
+  if (!obs_build_ambient(grids, lights, NAVE_LIGHT + 4))
     fprintf(stderr, "[Museum] interior ambient light unavailable\n");
 }
 
@@ -1790,6 +1835,7 @@ static void build_panels(void) {
     (void)obs_chess_table_open(instance_of(CHESS), museum.stages[CHESS].rest);
   obs_suite_panels();
   obs_north_panels(museum.hour_dial);
+  obs_nave_panels();
   (void)obs_panel_add(&(ObsPanelPlace){{689.0f, 0.98f, -8.3f}, 215, 0.0f},
                       (const ObsPanelButton[]){DIAL("Steam", steam, NULL, 0), DIAL("Warmth", heat, say_heat, 0)}, 2);
   (void)obs_panel_add(&(ObsPanelPlace){{-725.2f, OBS_TOWN_HILL + 0.98f, -19.2f}, 225, OBS_TOWN_HILL},
@@ -1877,7 +1923,7 @@ static void build_panels(void) {
         {"Turn", press_spin, lit_spin, OPAL});
   PANEL(BARN, ON_PLINTH, 0, 0, {"Switch on", press_filament, lit_filament, 0},
         {"Turn", press_spin, lit_spin, BARN});
-  PANEL(FRIDGE, 4.6f, -42.4f, 90, {"Open the door", press_door, lit_door, FRIDGE});
+  PANEL(FRIDGE, -0.3f, -30.3f, 270, {"Open the door", press_door, lit_door, FRIDGE});
   PANEL(GARAGE, -15.9f, -33.0f, 90, {"Scrap", press_paint, lit_choice, PAIR(GARAGE, 0)},
         {"Yellow", press_paint, lit_choice, PAIR(GARAGE, 1)},
         {"Blue", press_paint, lit_choice, PAIR(GARAGE, 2)},
@@ -2073,6 +2119,7 @@ bool obs_museum_init(void) {
   obs_museum_water_build();
   obs_fluids_build();
   obs_suite_build();
+  obs_nave_build();
   obs_north_build(sun_at);
   obs_storm_build();
   obs_worlds_build(MEADOW + 0.03f);
@@ -2165,6 +2212,7 @@ void obs_museum_shutdown(void) {
   obs_museum_water_clear();
   obs_fluids_clear();
   obs_suite_clear();
+  obs_nave_clear();
   obs_north_clear();
   obs_storm_clear();
   obs_ambience_clear();
@@ -2347,6 +2395,8 @@ static void listen_for_impacts(float dt) {
     ++voices;
     const float *at = m->model[3];
     obs_suite_touch(at, force / 7.0f);
+    if (obs_nave_touch(at, force / 12.0f))
+      continue;
     for (int k = 0; k < BARS; ++k)
       if (fabsf(at[2] - museum.bars[k].at[2]) < 0.4f &&
           fabsf(at[0] - museum.bars[k].at[0]) < 0.24f &&
@@ -2555,8 +2605,11 @@ static void settle(void) {
 static void update_daylight(float dt) {
   const int light = museum.world ? 3 + (int)museum.world : museum.hour;
   if (light != museum.hour_shown && (museum.world || museum.hour_mix > 0.4f) &&
-      obs_build_ambient_show((size_t)light))
+      obs_build_ambient_show((size_t)light, 0))
     museum.hour_shown = light;
+  if (!museum.world && museum.hour != museum.nave_shown && (museum.nave_shown < 0 || museum.hour_mix > 0.4f) &&
+      obs_build_ambient_show((size_t)(NAVE_LIGHT + museum.hour), 1))
+    museum.nave_shown = museum.hour;
   if (museum.hour_mix < 1.0f) {
     museum.hour_mix = fminf(museum.hour_mix + dt / 2.6f, 1.0f);
     const float t = obs_smooth(0.0f, 1.0f, museum.hour_mix);
@@ -2869,7 +2922,7 @@ static void hear_from(const float eye[3], float dt) {
                                 WING_SOUTH);
   const float annex = obs_outside(eye[0], eye[2], WING_WEST, HALL_EAST, ANNEX_NORTH,
                                  HALL_NORTH);
-  const float force = fminf(obs_hall_roofless(eye[0], eye[2]), fminf(obs_fluids_outside(eye[0], eye[2]), obs_suite_outside(eye[0], eye[2])));
+  const float force = fminf(obs_hall_roofless(eye[0], eye[2]), fminf(fminf(obs_fluids_outside(eye[0], eye[2]), obs_nave_outside(eye[0], eye[2])), obs_suite_outside(eye[0], eye[2])));
   const float inside = fminf(fminf(fminf(hall, wing), annex), force);
   const ObsWorld world = obs_world_at(eye);
   ObsMuseumScene heard = {.outside = world == OBS_WORLD_BATHS  ? 0.0f
@@ -2982,6 +3035,7 @@ void obs_museum_update(const ObsMuseumInput *input, float dt) {
   obs_ambience_update(&place, dt);
   obs_north_update(view.eye, fmaxf(museum.wind, 0.12f), input->hold, dt, museum.world ? NULL : add_light);
   obs_rooms_update(view.feet, obs_tour_banner(&said[0], &said[1], &loud), dt);
+  obs_nave_update(view.eye, dt, museum.world ? NULL : add_light);
   obs_suite_update(view.eye, view.feet, view.grounded, dt, museum.world ? NULL : add_light);
   if (museum.world == OBS_WORLD_GLOW) {
     obs_glow_update(view.eye, view.feet, dt, add_light);
@@ -3073,6 +3127,7 @@ static void link_everything(void) {
   (void)obs_mesh_links_add(links, scene, &museum.stand_in);
   obs_hall_link(links);
   obs_suite_link(links);
+  obs_nave_link(links);
   obs_north_link(links);
   obs_storm_link(links);
   obs_glow_link(links);
@@ -3347,7 +3402,7 @@ static void draw_lettering(void) {
   if (museum.wall_font) {
     const float metre = (float)museum.wall_font->height / (float)museum.wall_font->ascent;
     const Color ink = {0.10f, 0.10f, 0.11f, 1.0f};
-    text3D(museum.wall_font, "obsidian", (vec3){-3.2f, 2.35f, -8.985f}, 0.62f * metre, ink);
+    text3D(museum.wall_font, "obsidian", (vec3){-3.2f, 2.35f, -8.92f}, 0.62f * metre, (Color){0.94f, 0.90f, 0.80f, ink.a});
     text3D(museum.wall_font, "motion", (vec3){1.6f, 2.35f, -18.585f}, 0.40f * metre, ink);
     text3D(museum.wall_font, "sound", (vec3){-16.4f, 3.12f, -18.585f}, 0.40f * metre, ink);
     text3D(museum.wall_font, "objects", (vec3){-7.4f, 2.7f, -44.985f}, 0.40f * metre, ink);

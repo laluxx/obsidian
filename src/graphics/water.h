@@ -29,7 +29,7 @@ extern bool waterEnabled;
 
 /* Draws `pool` until it is removed; the look may be changed at any time.
  * Returns -1 when there are already OBS_WATER_POOLS. */
-#define OBS_WATER_POOLS 6
+#define OBS_WATER_POOLS 7
 int obs_water_add_pool(ObsPool *pool, const ObsWaterLook *look);
 void obs_water_remove_pool(int id);
 /* Walls (min x z, max x z) that the light it throws up does not pass. */
@@ -85,7 +85,7 @@ float obs_water_depth_at(const float point[3], int *pool);
 void obs_water_advance(float seconds);
 /* Where the wet things are: every pool, fall and tank. Whoever knows that walls
  * hide some of them may say so by their bits: they are not drawn then. */
-#define OBS_WATER_PLACES 14
+#define OBS_WATER_PLACES 15
 typedef struct { float low[3], high[3]; uint32_t bit; } ObsWaterPlace;
 int obs_water_places(ObsWaterPlace out[OBS_WATER_PLACES]);
 void obs_water_set_hidden(uint32_t which);

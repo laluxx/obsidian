@@ -22,13 +22,33 @@ float D_GGX(float NdotH, float roughness) {
     return a2 / (PI * d * d);
 }
 
-// Smith-GGX masking-shadowing term for direct lights (Disney k remapping)
-float G_SmithGGX(float NdotV, float NdotL, float roughness) {
-    float r  = roughness + 1.0;
-    float k  = (r * r) * 0.125;
-    float gV = NdotV / (NdotV * (1.0 - k) + k);
-    float gL = NdotL / (NdotL * (1.0 - k) + k);
-    return gV * gL;
+// Height-correlated Smith visibility: G / (4 NdotV NdotL) (Heitz 2014).
+float V_SmithGGX(float NdotV, float NdotL, float roughness) {
+    float a2 = roughness * roughness * roughness * roughness;
+    float v  = NdotL * sqrt(NdotV * NdotV * (1.0 - a2) + a2);
+    float l  = NdotV * sqrt(NdotL * NdotL * (1.0 - a2) + a2);
+    return 0.5 / max(v + l, 1e-4);
+}
+
+// The same two for a surface combed along T (Burley 2012).
+float D_Combed(float NdotH, float TdotH, float BdotH, float at, float ab) {
+    vec3  d = vec3(TdotH / at, BdotH / ab, NdotH);
+    float k = dot(d, d);
+    return 1.0 / (PI * at * ab * k * k);
+}
+float V_Combed(vec3 v, vec3 l, float at, float ab) { // x along T, y across, z along N
+    float a = l.z * length(vec3(at * v.x, ab * v.y, v.z));
+    float b = v.z * length(vec3(at * l.x, ab * l.y, l.z));
+    return 0.5 / max(a + b, 1e-4);
+}
+
+// Rough matter scatters back what grazes it, smooth matter less than Lambert
+// says; normalised so that nothing is gained (Burley, Lagarde).
+float diffuseShape(float NdotV, float NdotL, float LdotH, float roughness) {
+    float f90 = mix(0.0, 0.5, roughness) + 2.0 * LdotH * LdotH * roughness;
+    float a   = 1.0 + (f90 - 1.0) * pow(1.0 - NdotL, 5.0);
+    float b   = 1.0 + (f90 - 1.0) * pow(1.0 - NdotV, 5.0);
+    return a * b * mix(1.0, 1.0 / 1.51, roughness);
 }
 
 vec3 F_Schlick(float cosTheta, vec3 F0) {
@@ -46,6 +66,7 @@ vec3 F_SchlickRoughness(float cosTheta, vec3 F0, float roughness) {
 void lightContrib(
     vec3 L, vec3 lightColor, float attenuation,
     vec3 N, vec3 V, vec3 albedo, float metallic, float roughness, vec3 F0,
+    vec4 combed, // xyz = direction of the brush, w = how strongly; 0 for none
     inout vec3 outDiffuse, inout vec3 outSpecular)
 {
     vec3  H_dir = V + L;
@@ -56,14 +77,22 @@ void lightContrib(
     float NdotH = max(dot(N, H), 0.0);
     float HdotV = max(dot(H, V), 0.0);
 
-    float D   = D_GGX(NdotH, roughness);
-    float G   = G_SmithGGX(NdotV, NdotL, roughness);
+    float DV;
+    if (combed.w > 0.0) {
+        vec3  T  = normalize(combed.xyz - N * dot(combed.xyz, N)), B = cross(N, T);
+        float a  = roughness * roughness;
+        float at = max(a * (1.0 + combed.w), 1e-3), ab = max(a * (1.0 - combed.w), 1e-3);
+        DV = D_Combed(NdotH, dot(T, H), dot(B, H), at, ab) *
+             V_Combed(vec3(dot(T, V), dot(B, V), NdotV), vec3(dot(T, L), dot(B, L), NdotL), at, ab);
+    } else {
+        DV = D_GGX(NdotH, roughness) * V_SmithGGX(NdotV, NdotL, roughness);
+    }
     vec3  F   = F_Schlick(HdotV, F0);
     vec3  kD  = (vec3(1.0) - F) * (1.0 - metallic);
     vec3  rad = lightColor * attenuation * NdotL;
 
-    outDiffuse  += kD * albedo * INV_PI * rad;
-    outSpecular += (D * G * F) / max(4.0 * NdotV * NdotL, 1e-3) * rad;
+    outDiffuse  += kD * albedo * INV_PI * diffuseShape(NdotV, NdotL, HdotV, roughness) * rad;
+    outSpecular += DV * F * rad;
 }
 
 /// Sky
@@ -90,10 +119,14 @@ vec3 skyAlong(vec3 r, float roughness) {
 }
 
 /// IBL
+#ifndef MIRRORED
+#define MIRRORED(from, Ng, R, roughness) vec4(0.0)
+#endif
+// `outMirrored` is lamplight and daylight alike, so night does not dim it.
 void iblAmbient(
     vec3 N, vec3 V, vec3 albedo, float metallic, float roughness,
-    vec3 F0, float ao, float visibility, SkyAmbient sky,
-    inout vec3 outDiffuse, inout vec3 outSpecular)
+    vec3 F0, float ao, float visibility, SkyAmbient sky, vec4 combed, vec3 from, vec3 Ng,
+    inout vec3 outDiffuse, inout vec3 outSpecular, inout vec3 outMirrored)
 {
     vec3 F  = F_SchlickRoughness(max(dot(N, V), 0.0), F0, roughness);
     vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);
@@ -102,7 +135,11 @@ void iblAmbient(
                    (skyDiffuse(N) * sky.diffuse +
                     sky.bounce * (1.0 - sky.diffuse));
 
-    vec3 R       = reflect(-V, N);
+    vec3 M = N; // a brushed surface mirrors as if it leant across the brush
+    if (combed.w > 0.0)
+        M = normalize(mix(N, normalize(cross(cross(combed.xyz, V), combed.xyz)), 0.6 * combed.w * clamp(3.0 * roughness, 0.0, 1.0)));
+    vec3 R       = reflect(-V, M);
+    vec4 near    = MIRRORED(from, Ng, R, roughness);
     vec3 prefilteredColor = skyAlong(R, roughness);
     vec2 brdf         = texture(brdfLUT, vec2(max(dot(N, V), 0.0), roughness)).rg;
 
@@ -115,8 +152,11 @@ void iblAmbient(
         specOcclusion = mix(1.0, visibility,
                             smoothstep(0.5, 1.0, RdotSun) * (1.0 - roughness));
     }
-    outSpecular += (prefilteredColor * specOcclusion * sky.specular +
-                    sky.bounce * (1.0 - sky.specular)) * (F * brdf.x + brdf.y) * ao;
+    vec3 back = F * brdf.x + brdf.y;
+    float open = skySeen(sky.specular, roughness);
+    outSpecular += (prefilteredColor * specOcclusion * open +
+                    sky.bounce * (1.0 - open)) * back * ao * (1.0 - near.a);
+    outMirrored += near.rgb * near.a * back;
 }
 
 /// Screen-space refraction
@@ -189,6 +229,10 @@ struct Surface {
     float transmission, pathLength, ior, dispersion;
     vec3  attenuationColor;
     float attenuationDistance;
+    vec3  T;                // along the grain or brush
+    float coat;             // clear lacquer over everything, 0..1
+    float combed;           // brushed along T, 0..1
+    float glow;             // how much light from behind comes through, 0..1
 };
 
 /// Brush
@@ -235,6 +279,11 @@ vec3 shadeSurface(Surface s) {
 
     vec3 diffuseLight  = vec3(0.0);
     vec3 specularLight = vec3(0.0);
+    vec3 mirrored      = vec3(0.0);
+    vec3 through       = vec3(0.0); // light that enters at the back
+    vec3 coated        = vec3(0.0); // light that never gets past the lacquer
+    vec4 combed        = vec4(s.T, s.combed);
+    const float COAT_ROUGH = 0.07;
 
     float vis = 1.0;
     if (lighting.sun.color.w > 0.0) {
@@ -243,8 +292,20 @@ vec3 shadeSurface(Surface s) {
             vis = shadowVisibility(s.position, s.Ng, sunL);
 
         vec3 sunColor = lighting.sun.color.rgb * lighting.sun.color.w;
-        lightContrib(sunL, sunColor, vis, N, V, albedo, metallic, roughness, F0,
+#if SHADOW_CASCADES > 1
+        if (vis > 0.0 && lighting.shadowsEnabled != 0) sunColor *= glassTint(s.position + s.Ng * 0.02, 10.0);
+#endif
+        lightContrib(sunL, sunColor, vis, N, V, albedo, metallic, roughness, F0, combed,
                      diffuseLight, specularLight);
+        vec3 none = vec3(0.0);
+        if (s.coat > 0.0)
+            lightContrib(sunL, sunColor, vis, s.Ng, V, vec3(0.0), 0.0, COAT_ROUGH, vec3(0.04), vec4(0.0), none, coated);
+        if (s.glow > 0.0 && dot(s.Ng, sunL) < 0.0) {
+            float reached = lighting.shadowsEnabled != 0 ? shadowVisibility(s.position + sunL * 0.12, -s.Ng, sunL) : 1.0;
+            // Spread out inside: little depends on where one looks from.
+            through += sunColor * reached * (0.35 - 0.65 * dot(s.Ng, sunL)) * INV_PI *
+                       (0.8 + 0.5 * pow(max(dot(-V, sunL), 0.0), 4.0));
+        }
     }
 
     for (int i = 0; i < lighting.pointLightCount; i++) {
@@ -259,22 +320,57 @@ vec3 shadeSurface(Surface s) {
         float falloff = clamp(1.0 - pow(dist / max(radius, 1e-3), 4.0), 0.0, 1.0);
         atten        *= falloff * falloff;
 
-        lightContrib(Lv, lc, atten, N, V, albedo, metallic, roughness, F0,
+        lightContrib(Lv, lc, atten, N, V, albedo, metallic, roughness, F0, combed,
                      diffuseLight, specularLight);
+        vec3 none = vec3(0.0);
+        if (s.coat > 0.0)
+            lightContrib(Lv, lc, atten, s.Ng, V, vec3(0.0), 0.0, COAT_ROUGH, vec3(0.04), vec4(0.0), none, coated);
+        if (s.glow > 0.0)
+            through += lc * atten * max(0.25 - 0.75 * dot(s.Ng, Lv), 0.0) * INV_PI * 0.7;
     }
 
     bool useIBL = (lighting.iblEnabled != 0 && s.reflects);
+    SkyAmbient sky = SkyAmbient(1.0, 1.0, vec3(0.0));
     if (useIBL) {
         vec3 directDiffuse = diffuseLight, directSpecular = specularLight;
-        SkyAmbient sky = skyAmbient(s.position, s.Ng, N, reflect(-V, N));
-        iblAmbient(N, V, albedo, metallic, roughness, F0, ao, vis, sky,
-                   diffuseLight, specularLight);
+        sky = skyAmbient(s.position, s.Ng, N, reflect(-V, N));
+        iblAmbient(N, V, albedo, metallic, roughness, F0, ao, vis, sky, combed, s.position, s.Ng,
+                   diffuseLight, specularLight, mirrored);
+        // What bounces between the grains of rough metal comes out as well, and
+        // takes on more of its colour each time (Fdez-Aguera, Turquin).
+        vec2 single = texture(brdfLUT, vec2(max(dot(N, V), 0.0), roughness)).rg;
+        vec3 again  = 1.0 + F0 * (1.0 / max(single.x + single.y, 0.35) - 1.0);
+        specularLight *= again;
+        directSpecular *= again;
+        mirrored *= again;
         // Night dims the sky and what it bounces, never the lamps.
         vec3 skyLeft = 1.0 - lighting.skyShade.rgb;
         diffuseLight  = lighting.ambientIntensity * mix(directDiffuse, diffuseLight, skyLeft);
-        specularLight = lighting.ambientIntensity * mix(directSpecular, specularLight, skyLeft);
+        specularLight = lighting.ambientIntensity * mix(directSpecular, specularLight, skyLeft) + mirrored;
+        if (s.glow > 0.0) {
+            // The far side of a thin wall sees its own share of the sky.
+            SkyAmbient behind = skyAmbient(s.position - s.Ng * 0.45, -s.Ng, -s.Ng, -s.Ng);
+            through += (skyDiffuse(-s.Ng) * behind.diffuse + behind.bounce * (1.0 - behind.diffuse)) *
+                       skyLeft * 0.45;
+        }
+        if (s.coat > 0.0) {
+            vec3  R = reflect(-V, s.Ng);
+            vec4  near = MIRRORED(s.position, s.Ng, R, COAT_ROUGH);
+            float Fc = 0.04 + 0.96 * pow(1.0 - max(dot(s.Ng, V), 0.0), 5.0);
+            float open = skySeen(sky.specular, COAT_ROUGH);
+            vec3  far = (skyAlong(R, COAT_ROUGH) * open + sky.bounce * (1.0 - open)) * skyLeft * lighting.ambientIntensity;
+            coated += mix(far, near.rgb, near.a) * Fc;
+        }
     } else {
         diffuseLight += lighting.ambientIntensity * albedo * ao * mix(0.5, 1.0, vis);
+    }
+
+    if (s.glow > 0.0)
+        diffuseLight = diffuseLight * (1.0 - 0.6 * s.glow) + lighting.ambientIntensity * through * pow(max(albedo, 1e-3), vec3(1.0, 1.25, 1.6)) * s.glow;
+    if (s.coat > 0.0) {
+        float Fc = 0.04 + 0.96 * pow(1.0 - max(dot(s.Ng, V), 0.0), 5.0);
+        diffuseLight  *= 1.0 - Fc * s.coat;
+        specularLight  = specularLight * (1.0 - Fc * s.coat) + coated * s.coat;
     }
 
     // ── Transmission (KHR_materials_transmission + volume + dispersion) ───────
@@ -306,9 +402,10 @@ vec3 shadeSurface(Surface s) {
         // rather than showing a pure refraction
         float R0      = pow((1.0 - ior) / (1.0 + ior), 2.0);
         float F_glass = R0 + (1.0 - R0) * pow(clamp(1.0 - dot(viewN, viewV), 0.0, 1.0), 5.0);
-        transmittedLight = mix(transmittedLight,
-                               skyAlong(reflect(-V, N), roughness),
-                               F_glass);
+        vec3 R    = reflect(-V, N);
+        vec4 near = MIRRORED(s.position, s.Ng, R, roughness);
+        vec3 far  = skyAlong(R, roughness) * sky.specular + sky.bounce * (1.0 - sky.specular);
+        transmittedLight = mix(transmittedLight, mix(far * (1.0 - lighting.skyShade.rgb), near.rgb, near.a), F_glass);
 
         // Beer-Lambert volume absorption (KHR_materials_volume)
         vec3 absorption = vec3(1.0);

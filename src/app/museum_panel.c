@@ -16,13 +16,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define MAX_BUTTONS 512
+#define MAX_BUTTONS 768
 #define ARM_REACH 3.6f
 #define CAP 0.030f     /* button radius */
 #define SPACING 0.086f /* at least; a long name takes more */
 #define LETTER 0.0135f /* height of a capital */
 #define TILT 0.96f     /* radians the plate leans back from upright */
-#define MAX_DIALS 96
+#define MAX_DIALS 128
 #define KNOB 0.024f    /* radius */
 #define SWEEP 2.36f    /* radians to either side of the top */
 #define SLIP 0.12f     /* seconds within which a hold is still a click */

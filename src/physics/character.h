@@ -33,7 +33,8 @@ typedef struct {
 typedef enum {
     OBS_CHARACTER_FOOTSTEP,
     OBS_CHARACTER_JUMP,
-    OBS_CHARACTER_LAND
+    OBS_CHARACTER_LAND,
+    OBS_CHARACTER_TREAD /* on something loose and small; `mass` and `at` say what */
 } ObsCharacterEventType;
 
 typedef struct {
@@ -41,6 +42,8 @@ typedef struct {
     ObsSurface surface;
     int foot;           /* 0 left, 1 right */
     float intensity;    /* 0..1 */
+    float mass;         /* kg, of what was trodden on */
+    float at[3];
 } ObsCharacterEvent;
 
 typedef struct {
@@ -54,6 +57,11 @@ typedef struct {
 } ObsCharacterView;
 
 typedef struct ObsCharacter ObsCharacter;
+
+/* Whether something that can move is too slight to stand on or stumble over:
+ * light, and either small all round or lying flat. Feet pass through it and push
+ * it aside; everything else still collides with it. `size` is its box, y up. */
+bool obs_character_ignores(float mass, const float size[3]);
 
 /* Requires physics_init(). Destroy before physics_cleanup(). */
 ObsCharacter *obs_character_create(const float feet[3],

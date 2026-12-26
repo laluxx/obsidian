@@ -67,9 +67,25 @@ layout(location = 1) in vec2     inTexCoord;
 layout(location = 2) in vec4     inColor;
 layout(location = 6) in flat int inMeshIndex;
 
+#ifdef OBS_TINT
+// Drawn over the finished shadows, for what glass does to the light behind it.
+layout(location = 0) out vec4 outTint; // multiplied; a = depth, the least counts
+#endif
+
 /// Shader entry
 void main() {
     MeshData m = pc.meshData.meshes[inMeshIndex];
+#ifdef OBS_TINT
+    vec3 c = m.baseColorFactor.rgb * inColor.rgb;
+    if (m.albedoIndex >= 0)
+        c *= pow(texture(textures[nonuniformEXT(m.albedoIndex)], inTexCoord).rgb, vec3(2.2));
+    if (m.thicknessFactor > 0.0 && m.attenuationDistance > 0.0 && m.attenuationDistance < 99999.0)
+        c *= pow(clamp(vec3(m.attenuationColorR, m.attenuationColorG, m.attenuationColorB), 1e-3, 1.0),
+                 vec3(min(m.thicknessFactor / m.attenuationDistance, 4.0)));
+    outTint = vec4(clamp(c, 0.0, 1.0) * 0.92 * clamp(m.transmissionFactor, 0.0, 1.0), gl_FragCoord.z);
+    return;
+#endif
+    if (m.transmissionFactor > 0.5) discard; // see OBS_TINT
     float alpha = m.baseColorFactor.a * inColor.a;
     if (m.albedoIndex >= 0)
         alpha *= texture(textures[nonuniformEXT(m.albedoIndex)], inTexCoord).a;

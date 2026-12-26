@@ -88,8 +88,14 @@ leads from there to the roof, where a sundial shows the hour. Take its shadow an
 the day turns with it. In the court, turn the rain up far enough and a storm
 comes: the thunder follows its lightning as late as the distance asks.
 
+Straight ahead from the entrance, past everything else and through a low dark
+passage, is the nave: fourteen metres high, with the sun coming in through coloured
+glass and alabaster. Fifteen bronze balls drift apart and meet again every minute.
+Sand on a steel plate draws the shape of a note. Four rods lie in one fire, and only
+some of them pass the heat on. At the far end a slab of obsidian stands in the water.
+
 <p align="center">
-  <img src=".github/assets/museum.svg" width="82%" alt="Floor plan drawn from the engine's own geometry: eight halls, a court with water, a dark wing with four liquids, a music room, a planetarium, a study and a listening room, a meadow, and a forecourt with three corridors to elsewhere">
+  <img src=".github/assets/museum.svg" width="82%" alt="Floor plan drawn from the engine's own geometry: eight halls, a court with water, a dark wing with four liquids, a music room, a planetarium, a study and a listening room, the nave with its pool, a meadow, and a forecourt with three corridors to elsewhere">
 </p>
 
 **The baths** go on longer than they should. White tiles, warm water, a lamp

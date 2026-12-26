@@ -69,6 +69,18 @@
   256-texel steps so that a walking camera keeps its cached tiles.
 - =src/graphics/sky_volume.[ch]= bakes interior sky visibility on the CPU from
   boxes; =sky_volume_gpu.[ch]= uploads it. Walls must be thicker than a cell.
+  There are two slots: the house has a fine grid, the nave a coarser one beside it, and
+  where both hold a point the second counts.
+- Every frame leaves its picture, its blurred levels and its depth to the next one
+  (=hzbValid= says that they are there). =shaders/screen_reflection.glsl= follows one ray per
+  pixel through them; what it does not find, the sky volume answers. The same flag turns on
+  occlusion culling. Reflections are off where a frame holds several views.
+- Glass writes no shadow. The "Glass" pass draws it over the finished cascades into an atlas of
+  its own: the product of the panes' colours, and the depth of the nearest one to the sun.
+  Surfaces and sun shafts behind it take that colour.
+- A mesh has three layers over its base material: =clearcoat=, =anisotropy= (along the tangent)
+  and =translucency=. =obs_build_layers= sets them; in Properties they are Lacquer, Brushed and
+  Light through it. They are not written to .scn files yet.
 - =src/graphics/grass.[ch]= draws one height field of mesh-shader blades.
 - =src/graphics/post.[ch]= takes the HDR scene through ambient occlusion and
   sun shafts, depth of field, bloom, metered exposure and one tone map before
@@ -256,6 +268,10 @@ field, and puts it over what scripts write while playing.
 - =app/museum_suite= is the music room, planetarium and study; =app/museum_glow= the light world
   (x = 1400); =app/museum_fox= the fox that follows. =app/museum_rooms= is the one table of rooms:
   bounds, the line said on entering, and which ambience is heard.
+- =app/museum_nave= is the great hall. What it shows is computed by =physics/heat= (conduction
+  along a rod, implicit in time, and the light of a hot body) and =physics/plate= (the figures of a
+  free square plate); neither knows of the engine. The sand is one mesh with a morph target per
+  figure. Its tubes are struck through =obs_nave_touch=, from the museum's list of impacts.
 - =app/museum_ambience= is the one table of ambiences: a chord, moving air, and up to five things
   that happen now and then, some only at night or in rain. Near a door the other world leaks through.
   =audio/air= plays the chord: a stream without a loop that is retuned voice by voice while it sounds.

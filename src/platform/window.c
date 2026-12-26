@@ -778,6 +778,7 @@ void obs_end_frame(ObsWindow *w) {
     exit(EXIT_FAILURE);
   }
   shadowCacheFrameSubmitted(&context);
+  w->hzbValid[context.currentFrame] = true; /* its depth and picture serve the next */
   context.frameSlotWindow[frameIndex] = w;
   context.frameSlotGeneration[frameIndex] = w->swapchainGeneration;
   if (context.profileTimestampPool) {
@@ -1309,6 +1310,7 @@ bool obs_headless_render_frame(ObsHeadlessDrawCallback draw, void *userdata) {
   if (vkQueueSubmit(context.graphicsQueue, 1, &submit, fence) != VK_SUCCESS)
     return false;
   shadowCacheFrameSubmitted(&context);
+  w->hzbValid[context.currentFrame] = true; /* its depth and picture serve the next */
   if (profiling)
     profile.queue_submit_ns = obs_profile_now_ns() - phase_start;
   s_last_headless_frame_slot = frame;

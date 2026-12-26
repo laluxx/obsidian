@@ -21,8 +21,8 @@
 #include <sys/stat.h>
 #include <time.h>
 
-#define MAX_BOXES 2048
-#define MAX_LIGHTS 8
+#define MAX_BOXES 3072
+#define MAX_LIGHTS 12
 #define TILE 512u
 #define TILE_METRES 2.0f
 
@@ -188,6 +188,42 @@ static Texel finish_texel(ObsFinish finish, float u, float v) {
     t.shade = 0.93f + 0.10f * brush;
     t.rough = 0.70f + 0.55f * brush;
     t.height = 0.00012f * brush;
+    break;
+  }
+  case OBS_FINISH_CONCRETE: { /* ten boards to two metres; where two met, a fin of paste */
+    const float y = v * 10.0f;
+    const uint32_t board = (uint32_t)y;
+    const float across = y - floorf(y), edge = fminf(across, 1.0f - across);
+    const float at = hash2(board, 3, 211), end = fabsf(fmodf(u + at + 1.0f, 1.0f) - 0.5f);
+    const float grain = fbm(fmodf(u + at, 1.0f), v, 3, 90, 151 + board, 3);
+    const float cloud = fbm(u, v, 3, 2, 157, 6), run = fbm(u, v, 14, 2, 163, 4);
+    float tone = 0.0f; /* air that was caught against the boards */
+    const float hole = pebbles(u, v, 72, 167, &tone);
+    const bool pit = tone > 0.955f && hole > 0.80f;
+    const float seam = 1.0f - ramp(0.0f, 0.045f, edge), butt = 1.0f - ramp(0.0f, 0.0022f, 0.5f - end);
+    t.height = 0.0012f * grain + 0.0016f * hash2(board, 7, 173) + 0.0018f * seam * (0.4f + 0.6f * cloud) - 0.0012f * butt - (pit ? 0.004f : 0.0f);
+    t.shade = (0.80f + 0.22f * cloud + 0.10f * run) * (0.95f + 0.10f * hash2(board, 9, 179)) * (0.95f + 0.09f * grain) *
+              (1.0f - 0.10f * butt) * (pit ? 0.62f : 1.0f);
+    t.rough = 0.88f + 0.14f * grain;
+    break;
+  }
+  case OBS_FINISH_TERRAZZO: {
+    float tone = 0.5f, fine = 0.5f;
+    const float big = pebbles(u, v, 88, 181, &tone), small = pebbles(u, v, 150, 191, &fine);
+    const float chip = ramp(0.22f, 0.30f, big), crumb = (1.0f - chip) * ramp(0.42f, 0.52f, small);
+    const float cloud = fbm(u, v, 3, 3, 193, 5);
+    t.shade = 0.86f * (1.0f - chip - crumb) + chip * (0.80f + 0.26f * tone + (tone > 0.94f ? 0.16f : 0.0f) - (tone < 0.08f ? 0.28f : 0.0f)) + crumb * (0.80f + 0.20f * fine);
+    t.shade *= 0.92f + 0.14f * cloud;
+    t.rough = (0.74f + 0.50f * fbm(u, v, 5, 5, 197, 5)) * (1.0f + 0.22f * (1.0f - chip));
+    t.height = 0.00004f * fbm(u, v, 12, 12, 199, 2);
+    break;
+  }
+  case OBS_FINISH_MARBLE: {
+    const float a = fbm(u, v, 2, 2, 221, 6), b = fbm(u, v, 3, 3, 227, 6);
+    const float vein = 1.0f - ramp(0.0f, 0.05f, fabsf(a - 0.5f)), hair = 1.0f - ramp(0.0f, 0.016f, fabsf(b - 0.47f));
+    t.shade = 0.98f + 0.16f * (b - 0.5f) - 0.26f * vein * (0.4f + 0.6f * b) - 0.16f * hair;
+    t.rough = 0.86f + 0.20f * vein;
+    t.height = 0.00003f * b;
     break;
   }
   default: break;
@@ -556,6 +592,57 @@ size_t obs_build_ball(const float at[3], float radius, const float color[3], flo
   return mesh;
 }
 
+size_t obs_build_layers(size_t mesh, float lacquer, float brushed, float translucent) {
+  if (mesh < scene->meshes.count) {
+    scene->meshes.items[mesh].clearcoat = lacquer;
+    scene->meshes.items[mesh].anisotropy = brushed;
+    scene->meshes.items[mesh].translucency = translucent;
+  }
+  return mesh;
+}
+
+/* Far behind those the loader hands out one after the other. */
+#define GRAIN_WEIGHTS 260000
+
+size_t obs_build_grains(const float (*lies)[2], size_t count, size_t figures, const float at[3], float side,
+                        float size, const float *weights) {
+  float(*points)[3] = malloc(3 * count * sizeof(*points));
+  MorphDelta *moves = calloc(3 * count * figures, sizeof(*moves));
+  MorphData *morph = calloc(1, sizeof(*morph));
+  float *now = malloc(figures * sizeof(*now));
+  size_t mesh = SIZE_MAX;
+  if (points && moves && morph && now) {
+    for (size_t i = 0; i < count; ++i)
+      for (int k = 0; k < 3; ++k) {
+        const float a = 2.39996f * (float)i - 2.0943951f * (float)k, r = size * (0.6f + 0.4f * hash2((uint32_t)i, 1, 5));
+        memcpy(points[3 * i + (size_t)k], (float[]){at[0] + side * lies[i][0] + r * cosf(a), at[1], at[2] + side * lies[i][1] + r * sinf(a)}, sizeof(points[0]));
+        for (size_t f = 0; f < figures; ++f) {
+          const float *to = lies[(f + 1) * count + i];
+          moves[(3 * i + (size_t)k) * figures + f].pos_delta[0] = side * (to[0] - lies[i][0]);
+          moves[(3 * i + (size_t)k) * figures + f].pos_delta[2] = side * (to[1] - lies[i][1]);
+        }
+      }
+    mesh = obs_build_triangles("Sand", (const float (*)[3])points, 3 * count, (float[]){0.86f, 0.80f, 0.68f}, 0.9f);
+    const uint32_t first = mesh == SIZE_MAX ? UINT32_MAX : megaMorphBufferAllocate(&context, moves, (uint32_t)(3 * count * figures));
+    if (first != UINT32_MAX) {
+      Mesh *m = &scene->meshes.items[mesh];
+      memcpy(now, weights, figures * sizeof(*now));
+      *morph = (MorphData){now, figures};
+      m->morph_data = morph;
+      m->morphDeltaOffset = (int)first;
+      m->morphWeightOffset = GRAIN_WEIGHTS;
+      m->morphCount = (int)figures;
+      now = NULL;
+      morph = NULL;
+    }
+  }
+  free(points);
+  free(moves);
+  free(morph);
+  free(now);
+  return mesh;
+}
+
 size_t obs_build_glow(size_t mesh, const float color[3], float strength) {
   if (mesh < scene->meshes.count) {
     memcpy(scene->meshes.items[mesh].emissiveFactor, color, 3 * sizeof(float));
@@ -770,7 +857,7 @@ bool obs_build_ambient(const ObsSkyGrid *grids, const ObsSkyLight *lights,
   memcpy(build.lights, lights, count * sizeof(*lights));
   struct timespec from, to;
   clock_gettime(CLOCK_MONOTONIC, &from);
-  if (!bake_light(0) || !obs_build_ambient_show(0))
+  if (!bake_light(0) || !obs_build_ambient_show(0, 0))
     return false;
   clock_gettime(CLOCK_MONOTONIC, &to);
   printf("[Museum] ambient volume ready in %.0f ms (%zu boxes)\n",
@@ -780,14 +867,14 @@ bool obs_build_ambient(const ObsSkyGrid *grids, const ObsSkyLight *lights,
   return true;
 }
 
-bool obs_build_ambient_show(size_t index) {
+bool obs_build_ambient_show(size_t index, uint32_t slot) {
   if (index >= build.light_count)
     return false;
   if (!atomic_load(&build.baked[index])) {
     atomic_store(&build.wanted, index);
     return false;
   }
-  return obs_sky_volume_upload(&context, &build.grids[index], build.visibility[index],
+  return obs_sky_volume_upload(&context, slot, &build.grids[index], build.visibility[index],
                                build.bounce[index]);
 }
 

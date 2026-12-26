@@ -58,6 +58,8 @@ uint32_t obs_foley_pipe(float hz, float seconds, ObsFoleySeed *seed, float *mono
 /* One beat of a clock in a wooden case. */
 uint32_t obs_foley_tick(bool tock, ObsFoleySeed *seed, float *mono);
 uint32_t obs_foley_button(bool down, ObsFoleySeed *seed, float *mono);
+/* Something hot goes into water: heat 0 hardly .. 1 white. */
+uint32_t obs_foley_quench(float heat, ObsFoleySeed *seed, float *mono);
 /* A soft chord that rises and fades, for changes of light and mood. */
 uint32_t obs_foley_swell(float hz, float seconds, ObsFoleySeed *seed,
                          float *mono);

@@ -17,6 +17,8 @@ static const ObsRoom ROOMS[] = {
     {"The stair", "Up, and out", -31.0f, -28.75f, -45.2f, -39.2f, -0.5f, 5.0f, OBS_AMBIENCE_STUDY},
     {"The roof", "Take the sun by its shadow, and turn the day", -31.3f, -21.2f, -39.3f, -29.5f, 3.5f, 9.0f, OBS_AMBIENCE_TERRACE},
     {"The workshop", "Two cars that never go anywhere", -21.0f, -8.0f, -45.4f, -28.4f, -0.5f, 5.0f, OBS_AMBIENCE_WORKSHOP},
+    {"The passage", "Mind your head. Not for long", 4.9f, 7.9f, -50.0f, -45.4f, -0.5f, 3.0f, OBS_AMBIENCE_NAVE},
+    {"The nave", "Fourteen metres of air, and the light has all day to cross them", -1.7f, 14.5f, -80.0f, -50.0f, -0.6f, 14.5f, OBS_AMBIENCE_NAVE},
     {"The hammam", "Lie down. The stone has been warm for a hundred years", 679.0f, 691.0f, -16.2f, -6.8f, -0.5f, 5.0f, OBS_AMBIENCE_HAMMAM},
     {"The deep room", "Out of one's depth, at last", 693.6f, 706.4f, -42.0f, -22.4f, -4.0f, 9.0f, OBS_AMBIENCE_DEEP},
     {"A room without a roof", "It has been raining in here for years", 730.6f, 739.4f, -15.6f, -6.8f, -1.0f, 11.0f, OBS_AMBIENCE_ROOFLESS},

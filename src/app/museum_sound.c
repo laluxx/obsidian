@@ -12,7 +12,7 @@
 static struct {
   bool ready;
   ObsFoleySeed seed;
-  ObsVoice breeze[3], crickets, room, flame, coals, hum, music, engine;
+  ObsVoice breeze[3], crickets, room, flame, coals, hum, music, engine, plate;
   ObsVoice hearth, shore, night;       /* loops */
   struct { ObsAirStream stream; ObsVoice voice; } airs[2], leak;
   float shore_level, night_level, tape_gain, tape_speed;
@@ -105,7 +105,7 @@ void obs_museum_sound_shutdown(void) {
   sound.hearth = sound.shore = sound.night = 0;
   sound.shore_level = sound.night_level = 0.0f;
   sound.ready = false;
-  sound.hum = sound.music = sound.engine = 0;
+  sound.hum = sound.music = sound.engine = sound.plate = 0;
 }
 
 /// Ambience
@@ -157,7 +157,24 @@ void obs_museum_sound_character(const ObsCharacterEvent *e,
   at[0] += side * sound.right[0];
   at[2] += side * sound.right[1];
   uint32_t n = 0;
+  if (e->type == OBS_CHARACTER_TREAD) { /* what crunches is what was trodden on */
+    ObsBody bits[4];
+    float speeds[4];
+    const float side_of = cbrtf(fmaxf(e->mass, 0.004f) / 2500.0f);
+    for (int i = 0; i < 4; ++i) {
+      const float part_of = 0.25f + 0.5f * random01();
+      bits[i] = obs_ground_body(e->surface);
+      bits[i].size[0] = bits[i].size[1] = part_of * fminf(side_of, 0.09f) * 1.4f;
+      bits[i].size[2] = 0.004f;
+      bits[i].wall = 0.0f;
+      bits[i].damping = 60.0f + 90.0f * random01(); /* a shoe lies on them */
+      speeds[i] = 0.35f + 0.6f * random01();
+    }
+    emit(OBS_BUS_STEPS, obs_foley_landings(bits, speeds, 4, ground, &air, &sound.seed, s_mono), e->at, 0.55f, 1.2f, 0.8f);
+    return;
+  }
   switch (e->type) {
+  case OBS_CHARACTER_TREAD: break;
   case OBS_CHARACTER_FOOTSTEP:
     n = obs_foley_step(ground, &air, e->intensity, &sound.seed, s_mono);
     break;
@@ -185,6 +202,11 @@ void obs_museum_sound_bar(const ObsMatter *matter, float hz, float force,
   if (sound.ready)
     emit(OBS_BUS_MUSIC, obs_foley_bar(matter, hz, force, &sound.seed, s_mono), at, 0.8f, 2.2f,
          1.2f);
+}
+
+void obs_museum_sound_chime(const ObsMatter *matter, float hz, float level, const float at[3]) {
+  if (sound.ready && level > 0.002f)
+    emit(OBS_BUS_MUSIC, obs_foley_bar(matter, hz, 0.05f, &sound.seed, s_mono), at, level, 2.0f, 1.0f);
 }
 
 void obs_museum_sound_shatter(const ObsShatterEvent *e) {
@@ -471,6 +493,36 @@ void obs_museum_sound_pipe(float hz, float seconds, float force, const float at[
 void obs_museum_sound_swell(float hz) {
   if (sound.ready)
     emit(OBS_BUS_MUSIC, obs_foley_swell(hz, 2.2f, &sound.seed, s_mono), NULL, 0.30f, 1.0f, 0.8f);
+}
+
+#define PLATE_HZ 440.0f
+void obs_museum_sound_plate(float level, float hz, const float at[3]) {
+  if (!sound.ready || (!sound.plate && level < 0.01f))
+    return;
+  if (level < 0.004f) {
+    obs_voice_stop(sound.plate);
+    sound.plate = 0;
+    return;
+  }
+  if (!sound.plate) {
+    /* Nearly a sine: a bow adds a little rasp, and a slow beat of two modes that
+     * are almost the same. Whole numbers of periods, so that it loops. */
+    const float whole = floorf(PLATE_HZ * (float)LOOP_FRAMES / AUDIO_SAMPLE_RATE);
+    for (uint32_t i = 0; i < LOOP_FRAMES; ++i) {
+      const float p = 6.2831853f * (float)i / (float)LOOP_FRAMES, a = fmodf(whole * (float)i / (float)LOOP_FRAMES, 1.0f) * 6.2831853f;
+      s_mono[i] = 0.16f * (0.86f + 0.14f * sinf(5.0f * p)) * (sinf(a) + 0.16f * sinf(2.0f * a + 1.0f) + 0.09f * sinf(3.0f * a) + 0.03f * sinf(5.0f * a + p));
+    }
+    ObsVoiceDesc d = {.loop = true, .gain = 0.0f, .reach = 1.8f, .reverb = 1.0f, .position = {at[0], at[1], at[2]}};
+    sound.plate = obs_voice_play(s_mono, LOOP_FRAMES, &d);
+  }
+  /* Ears are less taken by what is low. */
+  const float even = fminf(powf(420.0f / fmaxf(hz, 40.0f), 0.35f), 2.0f);
+  obs_voice_set(sound.plate, level * even * sound.bus[OBS_BUS_MUSIC] * carries(at, 12.0f, 32.0f), hz / PLATE_HZ);
+}
+
+void obs_museum_sound_quench(float heat, const float at[3]) {
+  if (sound.ready && heat > 0.02f)
+    emit(OBS_BUS_THINGS, obs_foley_quench(heat, &sound.seed, s_mono), at, 0.9f, 2.0f, 1.0f);
 }
 
 void obs_museum_sound_hum(bool on, const float at[3]) {

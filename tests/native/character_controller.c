@@ -83,6 +83,64 @@ static void test_oblique_steps(ObsCharacter *c) {
     assert(!stalled);
 }
 
+/* Splinters lie about without lifting or stopping whoever walks over them; they
+ * are pushed aside and heard. A crate still stands in the way. */
+static void test_debris(ObsCharacter *c) {
+    assert(obs_character_ignores(0.05f, (float[]){0.12f, 0.05f, 0.08f}));
+    assert(obs_character_ignores(1.8f, (float[]){0.5f, 0.02f, 0.4f}));
+    assert(!obs_character_ignores(0.5f, (float[]){0.5f, 0.5f, 0.5f}));
+    assert(!obs_character_ignores(20.0f, (float[]){0.2f, 0.2f, 0.2f}));
+    box(400, -0.5f, 0, 30, 0.5f, 6, OBS_SURFACE_STONE);
+    enum { PIECES = 60 };
+    void *piece[PIECES];
+    float before[PIECES][3];
+    for (int i = 0; i < PIECES; ++i) {
+        const float at[3] = {396.0f + 0.12f * (float)i, 0.06f, 0.11f * (float)(i % 5 - 2)};
+        piece[i] = physics_body_create(2, at, (float[]){0.045f, 0.055f, 0.04f}, 0.06f, 0.55f, 0.1f);
+        assert(piece[i]);
+    }
+    for (int i = 0; i < 60; ++i) physics_step(1 / 60.0f);
+    for (int i = 0; i < PIECES; ++i) assert(physics_body_get_position(piece[i], before[i]));
+    obs_character_teleport(c, (float[]){394.0f, 0.02f, 0});
+    int trodden = 0;
+    float highest = 0.0f, eye = 0.0f, slowest = 1e9f;
+    for (int i = 0; i < 300; ++i) {
+        obs_character_update(c, &(ObsCharacterInput){.move = {0, 1}}, 1 / 60.0f);
+        physics_step(1 / 60.0f);
+        const ObsCharacterView v = view_of(c);
+        highest = fmaxf(highest, v.feet[1]);
+        if (i == 30) eye = v.eye[1];
+        if (i > 30) {
+            slowest = fminf(slowest, v.speed);
+            assert(fabsf(v.eye[1] - eye) < 0.05f);
+            assert(v.grounded);
+        }
+        ObsCharacterEvent e;
+        while (obs_character_poll_event(c, &e))
+            trodden += e.type == OBS_CHARACTER_TREAD && e.mass > 0.03f && e.mass < 0.1f;
+    }
+    int moved = 0;
+    for (int i = 0; i < PIECES; ++i) {
+        float now[3];
+        assert(physics_body_get_position(piece[i], now) && now[1] > -0.05f);
+        moved += hypotf(now[0] - before[i][0], now[2] - before[i][2]) > 0.05f;
+    }
+    printf("debris: feet at most %.3f, slowest %.2f m/s, %d trodden on, %d moved\n",
+           (double)highest, (double)slowest, trodden, moved);
+    assert(highest < 0.03f && slowest > 2.5f && trodden > 3 && moved > 10);
+    for (int i = 0; i < PIECES; ++i) (void)physics_body_destroy(piece[i]);
+
+    void *crate = physics_body_create(2, (float[]){400, 0.5f, 0}, (float[]){0.5f, 0.5f, 0.5f}, 400.0f, 0.9f, 0);
+    assert(crate);
+    obs_character_teleport(c, (float[]){397.0f, 0.02f, 0});
+    for (int i = 0; i < 120; ++i) {
+        obs_character_update(c, &(ObsCharacterInput){.move = {0, 1}}, 1 / 60.0f);
+        physics_step(1 / 60.0f);
+    }
+    assert(view_of(c).feet[0] < 399.6f);
+    (void)physics_body_destroy(crate);
+}
+
 /* Out of its depth it floats with the eyes dry, dives, comes up and gets out. */
 static void test_swimming(ObsCharacter *c) {
     const float surface = 40.0f, floor = 36.0f;
@@ -257,6 +315,7 @@ static void test_character(void) {
     assert(heard.steps > 2 && heard.last == OBS_SURFACE_GRASS);
 
     test_oblique_steps(c);
+    test_debris(c);
     test_swimming(c);
     obs_character_destroy(c);
     physics_cleanup();

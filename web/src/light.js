@@ -120,6 +120,8 @@ void main() {
   s.emissive = totalEmissiveRadiance;
   s.reflects = true;
   s.transmission = 0.0;
+  s.coat = s.combed = s.glow = 0.0;
+  s.T = vec3(1.0, 0.0, 0.0);
   ubo.cameraPos = vec4(cameraPosition, 1.0);
 #ifdef USE_TRANSMISSION
   ubo.view = viewMatrix;

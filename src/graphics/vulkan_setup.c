@@ -43,7 +43,9 @@
 #include "pbr.vert.spv.h"
 #include "prefilter.comp.spv.h"
 #include "prefilter.fp16.comp.spv.h"
+#include "gpu_util.h"
 #include "shadow.frag.spv.h"
+#include "shadow.tint.frag.spv.h"
 #include "shadow.vert.spv.h"
 #include "skybox.frag.spv.h"
 #include "skybox.vert.spv.h"
@@ -179,6 +181,8 @@ SdfPrimitive *sdfSSBOMapped[MAX_FRAMES_IN_FLIGHT] = {0};
 VkPipeline shadowPipeline = VK_NULL_HANDLE;
 /* Masked, blended and transmissive casters. */
 VkPipeline shadowCoveragePipeline = VK_NULL_HANDLE;
+static VkPipeline glassPipeline = VK_NULL_HANDLE;
+#define GLASS_FORMAT VK_FORMAT_R16G16B16A16_UNORM
 bool skyboxEnabled = true;
 bool iblLightingEnabled = true;
 bool shadowsEnabled = true;
@@ -1240,6 +1244,36 @@ void createGraphicsPipelines(VulkanContext *ctx) {
       STAGE(VK_SHADER_STAGE_MESH_BIT_EXT, msPBR),
       STAGE(VK_SHADER_STAGE_FRAGMENT_BIT, fsShadow)};
 
+  VkShaderModule fsGlass = createShaderModule(
+      ctx->device, shadow_tint_frag_spv, sizeof(shadow_tint_frag_spv));
+  VkPipelineShaderStageCreateInfo ssGlass[3] = {
+      STAGE(VK_SHADER_STAGE_TASK_BIT_EXT, tsPBR),
+      STAGE(VK_SHADER_STAGE_MESH_BIT_EXT, msPBR),
+      STAGE(VK_SHADER_STAGE_FRAGMENT_BIT, fsGlass)};
+  /* Panes behind one another multiply; the nearest to the sun says where. */
+  const VkPipelineColorBlendAttachmentState throughGlass = {
+      .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                        VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
+      .blendEnable = VK_TRUE,
+      .srcColorBlendFactor = VK_BLEND_FACTOR_DST_COLOR,
+      .dstColorBlendFactor = VK_BLEND_FACTOR_ZERO,
+      .colorBlendOp = VK_BLEND_OP_ADD,
+      .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
+      .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
+      .alphaBlendOp = VK_BLEND_OP_MIN};
+  VkPipelineColorBlendStateCreateInfo blendGlass = makeColorBlend(&throughGlass);
+  VkPipelineDepthStencilStateCreateInfo depthGlass = makeDepth(true, false);
+  const VkFormat glassFormat = GLASS_FORMAT;
+  VkPipelineRenderingCreateInfo glassRenderingCI = {
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+      .colorAttachmentCount = 1,
+      .pColorAttachmentFormats = &glassFormat,
+      .depthAttachmentFormat = VK_FORMAT_D32_SFLOAT};
+  /* One side of each pane is enough, or it would be counted twice. */
+  VkPipelineRasterizationStateCreateInfo rastGlass = makeRasterizer(1.0f);
+  rastGlass.depthBiasEnable = VK_TRUE;
+  rastGlass.depthClampEnable = ctx->depthClampEnabled ? VK_TRUE : VK_FALSE;
+
   VkPipelineRasterizationStateCreateInfo rastShadow = makeRasterizer(1.0f);
   rastShadow.depthBiasEnable = VK_TRUE;
   // Rasterize both faces: open meshes (planes, leaves, cloth) facing the light
@@ -1419,10 +1453,24 @@ void createGraphicsPipelines(VulkanContext *ctx) {
           .pDepthStencilState = &depth3D,
           .pDynamicState = &kDynamicState,
           .layout = ctx->pipelineLayout,
+      },
+      /* 8: What glass does to the sun */
+      {
+          .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+          .pNext = &glassRenderingCI,
+          .stageCount = 3,
+          .pStages = ssGlass,
+          .pViewportState = &kViewportState,
+          .pRasterizationState = &rastGlass,
+          .pMultisampleState = &singleSampling,
+          .pColorBlendState = &blendGlass,
+          .pDepthStencilState = &depthGlass,
+          .pDynamicState = &kDynamicState,
+          .layout = ctx->pipelineLayout,
       }};
 
   enum { PIPELINE_COUNT = sizeof(pci) / sizeof(pci[0]) };
-  _Static_assert(PIPELINE_COUNT == 8, "update the pipeline assignments below");
+  _Static_assert(PIPELINE_COUNT == 9, "update the pipeline assignments below");
   VkPipeline pipelines[PIPELINE_COUNT];
   if (vkCreateGraphicsPipelines(ctx->device, pipelineCache, PIPELINE_COUNT, pci,
                                 NULL, pipelines) != VK_SUCCESS) {
@@ -1445,6 +1493,7 @@ void createGraphicsPipelines(VulkanContext *ctx) {
   skyboxPipeline = pipelines[3];
   shadowPipeline = pipelines[4];
   shadowCoveragePipeline = pipelines[7];
+  glassPipeline = pipelines[8];
   graphicsPipelineWireframe = pipelines[5];
   obs_vk_name_object(ctx, VK_OBJECT_TYPE_PIPELINE,
                      (uint64_t)(uintptr_t)ctx->graphicsPipeline,
@@ -1477,6 +1526,7 @@ void createGraphicsPipelines(VulkanContext *ctx) {
   vkDestroyShaderModule(ctx->device, vsSkybox, NULL);
   vkDestroyShaderModule(ctx->device, fsSkybox, NULL);
   vkDestroyShaderModule(ctx->device, fsShadow, NULL);
+  vkDestroyShaderModule(ctx->device, fsGlass, NULL);
 
   createSdfPipeline(ctx);
   obs_grass_pipeline_create(ctx);
@@ -1509,6 +1559,9 @@ static void destroy_sample_dependent_pipelines(VulkanContext *ctx) {
     vkDestroyPipeline(ctx->device, shadowPipeline, NULL);
   if (shadowCoveragePipeline)
     vkDestroyPipeline(ctx->device, shadowCoveragePipeline, NULL);
+  if (glassPipeline)
+    vkDestroyPipeline(ctx->device, glassPipeline, NULL);
+  glassPipeline = VK_NULL_HANDLE;
   shadowCoveragePipeline = VK_NULL_HANDLE;
   shadowPipeline = VK_NULL_HANDLE;
   if (sdfPipeline)
@@ -1787,6 +1840,10 @@ void renderer_fill_push_addresses(VulkanContext *ctx) {
 static ObsShadowMotion shadowMotion;
 
 /* Casters needing alpha/transmission coverage run the shadow fragment stage. */
+static uint32_t pack_unorm(float x) {
+  return (uint32_t)(fminf(fmaxf(x, 0.0f), 1.0f) * 255.0f + 0.5f);
+}
+
 static bool mesh_shadow_needs_coverage(const Mesh *m) {
   return m->alpha_mode != 0 || m->transmissionFactor > 0.0f;
 }
@@ -1991,6 +2048,43 @@ static void execute_shadow_pass(VkCommandBuffer cmd, void *user_data) {
   for (int i = 0; i < SHADOW_CASCADE_COUNT; i++)
     if (ctx->shadowMoving & (1u << i))
       draw_shadow_tile(cmd, ctx, i, true);
+}
+
+static bool tints_sun(const Mesh *m) {
+  return m->transmissionFactor > 0.5f && obs_shadow_casts(m);
+}
+
+/* Over the finished shadows, so what lies behind something solid is left out. */
+static void execute_glass_pass(VkCommandBuffer cmd, void *user_data) {
+  VulkanContext *ctx = user_data;
+  bind_shadow_state(cmd, ctx);
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, glassPipeline);
+  const uint32_t tile = OBS_SHADOW_TILE_SIZE;
+  for (uint32_t c = 0; pfnCmdDrawMeshTasksEXT && c < ctx->shadowCascadesUsed; ++c) {
+    const VkRect2D area = {{(int32_t)(c % 2 * tile), (int32_t)(c / 2 * tile)},
+                           {tile, tile}};
+    const VkViewport viewport = {(float)area.offset.x, (float)area.offset.y,
+                                 (float)tile, (float)tile, 0.0f, 1.0f};
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &area);
+    pushConstants.cascadeIndex = (int)c;
+    fill_gpu_addresses(ctx);
+    for (uint32_t i = 0; i < scene->meshes.count; ++i) {
+      const Mesh *m = &scene->meshes.items[i];
+      if (!tints_sun(m) ||
+          (!obs_shadow_deforms(m) &&
+           !obs_shadow_cascade_overlaps(CTX_LIGHTING(ctx)->cascadeSpace[c],
+                                        m->model, m->aabbMin, m->aabbMax)))
+        continue;
+      pushConstants.meshIndex = (int)i;
+      vkCmdPushConstants(
+          cmd, ctx->pipelineLayout,
+          VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT |
+              VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+          0, sizeof(PushConstants), &pushConstants);
+      pfnCmdDrawMeshTasksEXT(cmd, (m->meshletCount + 31) / 32, 1, 1);
+    }
+  }
 }
 
 /* The whole shadow update is one profiled stage spanning three passes. */
@@ -2347,6 +2441,25 @@ void createWindowSyncObjects(VulkanContext *ctx, ObsWindow *w) {
 
 /// Depth resources
 
+/* Glass beside the shadow atlas; linear, so its edges stay soft. */
+static void bind_glass(VulkanContext *ctx) {
+  for (uint32_t f = 0; f < MAX_FRAMES_IN_FLIGHT; ++f) {
+    const VkDescriptorImageInfo image = {
+        ctx->glassSampler, ctx->glassView[f],
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    vkUpdateDescriptorSets(
+        ctx->device, 1,
+        &(VkWriteDescriptorSet){
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = ctx->lightingSets[f],
+            .dstBinding = 13,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .descriptorCount = 1,
+            .pImageInfo = &image},
+        0, NULL);
+  }
+}
+
 /* Binding 5 compares (PCF); binding 8 reads raw depth (PCSS blocker search). */
 static void bind_shadow_descriptors(VulkanContext *ctx) {
   for (uint32_t f = 0; f < MAX_FRAMES_IN_FLIGHT; f++) {
@@ -2366,6 +2479,7 @@ static void bind_shadow_descriptors(VulkanContext *ctx) {
           .pImageInfo = &images[i]};
     vkUpdateDescriptorSets(ctx->device, 2, writes, 0, NULL);
   }
+  bind_glass(ctx);
 }
 
 void createShadowResources(VulkanContext *ctx) {
@@ -2438,6 +2552,24 @@ void createShadowResources(VulkanContext *ctx) {
   sci.magFilter = sci.minFilter = VK_FILTER_NEAREST;
   sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
   vkCreateSampler(ctx->device, &sci, NULL, &ctx->shadowDepthSampler);
+
+  sci.magFilter = sci.minFilter = VK_FILTER_LINEAR;
+  vkCreateSampler(ctx->device, &sci, NULL, &ctx->glassSampler);
+  for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
+    ObsGpuImage glass = {0};
+    if (!obs_gpu_target_create(
+            ctx, (VkExtent2D){OBS_SHADOW_ATLAS_SIZE, OBS_SHADOW_ATLAS_SIZE}, 1,
+            GLASS_FORMAT,
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+            &glass)) {
+      fprintf(stderr, "Failed to create the glass atlas %u\n", i);
+      exit(EXIT_FAILURE);
+    }
+    ctx->glassImage[i] = glass.image;
+    ctx->glassMemory[i] = glass.memory;
+    ctx->glassView[i] = glass.view;
+    ctx->glassReady[i] = false;
+  }
 
   // Lighting sets may already exist; otherwise their creation binds these.
   if (ctx->lightingSets[0] != VK_NULL_HANDLE)
@@ -2973,6 +3105,39 @@ static void finish_color_output(VulkanContext *ctx, ObsWindow *w,
   }
 }
 
+/* What this window showed a frame ago, for reflections. */
+static void bind_last_frame(VulkanContext *ctx, ObsWindow *w,
+                            VkCommandBuffer cmd, uint32_t last) {
+  float *levels = &CTX_LIGHTING(ctx)->reflections[0];
+  VkImageView blurred;
+  const uint32_t blurs = obs_post_blurred(w, last, &blurred);
+  *levels = 0.0f;
+  if (!w->hzbValid[last] || !blurred || ctx->renderViewCount > 1)
+    return;
+  *levels = 1.0f + (float)blurs;
+  const VkDescriptorImageInfo images[2] = {
+      {transmissionSampler, w->transmissionView[last],
+       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+      {obs_post_sampler(), blurred, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+  const VkWriteDescriptorSet writes[1] = {
+      {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+       .dstSet = ctx->lightingSets[ctx->currentFrame],
+       .dstBinding = 11,
+       .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+       .descriptorCount = 2,
+       .pImageInfo = images}};
+  vkUpdateDescriptorSets(ctx->device, 1, writes, 0, NULL);
+  /* It was finished in an earlier submission to the same queue. */
+  vkCmdPipelineBarrier(
+      cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1,
+      &(VkMemoryBarrier){.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                         .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                                          VK_ACCESS_SHADER_WRITE_BIT,
+                         .dstAccessMask = VK_ACCESS_SHADER_READ_BIT},
+      0, NULL, 0, NULL);
+}
+
 void recordCommandBuffer(VulkanContext *ctx, ObsWindow *w,
                          uint32_t imageIndex) {
   if (ctx->profileWorkCountersEnabled) {
@@ -3133,6 +3298,7 @@ void recordCommandBuffer(VulkanContext *ctx, ObsWindow *w,
     VkDescriptorImageInfo hzb = {.sampler = hzbSampler,
                                  .imageView = w->hzbView[prevFrame],
                                  .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
+    bind_last_frame(ctx, w, cmd, prevFrame);
     VkWriteDescriptorSet writes[2] = {
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
          .dstSet = ctx->lightingSets[f],
@@ -3307,6 +3473,7 @@ void recordCommandBuffer(VulkanContext *ctx, ObsWindow *w,
                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     rg_pass_execute(copy, execute_shadow_copy_pass, ctx);
   }
+  RgResId glassRead = {0};
   RgPass *shadowPass = rg_add_pass(ctx->renderGraph, "CascadedShadows");
   rg_pass_read_buffer(shadowPass, indirectBuf,
                       VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
@@ -3314,6 +3481,25 @@ void recordCommandBuffer(VulkanContext *ctx, ObsWindow *w,
   rg_pass_depth_attachment(shadowPass, shadowAtlasId,
                            !shadowAtlasReady && !ctx->shadowCascadesDirty);
   rg_pass_execute(shadowPass, execute_shadow_pass, ctx);
+  bool glass = false;
+  if (shadow_map_enabled)
+    for (size_t i = 0; !glass && i < scene->meshes.count; ++i)
+      glass = tints_sun(&scene->meshes.items[i]);
+  CTX_LIGHTING(ctx)->reflections[1] = glass ? 1.0f : 0.0f;
+  if (glass) {
+    const RgResId glassId = rg_import_image(
+        ctx->renderGraph, "Glass", ctx->glassImage[frameSlot],
+        ctx->glassView[frameSlot], GLASS_FORMAT, OBS_SHADOW_ATLAS_SIZE,
+        OBS_SHADOW_ATLAS_SIZE,
+        ctx->glassReady[frameSlot] ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                                   : VK_IMAGE_LAYOUT_UNDEFINED);
+    RgPass *tint = rg_add_pass(ctx->renderGraph, "Glass");
+    rg_pass_color_attachment(tint, glassId, true, (Color){1, 1, 1, 1});
+    rg_pass_depth_attachment(tint, shadowAtlasId, false);
+    rg_pass_execute(tint, execute_glass_pass, ctx);
+    glassRead = glassId;
+    ctx->glassReady[frameSlot] = true;
+  }
   if (ctx->shadowCascadesDirty)
     rg_pass_execute(rg_add_pass(ctx->renderGraph, "ShadowEnd"),
                     execute_shadow_end, ctx);
@@ -3323,6 +3509,10 @@ void recordCommandBuffer(VulkanContext *ctx, ObsWindow *w,
   rg_pass_read_image(
       mainPass, shadowAtlasId, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
       VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  if (glass)
+    rg_pass_read_image(
+        mainPass, glassRead, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
   rg_pass_read_buffer(mainPass, indirectBuf,
                       VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
                       VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
@@ -4227,12 +4417,21 @@ void cleanup(VulkanContext *ctx) {
       vkFreeMemory(ctx->device, ctx->shadowMemory[i], NULL);
       ctx->shadowMemory[i] = VK_NULL_HANDLE;
     }
+    ObsGpuImage glass = {ctx->glassImage[i], ctx->glassMemory[i],
+                         ctx->glassView[i]};
+    obs_gpu_image_destroy(ctx, &glass);
+    ctx->glassImage[i] = VK_NULL_HANDLE;
+    ctx->glassMemory[i] = VK_NULL_HANDLE;
+    ctx->glassView[i] = VK_NULL_HANDLE;
+    ctx->glassReady[i] = false;
   }
   if (ctx->shadowSampler) {
     vkDestroySampler(ctx->device, ctx->shadowSampler, NULL);
     ctx->shadowSampler = VK_NULL_HANDLE;
     vkDestroySampler(ctx->device, ctx->shadowDepthSampler, NULL);
     ctx->shadowDepthSampler = VK_NULL_HANDLE;
+    vkDestroySampler(ctx->device, ctx->glassSampler, NULL);
+    ctx->glassSampler = VK_NULL_HANDLE;
   }
 
   /* global frame-slot sync */
@@ -4308,6 +4507,9 @@ void cleanup(VulkanContext *ctx) {
   obs_water_shutdown(ctx);
   obs_post_shutdown(ctx);
   obs_sky_volume_shutdown(ctx);
+  if (glassPipeline)
+    vkDestroyPipeline(ctx->device, glassPipeline, NULL);
+  glassPipeline = VK_NULL_HANDLE;
   if (shadowCoveragePipeline) {
     vkDestroyPipeline(ctx->device, shadowCoveragePipeline, NULL);
     shadowCoveragePipeline = VK_NULL_HANDLE;
@@ -6829,7 +7031,7 @@ void bindlessRegisterTexture(VulkanContext *ctx, uint32_t slot,
 /// Lighting descriptors
 
 void createLightingDescriptors(VulkanContext *ctx) {
-  VkDescriptorSetLayoutBinding b[11] = {
+  VkDescriptorSetLayoutBinding b[16] = {
       {.binding = 0,
        .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
        .descriptorCount = 1,
@@ -6863,7 +7065,8 @@ void createLightingDescriptors(VulkanContext *ctx) {
       {.binding = 7,
        .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
        .descriptorCount = 1,
-       .stageFlags = VK_SHADER_STAGE_TASK_BIT_EXT}, //  HZB Map
+       .stageFlags = VK_SHADER_STAGE_TASK_BIT_EXT |
+                     VK_SHADER_STAGE_FRAGMENT_BIT}, //  HZB Map
       {.binding = 8,
        .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
        .descriptorCount = 1,
@@ -6877,8 +7080,18 @@ void createLightingDescriptors(VulkanContext *ctx) {
        .descriptorCount = 1,
        .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT} // Sky volume bounce
   };
-  VkDescriptorBindingFlagsEXT flags[11] = {
+  /* The last frame, sharp and blurred; glass; the second sky volume. */
+  for (uint32_t i = 11; i < 16; ++i) {
+    b[i] = b[10];
+    b[i].binding = i;
+  }
+  VkDescriptorBindingFlagsEXT flags[16] = {
       0,
+      VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT_EXT,
+      VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT_EXT,
+      VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT_EXT,
+      VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT_EXT,
+      VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT_EXT,
       VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT_EXT,
       VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT_EXT,
       VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT_EXT,
@@ -6892,18 +7105,18 @@ void createLightingDescriptors(VulkanContext *ctx) {
   VkDescriptorSetLayoutBindingFlagsCreateInfoEXT flagsInfo = {
       .sType =
           VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO_EXT,
-      .bindingCount = 11,
+      .bindingCount = 16,
       .pBindingFlags = flags};
   VkDescriptorSetLayoutCreateInfo lci = {
       .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
       .pNext = &flagsInfo,
-      .bindingCount = 11,
+      .bindingCount = 16,
       .pBindings = b};
   vkCreateDescriptorSetLayout(ctx->device, &lci, NULL, &ctx->lightingSetLayout);
 
   VkDescriptorPoolSize ps[2] = {
       {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, MAX_FRAMES_IN_FLIGHT},
-      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, MAX_FRAMES_IN_FLIGHT * 10}};
+      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, MAX_FRAMES_IN_FLIGHT * 15}};
   VkDescriptorPoolCreateInfo pci = {
       .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
       .maxSets = MAX_FRAMES_IN_FLIGHT,
@@ -7445,7 +7658,8 @@ void flushMeshSSBO(VulkanContext *ctx, Meshes *meshes) {
                                 : (ctx->megaVertexBufferOffset +
                                    dynamic_frame_base + m->dynamicBaseVertex);
       dst[i].matcapMode = m->matcap_mode;
-      dst[i]._pad3 = 0;
+      dst[i].layers = pack_unorm(m->clearcoat) | pack_unorm(m->anisotropy) << 8 |
+                      pack_unorm(m->translucency) << 16;
 
 #undef GET_BINDLESS
     }

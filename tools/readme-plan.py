@@ -22,21 +22,21 @@ LABEL = {"Surfaces": (-5.9, 1.4), "Light": (-3.2, -10.2), "Motion": (-2.7, -19.6
 rect = lambda b, extra="": f'<rect x="{X(b[5]):.1f}" y="{Y(b[0]):.1f}" width="{(b[5]-b[2])*S:.1f}" height="{(b[3]-b[0])*S:.1f}"{extra}/>'
 boxes = [b for b in data["boxes"] if -350 < b[0] < 350]   # the other worlds are far away
 floors = [b for b in boxes if b[4] <= 0.2 and (b[3]-b[0]) * (b[5]-b[2]) > 3 and b[0] < 27]
-waters = [[-21.0, 0, -9.0, -10.0, 0, -3.7], [12.6, 0, 11.2, 23.4, 0, 14.4]]
+waters = [[-21.0, 0, -9.0, -10.0, 0, -3.7], [12.6, 0, 11.2, 23.4, 0, 14.4], [3.9, 0, -77.6, 8.9, 0, -58.4]]
 walls = [b for b in boxes if b[1] < 0.6 and b[4] > 2.4]
 low = [b for b in boxes if b[1] < 0.6 and 0.3 < b[4] <= 2.4]
-out = [f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="60 -8 1104 1044" role="img" aria-labelledby="t d">
+out = [f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="60 -8 1720 1044" role="img" aria-labelledby="t d">
   <title id="t">Floor plan of the museum</title>
-  <desc id="d">Eight connected halls, Surfaces, Light, Motion, Sound, Matter, Objects, Workshop and Force, a dark wing with four liquids, a music room, a planetarium, a study and a listening room behind it, a court with water, a meadow, and a forecourt with a basin before the house whose three corridors lead to other worlds. Dots mark exhibits.</desc>
+  <desc id="d">Eight connected halls, Surfaces, Light, Motion, Sound, Matter, Objects, Workshop and Force, a dark wing with four liquids, a music room, a planetarium, a study and a listening room behind it, a nave with a long pool at the end, a court with water, a meadow, and a forecourt with a basin before the house whose three corridors lead to other worlds. Dots mark exhibits.</desc>
   <style>
     .sans {{ font-family: system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }}
     .hall {{ font-size: 21px; font-weight: 600; fill: #f3f0e8; }}
     .n {{ font-size: 18px; fill: #b9b4a8; }}
   </style>
-  <clipPath id="c"><rect x="60" y="-8" width="1104" height="1044" rx="20"/></clipPath>
+  <clipPath id="c"><rect x="60" y="-8" width="1720" height="1044" rx="20"/></clipPath>
   <g clip-path="url(#c)">
-  <path fill="#131211" d="M60 -8h1104v1044H60z"/>
-  <path d="M60 {Y(12.4):.0f}H1164V1040H60V{Y(12.4):.0f}z" fill="#1c2618"/>''']
+  <path fill="#131211" d="M60 -8h1720v1044H60z"/>
+  <path d="M60 {Y(12.4):.0f}H1780V1040H60V{Y(12.4):.0f}z" fill="#1c2618"/>''']
 out.append('  <g fill="#2a2723">' + "".join(rect(b) for b in floors) + '</g>')
 out.append('  <g fill="#2f7d80">' + "".join(rect(w) for w in waters) + '</g>')
 out.append('  <g fill="#57514a">' + "".join(rect(b) for b in low) + '</g>')
@@ -52,5 +52,6 @@ for name, a, b in HALLS:
     out.append(f'    <text class="hall" x="{X(z):.0f}" y="{Y(x):.0f}">{name}<tspan class="n" dx="9">{b-a}</tspan></text>')
 # Rooms without exhibits of their own.
 out.append(f'    <text class="hall" x="{X(-39.45):.0f}" y="{Y(-24.6):.0f}">Listening</text>')
+out.append(f'    <text class="hall" x="{X(-63.0):.0f}" y="{Y(1.6):.0f}">Nave</text>')
 out.append('  </g>\n  </g>\n</svg>')
 print("\n".join(out))

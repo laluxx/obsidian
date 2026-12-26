@@ -37,6 +37,11 @@ layout(set = LIGHTING_SET, binding = 0) uniform LightingUBO {
     vec4       skyVolumeMin;      // xyz=corner w=1 when bound
     vec4       skyVolumeSize;     // xyz=extent w=probe spacing
     vec4       skyShade;          // rgb=share of sky light removed (night); w=how far dream_sky replaces it
+#if SHADOW_CASCADES > 1
+    vec4       reflections;       // x=1 + levels of the last frame, blurred; 0 none. y=1 when glass tints the sun
+    vec4       annexMin;          // a second, coarser light volume inside or beside the first
+    vec4       annexSize;
+#endif
 } lighting;
 
 layout(set = LIGHTING_SET, binding = 1) uniform samplerCube irradianceMap;
@@ -47,3 +52,11 @@ layout(set = LIGHTING_SET, binding = 5) uniform sampler2DShadow shadowMap;
 layout(set = LIGHTING_SET, binding = 8) uniform sampler2D        shadowDepthMap;
 layout(set = LIGHTING_SET, binding = 9) uniform sampler3D        skyVisibility;
 layout(set = LIGHTING_SET, binding = 10) uniform sampler3D       skyBounce;
+#if SHADOW_CASCADES > 1
+layout(set = LIGHTING_SET, binding = 7)  uniform sampler2D       lastDepth;   // half size, the farther of each four
+layout(set = LIGHTING_SET, binding = 11) uniform sampler2D       lastScene;
+layout(set = LIGHTING_SET, binding = 12) uniform sampler2D       lastBlurred; // half size and down
+layout(set = LIGHTING_SET, binding = 13) uniform sampler2D       glassMap;    // rgb=what glass lets through, a=its depth
+layout(set = LIGHTING_SET, binding = 14) uniform sampler3D       annexVisibility;
+layout(set = LIGHTING_SET, binding = 15) uniform sampler3D       annexBounce;
+#endif
