@@ -33,6 +33,7 @@ typedef struct {
     float reach;    /* metres at which level starts to fall; 0 means 1 */
     float spread;   /* 0 a point, 1 all around, like wind; loops only */
     float reverb;   /* send level; negative for none, 0 means 1 */
+    bool wet;       /* made in the water: clear below the surface, faint above */
 } ObsVoiceDesc;
 
 /* Air between a sound and the ears: it arrives late and shifted in pitch by
@@ -45,15 +46,31 @@ ObsAir obs_spatial_air(void);
 typedef uint32_t ObsVoice;
 ObsVoice obs_voice_play(const float *mono, uint32_t frames,
                         const ObsVoiceDesc *desc);
+/* A sound without an end or a loop: `fill` writes the next `frames` samples at
+ * most OBS_VOICE_CHUNK at a time, on the audio thread, so it may not allocate,
+ * lock or log. `state` stays the caller's, and is in use until obs_voice_end. */
+#define OBS_VOICE_CHUNK 256u
+typedef void (*ObsVoiceFill)(void *state, float *mono, uint32_t frames);
+ObsVoice obs_voice_stream(ObsVoiceFill fill, void *state, const ObsVoiceDesc *desc);
+void obs_voice_end(ObsVoice voice); /* at once; `state` is free when it returns */
 void obs_voice_move(ObsVoice voice, const float position[3]);
 void obs_voice_set(ObsVoice voice, float gain, float pitch);
 void obs_voice_stop(ObsVoice voice); /* fades briefly */
 bool obs_voice_playing(ObsVoice voice);
 
+/* 0 with the ears in the air, 1 with them under water, where what is above comes
+ * dull and faint, what is below comes clear, and nothing has a direction: sound
+ * passes the head too fast. */
+void obs_spatial_set_immersed(float amount);
+
 /* Compare the parts by ear: headphones model and room on or off. */
 void obs_spatial_set_binaural(bool enabled);
 void obs_spatial_set_reverb(float level);
 void obs_spatial_set_volume(float level);
+/* How loud each band of what is heard is right now, from 40 Hz to 12 kHz in
+ * equal steps; it rises at once and falls slowly, for meters. */
+#define OBS_SPATIAL_BANDS 16
+void obs_spatial_bands(float levels[OBS_SPATIAL_BANDS]);
 
 /* Adds interleaved stereo. The device callback uses this; tests may too. */
 void obs_spatial_render(float *stereo, uint32_t frames);

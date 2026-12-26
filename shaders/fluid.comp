@@ -1,0 +1,319 @@
+#version 460
+/// fluid.comp — liquids as particles that carry their motion through a grid (APIC)
+// Jiang et al. 2015 on staggered faces: momentum to the grid, viscosity, a
+// pressure that leaves nothing compressed, and back. One stage per dispatch;
+// x runs over cells, particles or voxels and y over tanks.
+#extension GL_GOOGLE_include_directive : require
+#include "fluid_common.glsl"
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, rgba16f) uniform writeonly image3D density;
+struct Particle { vec4 at; vec4 v; vec4 c[3]; }; // cells, w = foam or heat; m/s; 1/s
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer Particles { Particle p[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Ints { int i[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Floats { float f[]; };
+layout(push_constant) uniform Push {
+    Tanks     tanks;
+    Particles parts;
+    Ints      grid;   // 8 whole-number fields, then the others
+    Ints      voxels;
+    Ints      heard;  // what the CPU reads back
+    int stage, turn;
+} pc;
+
+const int INIT = 0, CLEAR = 1, GATHER = 2, FACES = 3, VISCOUS = 4, SPARE = 5, SOLVE = 6, PROJECT = 7,
+          MOVE = 8, WIPE = 9, SPLAT = 10, BLUR_X = 11, BLUR_Y = 12, BLUR_Z = 13;
+// Whole-number fields: weight and momentum of each face, then cells.
+const int W = 0, M = 3, COUNT = 6, FIELDS = 7;
+// Numbers: velocity, two copies for viscosity, pressure, what does not add up.
+const int U = 7, B = 10, C = 13, P = 16, D = 17;
+const float FIXED = 65536.0, FULL = 8.0;
+
+int  t = int(gl_WorkGroupID.y);
+int  cellOf(ivec3 c) { return c.x + NX * (c.y + NY * c.z); }
+int  at(int field, int cell) { return (field * TANKS + t) * CELLS + cell; }
+float get(int field, int cell) { return intBitsToFloat(pc.grid.i[at(field, cell)]); }
+void put(int field, int cell, float v) { pc.grid.i[at(field, cell)] = floatBitsToInt(v); }
+bool inside(ivec3 c) { return all(greaterThan(c, ivec3(0))) && all(lessThan(c, ivec3(NX - 1, NY - 1, NZ - 1))); }
+bool inBall(ivec3 c) {
+    vec4 b = pc.tanks.tank[t].ball;
+    return b.w > 0.0 && distance(vec3(c) + 0.5, b.xyz) < b.w;
+}
+const int AIR = 0, WET = 1, SOLID = 2;
+int kind(ivec3 c) {
+    if (!inside(c) || inBall(c)) return SOLID;
+    return pc.grid.i[at(COUNT, cellOf(c))] > 0 ? WET : AIR;
+}
+ivec3 unit(int a) { return ivec3(a == 0, a == 1, a == 2); }
+vec3  faceShift(int a) { return vec3(0.5) - 0.5 * vec3(unit(a)); }
+float rand(uint n) {
+    n = (n ^ 61u) ^ (n >> 16u); n *= 9u; n ^= n >> 4u; n *= 0x27d4eb2du; n ^= n >> 15u;
+    return float(n >> 8u) / 16777216.0;
+}
+
+/// Particles
+
+void init(int i, Tank k) {
+    // A dam: twice as high as it will stand, on one side only.
+    int wide = (NX - 2) / 2, deep = NZ - 2, cell = i / 8;
+    ivec3 c = ivec3(cell % wide, cell / (wide * deep), (cell / wide) % deep) + 1;
+    vec3 off = (vec3(i & 1, (i >> 1) & 1, (i >> 2) & 1) + vec3(rand(uint(i) * 3u), rand(uint(i) * 3u + 1u), rand(uint(i) * 3u + 2u))) * 0.5;
+    pc.parts.p[t * MOST + i] = Particle(vec4(vec3(c) + off, 0.0), vec4(0.0), vec4[3](vec4(0.0), vec4(0.0), vec4(0.0)));
+}
+
+void gather(Particle q) {
+    atomicAdd(pc.grid.i[at(COUNT, cellOf(ivec3(q.at.xyz)))], 1);
+    for (int a = 0; a < 3; a++) {
+        vec3  g = q.at.xyz - faceShift(a);
+        ivec3 base = ivec3(floor(g));
+        vec3  f = g - vec3(base);
+        for (int k = 0; k < 8; k++) {
+            ivec3 o = ivec3(k & 1, (k >> 1) & 1, k >> 2);
+            vec3  s = mix(1.0 - f, f, vec3(o));
+            float w = s.x * s.y * s.z;
+            float v = q.v[a] + dot(q.c[a].xyz, (vec3(o) - f) * H);
+            int   n = cellOf(base + o);
+            atomicAdd(pc.grid.i[at(W + a, n)], int(w * FIXED));
+            atomicAdd(pc.grid.i[at(M + a, n)], int(w * v * FIXED));
+        }
+    }
+}
+
+void move(int i, Tank k) {
+    Particle q = pc.parts.p[t * MOST + i];
+    float dt = k.panel.w;
+    vec3  fresh = vec3(0.0);
+    for (int a = 0; a < 3; a++) {
+        vec3  g = q.at.xyz - faceShift(a);
+        ivec3 base = ivec3(floor(g));
+        vec3  f = g - vec3(base), slope = vec3(0.0);
+        float sum = 0.0, all_ = 0.0;
+        float value[8];
+        float weight[8];
+        for (int n = 0; n < 8; n++) {
+            ivec3 o = ivec3(n & 1, (n >> 1) & 1, n >> 2), c = base + o;
+            vec3  s = mix(1.0 - f, f, vec3(o));
+            bool  known = kind(c) == WET || kind(c - unit(a)) == WET;
+            weight[n] = known ? s.x * s.y * s.z : 0.0;
+            value[n] = known ? get(U + a, cellOf(c)) : 0.0;
+            sum += weight[n] * value[n];
+            all_ += weight[n];
+        }
+        if (all_ < 1e-4) { // on its own in the air
+            fresh[a] = q.v[a] + k.gravity[a] * dt;
+            q.c[a] = vec4(0.0);
+            continue;
+        }
+        fresh[a] = sum / all_;
+        for (int n = 0; n < 8; n++) {
+            ivec3 o = ivec3(n & 1, (n >> 1) & 1, n >> 2);
+            vec3  s = mix(1.0 - f, f, vec3(o)), d = vec3(o) * 2.0 - 1.0;
+            float v = weight[n] > 0.0 ? value[n] : fresh[a];
+            slope += v * vec3(d.x * s.y * s.z, s.x * d.y * s.z, s.x * s.y * d.z);
+        }
+        q.c[a] = vec4(slope / H * 0.985, 0.0);
+    }
+    float speed = length(fresh);
+    if (speed > 6.0) fresh *= 6.0 / speed;
+    q.v.xyz = fresh;
+    q.at.xyz += fresh * dt / H;
+    vec3 off = q.at.xyz - k.ball.xyz;
+    float d = length(off);
+    if (k.ball.w > 0.0 && d < k.ball.w && d > 1e-3) q.at.xyz = k.ball.xyz + off / d * k.ball.w;
+    const vec3 lo = vec3(1.02), hi = vec3(NX, NY, NZ) - 1.02;
+    q.v.xyz = mix(q.v.xyz, vec3(0.0), vec3(lessThan(q.at.xyz, lo)) + vec3(greaterThan(q.at.xyz, hi)));
+    q.at.xyz = clamp(q.at.xyz, lo, hi);
+    ivec3 c = ivec3(q.at.xyz);
+    bool  top = kind(c + ivec3(0, 1, 0)) == AIR;
+    if (int(k.absorb.w) == 2) {
+        // Heat: lost where it meets the air and glass, found again below.
+        float loss = top ? 0.40 : 0.05, gain = 0.55 * smoothstep(6.0, 1.0, q.at.y);
+        q.at.w = clamp(q.at.w + dt * (gain * (1.0 - q.at.w) - loss * q.at.w), 0.0, 1.0);
+    } else {
+        // Air beaten in where it is fast and near the surface.
+        float beaten = top ? smoothstep(1.1, 2.6, speed) * 7.0 : 0.0;
+        q.at.w = clamp(q.at.w * exp(-dt * 1.3) + beaten * dt, 0.0, 1.0);
+    }
+    // A pump takes some from the far corner to the spout.
+    uint seed_ = uint(i) * 7u + uint(k.count.w) * 7919u;
+    if (k.scatter.w > 0.0 && q.at.x > float(NX) * 0.72 && q.at.y < 7.0 && rand(seed_) < k.scatter.w) {
+        q.at.xyz = vec3(7.0, float(NY) - 4.0, 0.5 * float(NZ)) + (vec3(rand(seed_ + 1u), rand(seed_ + 2u), rand(seed_ + 3u)) - 0.5) * vec3(3.0, 2.0, 3.0);
+        q.v = vec4(0.5, -1.0, 0.0, 0.0);
+        q.c = vec4[3](vec4(0.0), vec4(0.0), vec4(0.0));
+        if (int(k.absorb.w) == 2) q.at.w = 1.0;
+    }
+    pc.parts.p[t * MOST + i] = q;
+}
+
+void splat(Particle q) {
+    vec3  g = q.at.xyz * 2.0 - 0.5;
+    ivec3 base = ivec3(floor(g));
+    vec3  f = g - vec3(base);
+    for (int k = 0; k < 8; k++) {
+        ivec3 o = ivec3(k & 1, (k >> 1) & 1, k >> 2);
+        vec3  s = mix(1.0 - f, f, vec3(o));
+        ivec3 c = clamp(base + o, ivec3(2), ivec3(VX, VY, VZ) - 3); // walls push it back in
+        int   n = t * VOXELS + c.x + VX * (c.y + VY * c.z), w = int(s.x * s.y * s.z * 1024.0);
+        atomicAdd(pc.voxels.i[n], w);
+        atomicAdd(pc.voxels.i[TANKS * VOXELS + n], int(float(w) * q.at.w));
+    }
+}
+
+/// Cells
+
+void faces(ivec3 c, int n, Tank k) {
+    int here = kind(c);
+    for (int a = 0; a < 3; a++) {
+        ivec3 u = unit(a);
+        int   there = any(lessThan(c - u, ivec3(0))) ? SOLID : kind(c - u);
+        int   w = pc.grid.i[at(W + a, n)];
+        float v = w > 0 ? float(pc.grid.i[at(M + a, n)]) / float(w) + k.gravity[a] * k.panel.w : 0.0;
+        if (here == SOLID || there == SOLID) v = inBall(c) || inBall(c - u) ? k.ball_v[a] : 0.0;
+        put(U + a, n, v);
+    }
+    // For the ball, and for whoever listens.
+    if (here != SOLID) {
+        vec3  v = vec3(get(U, n), get(U + 1, n), get(U + 2, n)) - k.gravity.xyz * k.panel.w;
+        int   r = t * 8;
+        if (here == WET) {
+            atomicAdd(pc.heard.i[r + 5], 1);
+            atomicAdd(pc.heard.i[r + 6], int(min(length(v), 6.0) * 100.0));
+        }
+        float d = distance(vec3(c) + 0.5, k.ball.xyz);
+        if (k.ball.w > 0.0 && d < k.ball.w + 1.6) {
+            atomicAdd(pc.heard.i[r + 3], here == WET ? 1 : 0);
+            atomicAdd(pc.heard.i[r + 4], 1);
+            if (here == WET)
+                for (int a = 0; a < 3; a++) atomicAdd(pc.heard.i[r + a], int(v[a] * 1000.0));
+        }
+    }
+}
+
+// Implicit, by Jacobi: U is what was, B and C take turns, the last lands in U.
+void viscous(ivec3 c, int n, Tank k) {
+    int last = 8;
+    int from = pc.turn == 0 ? U : (pc.turn & 1) == 1 ? B : C;
+    int to = pc.turn == last ? U : (pc.turn & 1) == 0 ? B : C;
+    float a_ = k.gravity.w * k.panel.w / (H * H);
+    bool  still = a_ < 1e-3 || !inside(c);
+    int   here = kind(c);
+    for (int a = 0; a < 3; a++) {
+        float v = get(U + a, n);
+        ivec3 u = unit(a);
+        if (!still) {
+            int there = kind(c - u);
+            if (here != SOLID && there != SOLID && (here == WET || there == WET)) {
+                float sum = v, all_ = 1.0;
+                for (int s = 0; s < 6; s++) {
+                    ivec3 o = unit(s / 2) * ((s & 1) * 2 - 1), m = c + o;
+                    int   x = kind(m), y = any(lessThan(m - u, ivec3(0))) ? SOLID : kind(m - u);
+                    if (x == AIR && y == AIR) continue; // nothing rubs on air
+                    all_ += a_;
+                    if (x == SOLID && y == SOLID) continue; // and it sticks to walls
+                    sum += a_ * get(from + a, cellOf(m));
+                }
+                v = sum / all_;
+            }
+        }
+        put(to + a, n, v);
+    }
+}
+
+void spare(ivec3 c, int n, Tank k) {
+    if (kind(c) != WET) { put(P, n, 0.0); put(D, n, 0.0); return; }
+    float d = 0.0;
+    for (int a = 0; a < 3; a++) d += get(U + a, cellOf(c + unit(a))) - get(U + a, n);
+    // Too many here: let them spread; too few, deep inside: close up. Without
+    // the one volume is lost step by step, without the other it grows.
+    float crowd = float(pc.grid.i[at(COUNT, n)]) / FULL - 1.0;
+    bool  deep = true;
+    for (int s = 0; s < 6; s++) deep = deep && kind(c + unit(s / 2) * ((s & 1) * 2 - 1)) != AIR;
+    crowd = deep ? max(crowd, -0.6) : max(crowd - 0.35, 0.0);
+    d -= min(crowd, 1.5) * 0.10 * H / k.panel.w;
+    put(D, n, d);
+    put(P, n, get(P, n) * 0.92);
+}
+
+void solve(ivec3 c, int n) {
+    if (((c.x + c.y + c.z) & 1) != pc.turn || kind(c) != WET) return;
+    float sum = 0.0, open = 0.0;
+    for (int s = 0; s < 6; s++) {
+        ivec3 m = c + unit(s / 2) * ((s & 1) * 2 - 1);
+        int   x = kind(m);
+        if (x == SOLID) continue;
+        open += 1.0;
+        if (x == WET) sum += get(P, cellOf(m));
+    }
+    if (open > 0.0) put(P, n, mix(get(P, n), (sum - get(D, n)) / open, 1.72));
+}
+
+void project_(ivec3 c, int n) {
+    int here = kind(c);
+    if (here == SOLID) return;
+    for (int a = 0; a < 3; a++) {
+        ivec3 m = c - unit(a);
+        int   there = kind(m);
+        if (there == SOLID || (here != WET && there != WET)) continue;
+        float p = here == WET ? get(P, n) : 0.0, q = there == WET ? get(P, cellOf(m)) : 0.0;
+        put(U + a, n, get(U + a, n) - (p - q));
+    }
+}
+
+/// Voxels
+
+ivec3 voxelAt(int i) { return ivec3(i % VX, (i / VX) % VY, i / (VX * VY)); }
+void blur(int i, ivec3 along, int from, int to) {
+    const float w[4] = float[4](0.30, 0.225, 0.095, 0.03);
+    ivec3 c = voxelAt(i);
+    vec2  sum = vec2(0.0);
+    for (int k = -3; k <= 3; k++) {
+        ivec3 m = clamp(c + along * k, ivec3(2), ivec3(VX, VY, VZ) - 3);
+        int   n = t * VOXELS + m.x + VX * (m.y + VY * m.z);
+        vec2  v = from == 0 ? vec2(pc.voxels.i[n], pc.voxels.i[TANKS * VOXELS + n]) / 1024.0
+                            : vec2(intBitsToFloat(pc.voxels.i[from * TANKS * VOXELS + n]),
+                                   intBitsToFloat(pc.voxels.i[(from + 1) * TANKS * VOXELS + n]));
+        sum += v * w[abs(k)];
+    }
+    if (to < 0) {
+        imageStore(density, c + ivec3(0, 0, t * VZ), vec4(sum.x, sum.y / max(sum.x, 1e-3), 0.0, 0.0));
+        return;
+    }
+    int n = t * VOXELS + i;
+    pc.voxels.i[to * TANKS * VOXELS + n] = floatBitsToInt(sum.x);
+    pc.voxels.i[(to + 1) * TANKS * VOXELS + n] = floatBitsToInt(sum.y);
+}
+
+/// Shader entry
+void main() {
+    Tank k = pc.tanks.tank[t];
+    int  i = int(gl_GlobalInvocationID.x), stage = pc.stage;
+    if (k.count.z == 0) return;
+    if (stage == INIT || stage == GATHER || stage == MOVE || stage == SPLAT) {
+        if (i >= k.count.x || (stage == INIT && k.count.y == 0)) return;
+        if (stage == INIT) init(i, k);
+        else if (stage == GATHER) gather(pc.parts.p[t * MOST + i]);
+        else if (stage == MOVE) move(i, k);
+        else splat(pc.parts.p[t * MOST + i]);
+        return;
+    }
+    if (stage >= WIPE) {
+        if (i >= VOXELS) return;
+        if (stage == WIPE) {
+            pc.voxels.i[t * VOXELS + i] = 0;
+            pc.voxels.i[(TANKS + t) * VOXELS + i] = 0;
+        } else if (stage == BLUR_X) blur(i, ivec3(1, 0, 0), 0, 2);
+        else if (stage == BLUR_Y) blur(i, ivec3(0, 1, 0), 2, 4);
+        else blur(i, ivec3(0, 0, 1), 4, -1);
+        return;
+    }
+    if (i >= CELLS) return;
+    ivec3 c = ivec3(i % NX, (i / NX) % NY, i / (NX * NY));
+    if (stage == CLEAR) {
+        for (int f = 0; f < FIELDS; f++) pc.grid.i[at(f, i)] = 0;
+        if (k.count.y != 0) put(P, i, 0.0);
+    }
+    else if (stage == FACES) faces(c, i, k);
+    else if (stage == VISCOUS) viscous(c, i, k);
+    else if (stage == SPARE) spare(c, i, k);
+    else if (stage == SOLVE) solve(c, i);
+    else if (stage == PROJECT) project_(c, i);
+}

@@ -51,11 +51,33 @@ uint32_t obs_foley_landings(const ObsBody *things, const float *speeds, uint32_t
 void obs_foley_bar_modes(const ObsMatter *matter, float hz, ObsMode modes[OBS_BAR_MODES]);
 uint32_t obs_foley_bar(const ObsMatter *matter, float hz, float force,
                        ObsFoleySeed *seed, float *mono);
+/* A string plucked near its end; it loses its brightness first. */
+uint32_t obs_foley_string(float hz, float force, ObsFoleySeed *seed, float *mono);
+/* An open organ pipe, spoken to for so long: it chiffs, stands, and breathes out. */
+uint32_t obs_foley_pipe(float hz, float seconds, ObsFoleySeed *seed, float *mono);
+/* One beat of a clock in a wooden case. */
+uint32_t obs_foley_tick(bool tock, ObsFoleySeed *seed, float *mono);
 uint32_t obs_foley_button(bool down, ObsFoleySeed *seed, float *mono);
 /* A soft chord that rises and fades, for changes of light and mood. */
 uint32_t obs_foley_swell(float hz, float seconds, ObsFoleySeed *seed,
                          float *mono);
 uint32_t obs_foley_bird(ObsFoleySeed *seed, float *mono);
+/* Things heard from far away, or not quite placed. */
+uint32_t obs_foley_gull(ObsFoleySeed *seed, float *mono);
+uint32_t obs_foley_owl(ObsFoleySeed *seed, float *mono);
+/* A cast bell: its hum, prime, minor third, fifth and octave, over `hz`. */
+uint32_t obs_foley_bell(float hz, ObsFoleySeed *seed, float *mono);
+/* Long pipes, or something larger, leaning on their brackets. */
+uint32_t obs_foley_groan(float hz, ObsFoleySeed *seed, float *mono);
+/* Dry timber giving way by a hair. */
+uint32_t obs_foley_creak(ObsFoleySeed *seed, float *mono);
+/* near: 0 beyond the horizon .. 1 overhead. */
+uint32_t obs_foley_thunder(float near, ObsFoleySeed *seed, float *mono);
+/* A rim of glass that starts to sing and stops again. */
+uint32_t obs_foley_shimmer(float hz, ObsFoleySeed *seed, float *mono);
+/* Passing over into another place: air rushes in, and where it opens stands a
+ * chord of that place. */
+uint32_t obs_foley_passage(const float *hz, uint32_t count, ObsFoleySeed *seed, float *mono);
 /* Air torn by something `size` metres wide thrown at a speed in m/s. */
 uint32_t obs_foley_flight(float speed, float size, const ObsAir *air,
                           ObsFoleySeed *seed, float *mono);
@@ -64,6 +86,8 @@ uint32_t obs_foley_flight(float speed, float size, const ObsAir *air,
 void obs_foley_wind(ObsFoleySeed seed, float *mono, uint32_t frames);
 void obs_foley_crickets(ObsFoleySeed seed, float *mono, uint32_t frames);
 void obs_foley_flame(ObsFoleySeed seed, float *mono, uint32_t frames);
+/* Waves on sand, two in a loop, each with its hiss running back. */
+void obs_foley_shore(ObsFoleySeed seed, float *mono, uint32_t frames);
 void obs_foley_room(ObsFoleySeed seed, float *mono, uint32_t frames);
 /* A V8 idling at some 700 turns a minute; raise the pitch to rev it. */
 void obs_foley_engine(ObsFoleySeed seed, float *mono, uint32_t frames);

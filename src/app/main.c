@@ -3568,6 +3568,8 @@ static int run_headless_raw(const char *path, const char *eval_source,
         const char *label;
       } const expected[] = {
           {"global", "g", "editor-start-grab-command", "global translate"},
+          {"global", "G", "editor-grab-selection-command", "selection translate"},
+          {"global", "C", "editor-toggle-collider-command", "fitting collider"},
           {"global", "r", "editor-start-rotate-command", "global rotate"},
           {"global", "a", "editor-open-add-menu-command", "Add Menu"},
           {"global", "A", "editor-open-animation-command", "animation editor"},

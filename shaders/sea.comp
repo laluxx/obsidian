@@ -1,0 +1,88 @@
+#version 460
+/// sea.comp — a wind sea from its spectrum, by Fourier transform every frame
+#extension GL_EXT_buffer_reference : require
+#define N 256
+layout(local_size_x = N) in;
+
+layout(set = 0, binding = 0, rgba16f) uniform writeonly image2DArray waves;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2DArray slopes;
+
+struct Seed { vec2 a, b; vec2 k; float rate, pad; }; // two mirrored waves, 1/m, 1/s
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Seeds { Seed seed[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer Work { vec4 pair[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Foam { float foam[]; };
+layout(push_constant) uniform SeaPush {
+    Seeds seeds;
+    Work  work;
+    Foam  foam;
+    int   stage; // 0 spectrum, 1 rows, 2 columns, 3 pictures
+    float time, dt, chop;
+} pc;
+
+shared vec4 line0[N], line1[N];
+
+vec2 mul(vec2 a, vec2 b) { return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
+vec2 turn(vec2 a) { return vec2(-a.y, a.x); } // times i
+uint slot(uint cascade, uint y, uint x, uint half_) { return (((cascade * N + y) * N + x) << 1) + half_; }
+
+void transform() { // inverse, in place
+    uint i = gl_LocalInvocationID.x;
+    for (uint half_ = 1u; half_ < N; half_ <<= 1) {
+        uint k = i & (half_ - 1u);
+        if (i < N / 2) {
+            uint b = (i / half_) * half_ * 2u + k, c = b + half_;
+            float a = 3.14159265 * float(k) / float(half_);
+            vec2  w = vec2(cos(a), sin(a));
+            vec4  p = line0[b], q = line0[c], r = line1[b], s = line1[c];
+            q = vec4(mul(q.xy, w), mul(q.zw, w));
+            s = vec4(mul(s.xy, w), mul(s.zw, w));
+            line0[b] = p + q; line0[c] = p - q;
+            line1[b] = r + s; line1[c] = r - s;
+        }
+        barrier();
+    }
+}
+
+/// Shader entry
+void main() {
+    uint x = gl_LocalInvocationID.x, y = gl_WorkGroupID.x, c = gl_WorkGroupID.y;
+    if (pc.stage == 0) {
+        Seed  s = pc.seeds.seed[(c * N + y) * N + x];
+        float t = s.rate * pc.time;
+        vec2  e = vec2(cos(t), sin(t));
+        vec2  h = mul(s.a, e) + mul(s.b, vec2(e.x, -e.y));
+        float k = max(length(s.k), 1e-6);
+        vec2  d = s.k / k;
+        vec2  ih = turn(h);
+        // Eight real fields as four complex ones.
+        vec2 dx = ih * d.x * pc.chop, dz = ih * d.y * pc.chop;
+        vec2 sx = ih * s.k.x, sz = ih * s.k.y;
+        vec2 xx = turn(dx) * s.k.x, zz = turn(dz) * s.k.y, xz = turn(dx) * s.k.y;
+        pc.work.pair[slot(c, y, x, 0)] = vec4(dx + turn(dz), h + turn(xz));
+        pc.work.pair[slot(c, y, x, 1)] = vec4(sx + turn(sz), xx + turn(zz));
+        return;
+    }
+    if (pc.stage == 1 || pc.stage == 2) {
+        bool rows = pc.stage == 1;
+        uint r = bitfieldReverse(x) >> 24;
+        line0[r] = pc.work.pair[rows ? slot(c, y, x, 0) : slot(c, x, y, 0)];
+        line1[r] = pc.work.pair[rows ? slot(c, y, x, 1) : slot(c, x, y, 1)];
+        barrier();
+        transform();
+        pc.work.pair[rows ? slot(c, y, x, 0) : slot(c, x, y, 0)] = line0[x];
+        pc.work.pair[rows ? slot(c, y, x, 1) : slot(c, x, y, 1)] = line1[x];
+        return;
+    }
+    // Wave numbers run from -N/2: undo that shift.
+    float sign_ = ((x + y) & 1u) == 0u ? 1.0 : -1.0;
+    vec4  a = pc.work.pair[slot(c, y, x, 0)] * sign_, b = pc.work.pair[slot(c, y, x, 1)] * sign_;
+    // Where the surface folds over itself it breaks, and the foam stays a while.
+    float fold = (1.0 + b.z) * (1.0 + b.w) - a.w * a.w;
+    uint  at = (c * N + y) * N + x;
+    float foam = pc.foam.foam[at];
+    foam = max(foam * exp(-pc.dt * 0.55), clamp((0.62 - fold) * 1.6, 0.0, 1.0));
+    pc.foam.foam[at] = foam;
+    imageStore(waves, ivec3(x, y, c), vec4(a.x, a.z, a.y, foam));
+    vec2 slope = b.xy / max(vec2(1.0) + b.zw, vec2(0.35)); // over ground that moved too
+    imageStore(slopes, ivec3(x, y, c), vec4(slope, fold, dot(slope, slope)));
+}

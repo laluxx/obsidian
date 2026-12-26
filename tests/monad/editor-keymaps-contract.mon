@@ -22,6 +22,8 @@ module Tests.Obsidian.EditorKeymaps
 ;; The headless engine fixture checks that the live keymap image matches them.
 define global-command-for-key :: String -> String
   "g" -> "editor-start-grab-command"
+  "G" -> "editor-grab-selection-command"
+  "C" -> "editor-toggle-collider-command"
   "r" -> "editor-start-rotate-command"
   "q" -> "gizmo-mode-rotate-command"
   "f" -> "editor-frame-selected-command"
@@ -116,6 +118,8 @@ define add-menu-previous-index :: Int -> Int
 
 tests
   assert-eq (global-command-for-key "g") "editor-start-grab-command" "Top-level g begins a Monad-owned transform"
+  assert-eq (global-command-for-key "G") "editor-grab-selection-command" "Top-level G moves the selection, wherever the pointer is"
+  assert-eq (global-command-for-key "C") "editor-toggle-collider-command" "Top-level C toggles a collider that fits"
   assert-eq (global-command-for-key "r") "editor-start-rotate-command" "Top-level r starts the rotate transform"
   assert-eq (global-command-for-key "q") "gizmo-mode-rotate-command" "q selects the rotation gizmo"
   assert-eq (global-command-for-key "f") "editor-frame-selected-command" "Top-level f frames the active scene selection"

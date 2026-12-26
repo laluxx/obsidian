@@ -23,7 +23,8 @@ typedef struct {
   uint32_t nx, nz;
   uint32_t patches_x, patches_z;
   float blade_height, blade_width;
-  float time, _pad[3];
+  float time;
+  uint32_t colors[3]; /* foot, middle, tip; square roots, eight bits each */
   float wind[4];    /* direction x, z; strength */
   float visitor[4]; /* xyz, radius */
 } GrassPush;
@@ -67,6 +68,13 @@ bool obs_grass_set_field(VulkanContext *ctx, const ObsGrassField *field) {
       (uint32_t)((float)(field->nz - 1) * field->cell / PATCH_SIZE);
   s_push.blade_height = field->blade_height;
   s_push.blade_width = field->blade_width;
+  const float *colors[3] = {field->foot, field->middle, field->tip};
+  for (int i = 0; i < 3; ++i) {
+    s_push.colors[i] = 0;
+    for (int k = 0; k < 3; ++k)
+      s_push.colors[i] |= (uint32_t)lroundf(255.0f * sqrtf(fminf(fmaxf(colors[i][k], 0.0f), 1.0f)))
+                          << (8 * k);
+  }
   return true;
 }
 

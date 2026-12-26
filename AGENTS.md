@@ -47,9 +47,10 @@ Cross-thread work uses a bounded mailbox/request identity, not calls into the mu
 ## Important Files
 
 - `Makefile`: engine, libraries, tests, generated shader/font headers, and optional tools.
-- `README.md`: overview and quick start, with drawings in `.github/assets/` (`tools/readme-plan.py` redraws the floor plan). `docs/MANUAL.org`: dependencies, keys, editor, Monad and test details.
+- `README.md`: overview and quick start, with drawings in `.github/assets/` (`tools/readme-plan.py` redraws the floor plan, `tools/readme-art.py` the hero, worlds, water and sound). `docs/MANUAL.org`: dependencies, keys, editor, Monad and test details.
 - `src/app/main.c`, `src/platform/window.c`: sample entry and event/frame checkpoints.
 - `src/monad/runtime.c`, `bindings.c`, `publication_queue.[ch]`, `publication_metrics.[ch]`, `semantic_preflight.[ch]`, `live_binding_txn.[ch]`: runtime lifecycle, host boundary, queued requests, timing, advisory checks, and publication-scoped callback effects.
+- `src/physics/{pool,buoyancy,surf,spray}.[ch]`, `src/graphics/{water,fluid}.[ch]`, `src/audio/liquid.[ch]`: water and other liquids as simulation, picture and sound; `src/app/museum_{water,fluids,worlds,rain}.[ch]`: where the museum uses them. `src/app/museum_{tour,lights,rooms}.[ch]`: the nine places, every lamp, and each room's name and air. `src/app/museum_{north,ambience,storm}.[ch]` with `src/audio/air.[ch]`: listening room and roof, what each place sounds like, lightning. `src/app/museum_{suite,glow,chess,bench,fox}.[ch]` with `chess.[ch]` and `optics.[ch]`: the music room, planetarium, study, light world and the things to play with. `src/physics/collider.[ch]`: which simple shape a mesh is.
 - `tests/build-contract.py`: build-plan and link-input checks; `tests/run_monad.sh` and `tests/run_frame_monad.sh`: real-host runner contracts.
 - `docs/ARCHITECTURE.org`, `docs/EMBEDDING.org`, `docs/HOTRELOAD.org`, `docs/TESTING.org`, `BUILD-PROBLEMS.org`: ownership, runtime boundaries, validation requirements, and known issues.
 

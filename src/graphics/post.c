@@ -29,7 +29,8 @@ typedef struct { float right[4], up[4], forward[4], eye[4], depth[2], radius, de
 typedef struct { float sun[4], haze[4], depth[2]; } CompositePush;
 typedef struct { float depth_a, depth_b, focus, coc_scale, max_radius; } DofPush;
 typedef struct { int32_t up, first; float spread; } BloomPush;
-typedef struct { float exposure, bloom, vignette, grain; int32_t curve; float seed, saturation, outline; } TonemapPush;
+typedef struct { float exposure, bloom, vignette, grain; int32_t curve; float seed, saturation, outline, dark[4], bright[4]; } TonemapPush;
+_Static_assert(sizeof(TonemapPush) == 64, "agrees with post_tonemap.frag");
 #define PUSH_BYTES 80u
 _Static_assert(sizeof(AirPush) == PUSH_BYTES, "the push range fits every pass");
 
@@ -748,6 +749,10 @@ void obs_post_record(VulkanContext *ctx, ObsWindow *w, VkCommandBuffer cmd,
                             .curve = postSettings.curve,
                             .seed = (float)(s_frame++ & 63u),
                             .saturation = postSettings.saturation,
+                            .dark = {postSettings.dark[0], postSettings.dark[1],
+                                     postSettings.dark[2], postSettings.toning},
+                            .bright = {postSettings.bright[0], postSettings.bright[1],
+                                       postSettings.bright[2], postSettings.paint},
                             .outline =
                                 outline ? fmaxf(1.5f, (float)w->swapChainExtent
                                                               .height /

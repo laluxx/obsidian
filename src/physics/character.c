@@ -39,7 +39,8 @@ struct ObsCharacter {
     float accumulator;
     float coyote, jump_queued;
     float speed;
-    bool jump_was_held, grounded, crouched, jumping;
+    bool jump_was_held, grounded, crouched, jumping, swimming;
+    float water;        /* height of its surface */
     ObsSurface surface;
 
     /* view response */
@@ -109,6 +110,69 @@ static void update_crouch(ObsCharacter *c, JPH_PhysicsSystem *system,
         c->crouched = wanted;
 }
 
+/// Water
+
+#define FLOAT_DEPTH 1.42f /* of the feet, when only the head looks out */
+
+/* True when the tick was a swimmer's; walking takes over in the shallows. */
+static bool swim(ObsCharacter *c, const ObsCharacterInput *input) {
+    const ObsCharacterTuning *t = &c->tuning;
+    const float deep = c->water - c->current[1];
+    if (c->jumping && c->velocity[1] > 0.0f) {
+        c->swimming = false; /* on the way out */
+        return false;
+    }
+    /* Leaving takes a little less water than entering, so it never flickers. */
+    c->swimming = deep > (c->swimming ? 1.12f : 1.28f);
+    if (!c->swimming) {
+        /* Legs find it heavy going long before that. */
+        if (deep > 0.05f && c->grounded) {
+            const float slow = 1.0f - fminf(deep / 1.3f, 1.0f) * 0.045f;
+            c->velocity[0] *= slow;
+            c->velocity[2] *= slow;
+        }
+        return false;
+    }
+    const float top = t->swim_speed > 0.0f ? t->swim_speed : 1.9f;
+    const float speed = input->sprint ? top * 1.7f : top;
+    float strafe = input->move[0], forward = input->move[1];
+    const float length = hypotf(strafe, forward);
+    if (length > 1.0f) {
+        strafe /= length;
+        forward /= length;
+    }
+    const float cy = cosf(input->yaw), sy = sinf(input->yaw);
+    /* At the surface a glance down does not make one dive. */
+    const bool afloat = deep < FLOAT_DEPTH + 0.12f;
+    const bool level = afloat && input->pitch > -0.55f;
+    const float cp = level ? 1.0f : cosf(input->pitch);
+    const float sp = level ? 0.0f : sinf(input->pitch);
+    const float wish[3] = {
+        (cy * forward * cp - sy * strafe) * speed,
+        forward * sp * speed + (input->jump ? speed : 0.0f) -
+            (input->crouch ? speed : 0.0f),
+        (sy * forward * cp + cy * strafe) * speed};
+    const float drag = 1.0f - expf(-3.2f * TICK);
+    for (int i = 0; i < 3; ++i) c->velocity[i] += (wish[i] - c->velocity[i]) * drag;
+    /* Lungs are a float: gently up, and to rest with the eyes above water. */
+    const float above = FLOAT_DEPTH - deep;
+    if (above < 0.0f)
+        c->velocity[1] += fminf(-above * 6.0f, 1.0f) * 1.1f * TICK;
+    else
+        c->velocity[1] += (-above * 30.0f - 5.0f * c->velocity[1]) * TICK;
+    /* Pushing against a wall, arms and a kick lift one over its edge. */
+    if (input->jump && !c->jump_was_held && afloat) {
+        const bool wall = length > 0.3f && c->speed < 0.35f * top;
+        c->velocity[1] = sqrtf(2.0f * t->gravity * (wall ? FLOAT_DEPTH + 0.35f : 0.35f));
+        c->swimming = false;
+        c->jumping = true;
+        push_event(c, OBS_CHARACTER_JUMP, 0.4f);
+    }
+    c->jump_was_held = input->jump;
+    c->jump_queued = c->coyote = 0.0f;
+    return true;
+}
+
 /// Simulation
 
 static void tick_gait(ObsCharacter *c, float distance) {
@@ -159,12 +223,14 @@ static void tick(ObsCharacter *c, JPH_PhysicsSystem *system,
         c->coyote = t->coyote_time;
     }
 
+    const bool swimming = swim(c, input);
     float strafe = input->move[0], forward = input->move[1];
     const float length = hypotf(strafe, forward);
     if (length > 1.0f) {
         strafe /= length;
         forward /= length;
     }
+    if (!swimming) {
     const float speed = c->crouched                        ? t->crouch_speed
                         : input->sprint && forward > 0.1f ? t->sprint_speed
                                                           : t->walk_speed;
@@ -206,15 +272,17 @@ static void tick(ObsCharacter *c, JPH_PhysicsSystem *system,
                                -40.0f);
     }
 
+    }
+
     JPH_Vec3 velocity = {c->velocity[0], c->velocity[1], c->velocity[2]};
-    if (!c->grounded) {
+    if (!c->grounded && !swimming) {
         const JPH_Vec3 desired = velocity;
         JPH_CharacterVirtual_CancelVelocityTowardsSteepSlopes(c->body, &desired,
                                                               &velocity);
     }
     JPH_CharacterVirtual_SetLinearVelocity(c->body, &velocity);
     const JPH_ExtendedUpdateSettings step = {
-        .stickToFloorStepDown = {0.0f, -t->step_height, 0.0f},
+        .stickToFloorStepDown = {0.0f, swimming ? 0.0f : -t->step_height, 0.0f},
         .walkStairsStepUp = {0.0f, t->step_height, 0.0f},
         /* Enough to land on the tread even when it is met at an angle; the
          * view absorbs the extra distance below. */
@@ -254,7 +322,7 @@ static void tick(ObsCharacter *c, JPH_PhysicsSystem *system,
 
     const bool was_grounded = c->grounded;
     const float impact = -c->velocity[1];
-    c->grounded = on_ground(c) && !(c->jumping && c->velocity[1] > 0.0f);
+    c->grounded = !swimming && on_ground(c) && !(c->jumping && c->velocity[1] > 0.0f);
     if (c->grounded) {
         read_surface(c);
         c->jumping = false;
@@ -332,6 +400,7 @@ ObsCharacter *obs_character_create(const float feet[3],
     }
     c->eye_height = c->tuning.stand_height - EYE_BELOW_TOP;
     obs_character_teleport(c, feet);
+    c->water = -INFINITY;
     return c;
 }
 
@@ -341,6 +410,16 @@ void obs_character_destroy(ObsCharacter *c) {
     if (c->stand_shape) JPH_Shape_Destroy(c->stand_shape);
     if (c->crouch_shape) JPH_Shape_Destroy(c->crouch_shape);
     free(c);
+}
+
+void obs_character_tune(ObsCharacter *c, const ObsCharacterTuning *tuning) {
+    if (!c || !tuning) return;
+    ObsCharacterTuning t = *tuning;
+    t.radius = c->tuning.radius;
+    t.stand_height = c->tuning.stand_height;
+    t.crouch_height = c->tuning.crouch_height;
+    t.max_slope = c->tuning.max_slope;
+    c->tuning = t;
 }
 
 void obs_character_teleport(ObsCharacter *c, const float feet[3]) {
@@ -374,6 +453,23 @@ void obs_character_update(ObsCharacter *c, const ObsCharacterInput *input,
     }
 }
 
+void obs_character_shift(ObsCharacter *c, const float delta[3]) {
+    JPH_PhysicsSystem *system = physics_internal_system();
+    if (!c || !system || !delta) return;
+    for (int i = 0; i < 3; ++i) {
+        c->previous[i] += delta[i];
+        c->current[i] += delta[i];
+    }
+    const JPH_RVec3 position = {c->current[0], c->current[1], c->current[2]};
+    JPH_CharacterVirtual_SetPosition(c->body, &position);
+    JPH_CharacterVirtual_RefreshContacts(c->body, OBS_PHYSICS_LAYER_MOVING,
+                                         system, NULL, NULL);
+}
+
+void obs_character_set_water(ObsCharacter *c, float surface) {
+    if (c) c->water = surface;
+}
+
 void obs_character_view(const ObsCharacter *c, ObsCharacterView *out) {
     if (!c || !out) return;
     const float alpha = c->accumulator / TICK;
@@ -396,6 +492,7 @@ void obs_character_view(const ObsCharacter *c, ObsCharacterView *out) {
     out->eye_height = c->eye_height;
     out->grounded = c->grounded;
     out->crouched = c->crouched;
+    out->swimming = c->swimming;
     out->surface = c->surface;
 }
 

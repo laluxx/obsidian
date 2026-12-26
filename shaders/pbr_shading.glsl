@@ -66,6 +66,29 @@ void lightContrib(
     outSpecular += (D * G * F) / max(4.0 * NdotV * NdotL, 1e-3) * rad;
 }
 
+/// Sky
+// What comes from the sky, sharp or blurred: the photograph, or in a world that
+// has none (DREAM_WORLD, skyShade.w) the painted one.
+vec3 skyDiffuse(vec3 n) {
+    vec3 e = texture(irradianceMap, vec3(n.x, -n.y, n.z)).rgb; // Y flipped as Vulkan wants it
+#ifdef DREAM_WORLD
+    if (lighting.skyShade.w > 0.0)
+        e = mix(e, dreamGlow(n, normalize(-lighting.sun.direction.xyz)), lighting.skyShade.w);
+#endif
+    return e;
+}
+vec3 skyAlong(vec3 r, float roughness) {
+    vec3 e = textureLod(prefilterMap, vec3(r.x, -r.y, r.z), roughness * IBL_MAX_LOD).rgb;
+#ifdef DREAM_WORLD
+    if (lighting.skyShade.w > 0.0) {
+        vec3 L = normalize(-lighting.sun.direction.xyz);
+        vec3 d = roughness < 0.45 ? mix(dreamSky(r, L, 0.0), dreamGlow(r, L), max(roughness / 0.45, r.y < 0.0 ? 1.0 : 0.0)) : dreamGlow(r, L);
+        e = mix(e, d, lighting.skyShade.w);
+    }
+#endif
+    return e;
+}
+
 /// IBL
 void iblAmbient(
     vec3 N, vec3 V, vec3 albedo, float metallic, float roughness,
@@ -75,15 +98,12 @@ void iblAmbient(
     vec3 F  = F_SchlickRoughness(max(dot(N, V), 0.0), F0, roughness);
     vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);
 
-    // Cubemaps are sampled with Y flipped to match Vulkan's clip-space convention
-    vec3 sampleN = vec3(N.x, -N.y, N.z);
     outDiffuse  += kD * albedo * ao *
-                   (texture(irradianceMap, sampleN).rgb * sky.diffuse +
+                   (skyDiffuse(N) * sky.diffuse +
                     sky.bounce * (1.0 - sky.diffuse));
 
     vec3 R       = reflect(-V, N);
-    vec3 sampleR = vec3(R.x, -R.y, R.z);
-    vec3 prefilteredColor = textureLod(prefilterMap, sampleR, roughness * IBL_MAX_LOD).rgb;
+    vec3 prefilteredColor = skyAlong(R, roughness);
     vec2 brdf         = texture(brdfLUT, vec2(max(dot(N, V), 0.0), roughness)).rg;
 
     // Reduce specular contribution when the reflection vector points toward a shadow.
@@ -153,8 +173,7 @@ vec3 getTransmittedColor(
         // Off-screen: sample the prefiltered environment instead.
         // view transpose == view inverse for orthonormal matrices.
         vec3 worldR = transpose(mat3(ubo.view)) * viewR;
-        worldR.y   *= -1.0;
-        return textureLod(prefilterMap, worldR, roughness * IBL_MAX_LOD).rgb;
+        return skyAlong(worldR, roughness);
     }
 }
 #endif
@@ -171,6 +190,30 @@ struct Surface {
     vec3  attenuationColor;
     float attenuationDistance;
 };
+
+/// Brush
+#ifdef DREAM_WORLD
+// Light laid on in three washes with an uneven edge, violet where it is missing,
+// and a rim where the sky gets round things. `lit` is what the materials say.
+vec3 brushed(Surface s, vec3 V, float vis, vec3 lit) {
+    vec3  L = normalize(-lighting.sun.direction.xyz), n = abs(s.Ng);
+    vec2  at = n.y > max(n.x, n.z) ? s.position.xz : n.x > n.z ? s.position.zy : s.position.xy;
+    float hand = dreamNoise(at * vec2(2.1, 5.5)) * 0.6 + dreamNoise(at * vec2(9.0, 23.0)) * 0.4 - 0.5;
+    float full = dot(s.N, L) * mix(0.25, 1.0, vis) + hand * 0.22;
+    float wash = 0.16 + 0.34 * smoothstep(0.02, 0.09, full) + 0.50 * smoothstep(0.42, 0.52, full);
+    vec3  sun = lighting.sun.color.rgb * lighting.sun.color.w * INV_PI;
+    vec3  glow = dreamGlow(s.N, L) * lighting.ambientIntensity;
+    vec3  deep = pow(max(s.albedo, 1e-3), vec3(0.88, 1.10, 0.80)); // shade keeps its colour
+    vec3  c = mix(deep * (glow * 1.15 + vec3(0.05, 0.03, 0.12)), s.albedo * (sun * 1.02 + glow * 0.6), wash);
+    float rim = pow(1.0 - max(dot(s.N, V), 0.0), 3.0) * smoothstep(-0.3, 0.5, s.N.y + 0.3);
+    c += vec3(1.0, 0.62, 0.55) * smoothstep(0.45, 0.62, rim + hand * 0.1) * 0.16;
+    vec3  H = normalize(L + V);
+    float shine = pow(max(dot(s.N, H), 0.0), mix(240.0, 12.0, s.roughness));
+    c += sun * smoothstep(0.55, 0.65, shine) * vis * (1.0 - s.roughness) * 0.35;
+    c *= 1.0 + hand * 0.16;
+    return mix(lit, c, 0.85 * (1.0 - s.metallic * 0.7));
+}
+#endif
 
 // What is smaller than a pixel widens the highlight instead of flickering in it:
 // averaged normals (Toksvig) and how the surface turns in between. `len` is the
@@ -263,9 +306,8 @@ vec3 shadeSurface(Surface s) {
         // rather than showing a pure refraction
         float R0      = pow((1.0 - ior) / (1.0 + ior), 2.0);
         float F_glass = R0 + (1.0 - R0) * pow(clamp(1.0 - dot(viewN, viewV), 0.0, 1.0), 5.0);
-        vec3  worldRefl = vec3(reflect(-V, N).x, -reflect(-V, N).y, reflect(-V, N).z);
         transmittedLight = mix(transmittedLight,
-                               textureLod(prefilterMap, worldRefl, roughness * IBL_MAX_LOD).rgb,
+                               skyAlong(reflect(-V, N), roughness),
                                F_glass);
 
         // Beer-Lambert volume absorption (KHR_materials_volume)
@@ -285,7 +327,12 @@ vec3 shadeSurface(Surface s) {
     } else
 #endif
     {
-        localLinear = diffuseLight + specularLight + emissive;
+        localLinear = diffuseLight + specularLight;
+#ifdef DREAM_WORLD
+        if (lighting.skyShade.w > 0.0)
+            localLinear = mix(localLinear, brushed(s, V, vis, localLinear), lighting.skyShade.w);
+#endif
+        localLinear += emissive;
     }
     return localLinear;
 }

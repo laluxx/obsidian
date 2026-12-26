@@ -419,7 +419,7 @@ bool obs_engine_bench_write(const ObsEngineBench *bench) {
             json_write_string(
                 out, obs_gpu_profile_stage_name((ObsGpuProfileStage)stage));
             fputs(": ", out);
-            if (f->gpu_stage_mask & (UINT32_C(1) << stage))
+            if (f->gpu_stage_mask & (UINT64_C(1) << stage))
                 fprintf(out, "%" PRIu64, f->gpu_stage_ns[stage]);
             else
                 fputs("null", out);

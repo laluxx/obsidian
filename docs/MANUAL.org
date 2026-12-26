@@ -84,7 +84,7 @@ Asset caches are written under =~/.cache/obsidian/=.
 ** The museum
 
 =./obsidian --museum= opens a walkable gallery of the engine's features: eight
-halls, a timber deck and a grass meadow, with 46 exhibits (49 with the unlicensed
+halls, five smaller rooms, a timber deck and a grass meadow, with 57 exhibits (60 with the unlicensed
 car pack in =assets/new/=, which is not in git). Each exhibit has
 buttons: shoe materials, time of day, glass, animation clips, dominoes and more.
 The first start cooks textures and bakes interior light, about 20 seconds, and
@@ -98,8 +98,11 @@ any machine. It holds cooked data only, so =assets/= is still needed.
 | Shift, C             | Run, crouch                                         |
 | Space                | Jump                                                |
 | Click                | Press the button in view, pick up or put to use what is held, otherwise throw a ball |
+| Hold a knob, mouse   | Turn it to the left or right; the head stays still  |
+| Scroll over a knob   | Turn it in small steps; a click puts it back        |
 | Scroll               | Move the focus nearer or farther                    |
 | Right mouse + scroll | Open or close the lens                              |
+| 1 to 9, 0            | Go to one of nine places; back to the beginning     |
 | F                    | Autofocus, or depth of field off                    |
 | Escape               | Switch between playing and editing                  |
 
@@ -116,11 +119,71 @@ takes to crush something, and weights go onto a glass shelf until it gives in.
 Around it are a gallery with a stair, a timber screen towards the lawn and a
 water court.
 
+West of the halls, a door in the liquids' wing leads through three rooms. In the
+music room one plays by walking on the keys, by throwing at them, or by touching a
+pipe. The planetarium shows the brightest stars and eight planets on Kepler's
+orbits; a touched planet says what it is. In the study the chess board plays:
+touch a piece, then one of the marked squares. Its panel takes a move back, changes
+sides, sets how hard it thinks, or lets it play itself. Exhibits marked with a
+turning hand can be held and turned; on the optical bench, hold a piece of glass to
+move it and scroll to turn it.
+
+A door in the study's north wall leads to the listening room. Seven faders set how
+loud steps, things, music, weather, animals, water and the rooms themselves are
+everywhere in the museum; the eighth is the echo. The buttons above them borrow the
+sound of another place for as long as one stays. The bars on the wall show what is
+heard, from low to high.
+
+The stair beside it goes up to the roof. The sundial's shadow is a knob for the time
+of day, the same as the one at the clock in the hall. The chimes ring with the wind or
+when touched, and the telescope brings things near for as long as it is held.
+
+Many stands have knobs: gravity, wind, throttle, aperture, dispersion, tape speed,
+roughness and others. While one is looked at, its value is shown. In the music room,
+"Record, repeat" starts with the next note, plays it back on the second click and
+stops on the third.
+
+The panel in the court also sets how much it rains. From 50 mm an hour on there is
+lightning, and "Lightning" asks for one stroke in any weather.
+
+The forecourt's corridors lead to the baths, to a hall of light and to the rose
+town. The nine keys go to: the breaking room, the liquids, the music room, the
+planetarium, the study, the lamps, the deep room, the belvedere, the roofs. Each
+room says its name once, and has an air of its own under everything else.
+
 Sound is synthesized: footsteps and impacts follow from each surface's colour,
 metalness, roughness, size and shape, and distance from temperature and humidity. With
 Steam Audio present, sources also get HRTF, traced occlusion and reverb; =make
 steam-audio= downloads the library (about 180 MB, checksum verified), which is
 not kept in git. Without it a built-in spatializer is used.
+
+*** Nine places, and every lamp
+
+A brass line in the floor joins the halls: from the forecourt past the steps, west to what breaks
+and what flows, north to the workshop. Before the house with the two gates stand nine lamp posts, one for each
+place worth finding. Being there counts, on foot or by its key; the lamp then burns, and a click on
+the number of its post leads back there. An unlit one gives a hint. When all nine burn, the basin plays.
+
+Every lamp is its own switch: point at it and click. Tubes stutter before they catch, bulbs glow
+up. A click on the sun or the moon goes on to the next time of day.
+
+*** Water, the baths and the town
+
+Two corridors open onto the forecourt. The white one leads to the baths, the
+pink one to the rose town; walk back in to return. In deep water one swims where one looks;
+=Space= rises and climbs out, =C= dives. The panel in the court drops a stone, or brings rain and wind.
+
+*World* has the sections *Water*, about whichever water is nearest, and *Sea*. The same names work
+from Monad: =(property! "water.murk" 0.4)=, =(property! "sea.wind" 19.0)=. =M-x= knows
+=sea-calm-command=, =sea-breeze-command=, =sea-gale-command=, =water-clear-command= and
+=water-pond-command=.
+
+*** Four liquids
+
+A door in the west wall of the hall marked "force" leads to a dark room with tanks of water, honey,
+lava and mercury. At each: break the dam, drop a steel ball, rock it, no gravity, pump. *World* has
+*Liquid in the tank* about the nearest one, down to its thickness and weight, and so has Monad:
+=(property! "fluid.thickness" 0.03)= turns water to honey.
 
 ** Other targets
 
@@ -218,7 +281,14 @@ controls whether confirming a grab selects a different grabbed mesh, while
 cancellation restores the previous selection. With multiple hierarchy meshes
 selected, =g= also grabs the whole selection when the pointer misses every mesh
 by default. Set =editor-grab-multi-selection-bounds-mode= to true to use the
-projected selection bounds as the activation region instead.
+projected selection bounds as the activation region instead. =G= moves what is selected, even
+when the pointer is on something else.
+
+=C= gives everything selected a collider, or takes it away when any of it has one. Which one is
+decided in =monad/obsidian/editor.mon= by =fitting-collider=: box, ball, pill and drum are tried in
+that order, then a hull around the shape, and what is too hollow for that keeps its own
+triangles, or the hull if it has mass. =collider-good-enough= and =hull-good-enough= set how strict
+that is. The outline shows what the physics really uses.
 
 Middle-mouse orbit pivot changes ease over 180 ms with the engine's C
 =ease_smoother_step= function. The camera keeps its current orientation while

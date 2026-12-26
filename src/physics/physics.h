@@ -1,5 +1,6 @@
 /// physics — physics subsystem
 #pragma once
+#include "collider.h"
 #include "renderer.h"
 #include "surface.h"
 
@@ -9,7 +10,15 @@ void physics_init(void);
 void physics_cleanup(void);
 void physics_step(float dt);
 bool physics_is_initialized(void);
+/* Makes the body its collider_type (an ObsColliderKind) and mass ask for. */
 bool physics_rebuild_mesh(Mesh* m);
+/* How well each kind of collider would match it, 0..1. Reads its triangles back
+ * from the GPU, so not for every frame. */
+bool physics_mesh_match(const Mesh *mesh, float match[OBS_COLLIDER_COUNT]);
+/* Gives it one, or with NONE takes it away; as it was when that cannot be made. */
+bool physics_mesh_set_collider(Mesh *mesh, ObsColliderKind kind);
+/* The edges of a wrapped one, scaled but not turned; 0 for any other. */
+uint32_t physics_mesh_wire(const Mesh *mesh, float (*segments)[2][3], uint32_t most);
 void physics_destroy_body(Mesh* m);
 void physics_set_transform(Mesh* m);
 bool physics_mesh_has_body(const Mesh *mesh);

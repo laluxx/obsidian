@@ -146,20 +146,25 @@ void apply_grab_update(void) {
       pane_h = (float)context.drawExtent.height;
     const float px_to_world = (2.0f * dist) / (pane_h * inv_tan);
 
-    float dx = ((float)ed_ui_mx - ed_grab_start_mx) * px_to_world;
-    float dy = ((float)ed_ui_my - ed_grab_start_my) * px_to_world;
-
-    dx = -dx;
-    dy = -dy;
+    const float dx = ((float)ed_ui_mx - ed_grab_start_mx) * px_to_world;
+    const float dy = ((float)ed_ui_my - ed_grab_start_my) * px_to_world;
 
     vec3 delta = {0.0f, 0.0f, 0.0f};
-    if (ed_grab_custom_axis_active) {
+    if (ed_grab_exact_axis_apply && !ed_grab_custom_axis_active &&
+        ed_grab_axis > 0 && ed_grab_axis <= 3) {
+      delta[ed_grab_axis - 1] = s_grab_exact_axis_value;
+    } else if (ed_grab_custom_axis_active || ed_grab_axis > 0) {
+      /* Along the axis as it lies on the screen, whichever side it is seen
+       * from. */
+      vec3 along = {ed_grab_axis == 1, ed_grab_axis == 2, ed_grab_axis == 3};
+      if (ed_grab_custom_axis_active)
+        glm_vec3_copy(ed_grab_custom_axis, along);
       float distance = 0.0f;
       if (ed_grab_exact_axis_apply) {
         distance = s_grab_exact_axis_value;
       } else {
         vec3 axis_end;
-        glm_vec3_add(ed_grab_pivot, ed_grab_custom_axis, axis_end);
+        glm_vec3_add(ed_grab_pivot, along, axis_end);
         vec2 pivot_screen, axis_screen;
         if (world_to_screen(ed_grab_pivot, pivot_screen) &&
             world_to_screen(axis_end, axis_screen)) {
@@ -169,22 +174,20 @@ void apply_grab_update(void) {
           const float sx = axis_screen[0] - pivot_screen[0];
           const float sy = axis_screen[1] - pivot_screen[1];
           const float projected_length = sqrtf(sx * sx + sy * sy);
-          if (projected_length > 1.0e-4f) {
+          if (projected_length * px_to_world > 0.05f) {
             const float cursor_x = (float)ed_ui_mx - ed_grab_start_mx;
             const float cursor_y = ed_grab_start_my - (float)ed_ui_my;
             distance = (cursor_x * sx + cursor_y * sy) /
                        (projected_length * projected_length);
           } else {
-            distance = (ed_grab_start_my - (float)ed_ui_my) * px_to_world;
+            distance = dy; /* it points at the eye */
           }
         }
       }
       if (ed_grab_snap_step_m > 0.0f)
         distance = roundf(distance / ed_grab_snap_step_m) * ed_grab_snap_step_m;
-      glm_vec3_scale(ed_grab_custom_axis, distance, delta);
-    } else if (ed_grab_exact_axis_apply && ed_grab_axis > 0 && ed_grab_axis <= 3) {
-      delta[ed_grab_axis - 1] = s_grab_exact_axis_value;
-    } else if (ed_grab_axis == 0) {
+      glm_vec3_scale(along, distance, delta);
+    } else {
       vec3 right, up;
       glm_vec3_cross(camera.front, camera.up, right);
       glm_vec3_normalize(right);
@@ -193,12 +196,6 @@ void apply_grab_update(void) {
       glm_vec3_scale(right, dx, right);
       glm_vec3_scale(up, dy, up);
       glm_vec3_add(right, up, delta);
-    } else if (ed_grab_axis == 1) {
-      delta[0] = dx;
-    } else if (ed_grab_axis == 2) {
-      delta[1] = dy;
-    } else if (ed_grab_axis == 3) {
-      delta[2] = dx;
     }
     if (ed_grab_snap_step_m > 0.0f && !ed_grab_custom_axis_active) {
       if (ed_grab_axis == 0) {
@@ -762,26 +759,19 @@ bool editor_transform_finish(bool commit) {
   return true;
 }
 
-static bool editor_group_grab_add_mesh(int mesh_index, int *count) {
-  if (mesh_index < 0 || mesh_index >= (int)scene->meshes.count ||
-      *count >= SCENE_TREE_MAX_NODES)
+static bool editor_add_once(int mesh_index, int *indices, int most, int *count) {
+  if (mesh_index < 0 || mesh_index >= (int)scene->meshes.count || *count >= most)
     return false;
   for (int i = 0; i < *count; ++i)
-    if (s_group_grab_members[i].mesh_index == mesh_index)
+    if (indices[i] == mesh_index)
       return true;
-  s_group_grab_members[*count].mesh_index = mesh_index;
-  ++*count;
+  indices[(*count)++] = mesh_index;
   return true;
 }
 
-/* Moves everything selected when the pointer is on one of them, or on nothing;
- * something else under the pointer is what is meant instead. */
-static bool editor_try_start_selection_group_grab(GizmoTarget under) {
-  if (ed_grab_active || !scene || editor.mesh_edit_mode ||
-      editor_grab_pointer_blocked() ||
-      (editor_show_bones && editor_selected_bone))
-    return false;
-
+int editor_selected_meshes(int *indices, int most) {
+  if (!scene || !indices)
+    return 0;
   int count = 0;
   int32_t stack[SCENE_TREE_MAX_NODES];
   int top = 0;
@@ -790,7 +780,7 @@ static bool editor_try_start_selection_group_grab(GizmoTarget under) {
     if (!node->selected)
       continue;
     if (node->mesh_index >= 0)
-      editor_group_grab_add_mesh(node->mesh_index, &count);
+      editor_add_once(node->mesh_index, indices, most, &count);
     if (node->selected_group && node->mesh_index < 0 &&
         top < SCENE_TREE_MAX_NODES)
       stack[top++] = i;
@@ -801,11 +791,29 @@ static bool editor_try_start_selection_group_grab(GizmoTarget under) {
          child = scene->tree.nodes[child].next_sibling) {
       SceneNode *node = &scene->tree.nodes[child];
       if (node->mesh_index >= 0)
-        editor_group_grab_add_mesh(node->mesh_index, &count);
+        editor_add_once(node->mesh_index, indices, most, &count);
       else if (node->first_child >= 0 && top < SCENE_TREE_MAX_NODES)
         stack[top++] = child;
     }
   }
+  /* Picked in the picture, before the tree has caught up. */
+  if (!count)
+    editor_add_once(editor.inspector.selected_mesh_index, indices, most, &count);
+  return count;
+}
+
+/* Moves everything selected when the pointer is on one of them, or on nothing;
+ * something else under the pointer is what is meant instead. */
+static bool editor_try_start_selection_group_grab(GizmoTarget under) {
+  if (ed_grab_active || !scene || editor.mesh_edit_mode ||
+      editor_grab_pointer_blocked() ||
+      (editor_show_bones && editor_selected_bone))
+    return false;
+
+  static int members[SCENE_TREE_MAX_NODES];
+  const int count = editor_selected_meshes(members, SCENE_TREE_MAX_NODES);
+  for (int i = 0; i < count; ++i)
+    s_group_grab_members[i].mesh_index = members[i];
   if (count < 2)
     return false;
   bool bounds_mode = false;

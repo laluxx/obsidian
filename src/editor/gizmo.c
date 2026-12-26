@@ -1501,6 +1501,106 @@ GizmoTarget gizmo_hit_target(double mouse_x, double mouse_y) {
   return hit;
 }
 
+/// Colliders
+
+typedef struct { mat4 place; const ObsColliderForm *form; } ColliderFrame;
+
+/* A point told by its distances across, up and across the long axis. */
+static void collider_line(const ColliderFrame *c, const vec3 from, const vec3 to) {
+  vec3 end[2];
+  for (int i = 0; i < 2; ++i) {
+    const float *p = i ? to : from;
+    vec3 at;
+    glm_vec3_copy((float *)c->form->centre, at);
+    at[c->form->axis] += p[1];
+    at[(c->form->axis + 1) % 3] += p[0];
+    at[(c->form->axis + 2) % 3] += p[2];
+    glm_mat4_mulv3((vec4 *)c->place, at, 1.0f, end[i]);
+  }
+  line(end[0], end[1], CT.collision);
+}
+static void collider_ring(const ColliderFrame *c, float up) {
+  const float r = c->form->radius;
+  for (int i = 0; i < 40; ++i) {
+    const float a = GLM_PIf * (float)i / 20.0f, b = GLM_PIf * (float)(i + 1) / 20.0f;
+    collider_line(c, (vec3){r * cosf(a), up, r * sinf(a)}, (vec3){r * cosf(b), up, r * sinf(b)});
+  }
+}
+/* Two half circles over the ends, or whole ones when nothing is between. */
+static void collider_domes(const ColliderFrame *c, float up) {
+  const float r = c->form->radius;
+  for (int turn = 0; turn < 2; ++turn)
+    for (int i = 0; i < 40; ++i) {
+      const float a = GLM_PIf * (float)i / 20.0f, b = GLM_PIf * (float)(i + 1) / 20.0f;
+      const float ya = r * sinf(a), yb = r * sinf(b), side = i < 20 ? up : -up;
+      const float xa = r * cosf(a), xb = r * cosf(b);
+      collider_line(c, turn ? (vec3){0, ya + side, xa} : (vec3){xa, ya + side, 0},
+                    turn ? (vec3){0, yb + side, xb} : (vec3){xb, yb + side, 0});
+    }
+}
+
+/* Exactly what the physics uses, not what the mesh looks like. */
+static void draw_collider(const Mesh *m) {
+  line_set_width(2.0f);
+  vec3 scale;
+  glm_decompose_scalev((vec4 *)m->model, scale);
+  const ObsColliderKind kind = (ObsColliderKind)m->collider_type;
+  const ObsColliderForm form = obs_collider_form(kind, m->aabbMin, m->aabbMax, scale);
+  ColliderFrame c = {.form = &form};
+  glm_mat4_copy((vec4 *)m->model, c.place);
+  for (int a = 0; a < 3; ++a)
+    if (scale[a] > 1.0e-4f)
+      glm_vec3_scale(c.place[a], 1.0f / scale[a], c.place[a]);
+  if (kind == OBS_COLLIDER_HULL || (kind == OBS_COLLIDER_EXACT && m->mass > 0.0f)) {
+    static float segments[1024][2][3];
+    const uint32_t count = physics_mesh_wire(m, segments, 1024);
+    for (uint32_t i = 0; i < count; ++i) {
+      vec3 a, b;
+      glm_mat4_mulv3(c.place, segments[i][0], 1.0f, a);
+      glm_mat4_mulv3(c.place, segments[i][1], 1.0f, b);
+      line(a, b, CT.collision);
+    }
+    return;
+  }
+  if (kind == OBS_COLLIDER_BOX || kind == OBS_COLLIDER_EXACT) {
+    vec3 corner[8];
+    for (int i = 0; i < 8; ++i) {
+      vec3 at;
+      for (int a = 0; a < 3; ++a)
+        at[a] = form.centre[a] + (i >> a & 1 ? form.half[a] : -form.half[a]);
+      glm_mat4_mulv3(c.place, at, 1.0f, corner[i]);
+    }
+    for (int i = 0; i < 8; ++i)
+      for (int a = 0; a < 3; ++a) {
+        const int j = i | 1 << a;
+        if (j == i)
+          continue;
+        if (kind == OBS_COLLIDER_BOX) {
+          line(corner[i], corner[j], CT.collision);
+          continue;
+        }
+        /* The mesh is its own outline: only mark the corners around it. */
+        vec3 near, far;
+        glm_vec3_lerp(corner[i], corner[j], 0.12f, near);
+        glm_vec3_lerp(corner[i], corner[j], 0.88f, far);
+        line(corner[i], near, CT.collision);
+        line(far, corner[j], CT.collision);
+      }
+    return;
+  }
+  const float up = kind == OBS_COLLIDER_BALL ? 0.0f : form.reach, r = form.radius;
+  collider_ring(&c, up);
+  if (up > 0.0f)
+    collider_ring(&c, -up);
+  if (kind != OBS_COLLIDER_CYLINDER)
+    collider_domes(&c, up);
+  for (int i = 0; up > 0.0f && i < 4; ++i) {
+    const float x = r * cosf(GLM_PI_2f * (float)i), z = r * sinf(GLM_PI_2f * (float)i);
+    collider_line(&c, (vec3){x, up, z}, (vec3){x, -up, z});
+  }
+}
+
+
 // dt for spring-back animation — updated from gizmo_render each frame
 static float s_gizmo_dt = 0.016f;
 static double s_gizmo_last_time = 0.0;
@@ -1599,114 +1699,8 @@ void gizmo_render(int mesh_index) {
     }
   }
 
-  if (m && m->collider_type > 0) {
-    line_set_width(2.0f);
-
-    vec3 size;
-    glm_vec3_sub(m->aabbMax, m->aabbMin, size);
-    glm_vec3_scale(size, 0.5f, size);
-
-    vec3 scale = {
-        glm_vec3_norm((vec3){m->model[0][0], m->model[1][0], m->model[2][0]}),
-        glm_vec3_norm((vec3){m->model[0][1], m->model[1][1], m->model[2][1]}),
-        glm_vec3_norm((vec3){m->model[0][2], m->model[1][2], m->model[2][2]})};
-
-    mat4 unscaled_model;
-    glm_mat4_copy(m->model, unscaled_model);
-    if (scale[0] > 0.0001f)
-      glm_vec3_scale(unscaled_model[0], 1.0f / scale[0], unscaled_model[0]);
-    if (scale[1] > 0.0001f)
-      glm_vec3_scale(unscaled_model[1], 1.0f / scale[1], unscaled_model[1]);
-    if (scale[2] > 0.0001f)
-      glm_vec3_scale(unscaled_model[2], 1.0f / scale[2], unscaled_model[2]);
-
-    if (m->collider_type == 1) { // Cube
-      float hx = fmaxf(size[0] * scale[0], 0.01f);
-      float hy = fmaxf(size[1] * scale[1], 0.01f);
-      float hz = fmaxf(size[2] * scale[2], 0.01f);
-      vec3 corners[8];
-      for (int c = 0; c < 8; c++) {
-        vec4 l = {(c & 1) ? hx : -hx, (c & 2) ? hy : -hy, (c & 4) ? hz : -hz,
-                  1.0f};
-        vec4 w;
-        glm_mat4_mulv(unscaled_model, l, w);
-        glm_vec3_copy((vec3){w[0], w[1], w[2]}, corners[c]);
-      }
-      int edges[12][2] = {{0, 1}, {1, 3}, {3, 2}, {2, 0}, {4, 5}, {5, 7},
-                          {7, 6}, {6, 4}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
-      for (int e = 0; e < 12; e++) {
-        line(corners[edges[e][0]], corners[edges[e][1]], CT.collision);
-      }
-    } else if (m->collider_type == 2 ||
-               m->collider_type == 3) { // Sphere or Capsule
-      float r = fmaxf(size[0] * scale[0],
-                      fmaxf(size[1] * scale[1], size[2] * scale[2]));
-      if (r < 0.01f)
-        r = 0.01f;
-      float hh = 0.0f;
-
-      if (m->collider_type == 3) { // Capsule
-        r = fmaxf(size[0] * scale[0], size[2] * scale[2]);
-        if (r < 0.01f)
-          r = 0.01f;
-        hh = fmaxf(0.0f, size[1] * scale[1] - r);
-      }
-
-      vec3 axes[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
-      for (int a = 0; a < 3; a++) {
-        vec3 u, v;
-        vec3 ref = {0, 1, 0};
-        if (fabsf(axes[a][1]) > 0.9f) {
-          ref[0] = 1;
-          ref[1] = 0;
-          ref[2] = 0;
-        }
-        glm_vec3_cross(axes[a], ref, u);
-        glm_vec3_normalize(u);
-        glm_vec3_cross(axes[a], u, v);
-        glm_vec3_normalize(v);
-
-        vec3 prev1, prev2;
-        for (int i = 0; i <= 32; i++) {
-          float ang = (float)i / 32.0f * GLM_PI * 2.0f;
-          float cu = cosf(ang) * r, cv = sinf(ang) * r;
-
-          vec4 l1 = {u[0] * cu + v[0] * cv, u[1] * cu + v[1] * cv + hh,
-                     u[2] * cu + v[2] * cv, 1.0f};
-          vec4 w1;
-          glm_mat4_mulv(unscaled_model, l1, w1);
-          vec3 pt1 = {w1[0], w1[1], w1[2]};
-          if (i > 0)
-            line(prev1, pt1, CT.collision);
-          glm_vec3_copy(pt1, prev1);
-
-          if (hh > 0.0f) {
-            vec4 l2 = {u[0] * cu + v[0] * cv, u[1] * cu + v[1] * cv - hh,
-                       u[2] * cu + v[2] * cv, 1.0f};
-            vec4 w2;
-            glm_mat4_mulv(unscaled_model, l2, w2);
-            vec3 pt2 = {w2[0], w2[1], w2[2]};
-            if (i > 0)
-              line(prev2, pt2, CT.collision);
-            glm_vec3_copy(pt2, prev2);
-          }
-        }
-      }
-
-      if (hh > 0.0f) {
-        for (int i = 0; i < 4; i++) {
-          float ang = (float)i / 4.0f * GLM_PI * 2.0f;
-          vec4 l1 = {cosf(ang) * r, hh, sinf(ang) * r, 1.0f};
-          vec4 l2 = {cosf(ang) * r, -hh, sinf(ang) * r, 1.0f};
-          vec4 w1, w2;
-          glm_mat4_mulv(unscaled_model, l1, w1);
-          glm_mat4_mulv(unscaled_model, l2, w2);
-          line((vec3){w1[0], w1[1], w1[2]}, (vec3){w2[0], w2[1], w2[2]},
-               CT.collision);
-        }
-      }
-    }
-  }
+  if (m && m->collider_type > 0)
+    draw_collider(m);
 
   if (m && editor_show_bones && m->jointCount > 0) {
     GLTFInstance *inst = NULL;

@@ -2478,32 +2478,27 @@ int main(int argc, char **argv) {
          editor_transform_active());
   assert(keychord_process_key_with_stack(GLFW_KEY_3, GLFW_PRESS, 0));
   assert(keychord_process_key_with_stack(GLFW_KEY_X, GLFW_PRESS, 0));
-  vec3 original_camera_position;
-  mat4 original_projection;
-  glm_vec3_copy(camera.position, original_camera_position);
-  glm_mat4_copy(camera.projection_matrix, original_projection);
-  camera.position[0] = 0.0f;
-  camera.position[1] = 0.0f;
-  camera.position[2] = 10.0f;
-  glm_mat4_identity(camera.projection_matrix);
-  const float pixels_per_meter =
-      (2.0f * glm_vec3_distance(
-                  camera.position,
-                  scene->meshes.items[standalone_base_count + 4].model[3])) /
-      ((float)context.drawExtent.height * camera.projection_matrix[1][1]);
-  assert(pixels_per_meter > 0.0f);
-  const double drag_x = 128.0 + ceil(2.0f / pixels_per_meter);
+  /* Facing -z, X runs to the right: a drag of about 3.5 m snaps to +3. */
+  const Camera original_camera = camera;
+  camera.use_look_at = false;
+  glm_vec3_copy((vec3){0.0f, 0.0f, 10.0f}, camera.position);
+  camera.yaw = -90.0f;
+  camera.pitch = 0.0f;
+  camera_update(&camera);
+  const float meters_per_pixel =
+      2.0f * (10.0f - scene->meshes.items[standalone_base_count + 4].model[3][2]) /
+      ((float)context.drawExtent.height * fabsf(camera.projection_matrix[1][1]));
+  assert(meters_per_pixel > 0.0f);
+  const double drag_x = 128.0 + ceil(3.5f / meters_per_pixel);
   editor_mouse_move(drag_x, 128.0);
   editor_update();
   const float snapped_delta =
       scene->meshes.items[standalone_base_count + 4].model[3][0] -
       scene->meshes.items[standalone_base_count + 3].model[3][0];
-  assert(fabsf(snapped_delta) >= 3.0f);
-  assert(fabsf(snapped_delta / 3.0f - roundf(snapped_delta / 3.0f)) < 0.001f);
+  assert(fabsf(snapped_delta - 3.0f) < 0.001f);
   editor_mouse_button(GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
   assert(!editor_transform_active());
-  glm_vec3_copy(original_camera_position, camera.position);
-  glm_mat4_copy(original_projection, camera.projection_matrix);
+  camera = original_camera;
 
   keychord_invoke_binding(duplicate);
   assert(scene->meshes.count == standalone_base_count + 6 &&
@@ -2558,6 +2553,32 @@ int main(int argc, char **argv) {
   editor_mouse_move(target_mouse_x, target_mouse_y);
   assert(keychord_process_key_with_stack(GLFW_KEY_G, GLFW_PRESS, 0));
   assert(editor_transform_active() && !gizmo_should_render());
+  /* What is grabbed goes where the pointer goes, on a locked axis too. */
+  for (int axis = EDITOR_TRANSFORM_AXIS_VIEW; axis <= EDITOR_TRANSFORM_AXIS_Z;
+       ++axis) {
+    assert(editor_transform_set_axis((EditorTransformAxis)axis));
+    for (int way = 0; way < 4; ++way) {
+      const float px = way == 0 ? 20.0f : way == 1 ? -20.0f : 0.0f;
+      const float up_px = way == 2 ? 20.0f : way == 3 ? -20.0f : 0.0f;
+      editor_mouse_move(target_mouse_x, target_mouse_y);
+      editor_update();
+      vec3 before, moved, right;
+      glm_vec3_copy(scene->meshes.items[grabbed_mesh].model[3], before);
+      editor_mouse_move(target_mouse_x + px, target_mouse_y - up_px);
+      editor_update();
+      glm_vec3_sub(scene->meshes.items[grabbed_mesh].model[3], before, moved);
+      glm_vec3_crossn(camera.front, camera.up, right);
+      const float follows = px * glm_vec3_dot(moved, right) +
+                            up_px * glm_vec3_dot(moved, camera.up);
+      if (axis == EDITOR_TRANSFORM_AXIS_VIEW)
+        assert(follows > 1.0e-5f);
+      else
+        assert(follows > -1.0e-3f);
+    }
+  }
+  assert(editor_transform_set_axis(EDITOR_TRANSFORM_AXIS_VIEW));
+  editor_mouse_move(target_mouse_x, target_mouse_y);
+  editor_update();
   assert(keychord_process_key_with_stack(GLFW_KEY_ENTER, GLFW_PRESS, 0));
   assert(!editor_transform_active() && gizmo_should_render());
   assert(editor.inspector.selected_mesh_index == grabbed_mesh);

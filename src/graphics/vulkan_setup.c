@@ -19,6 +19,7 @@
 #include "shadow_cache.h"
 #include "sky_volume_gpu.h"
 #include "stb_image.h"
+#include "water.h"
 #include "window.h"
 #include <cglm/types.h>
 #include <stdio.h>
@@ -1479,6 +1480,7 @@ void createGraphicsPipelines(VulkanContext *ctx) {
 
   createSdfPipeline(ctx);
   obs_grass_pipeline_create(ctx);
+  obs_water_pipeline_create(ctx);
   obs_post_pipeline_create(ctx);
 }
 
@@ -1513,6 +1515,7 @@ static void destroy_sample_dependent_pipelines(VulkanContext *ctx) {
     vkDestroyPipeline(ctx->device, sdfPipeline, NULL);
   sdfPipeline = VK_NULL_HANDLE;
   obs_grass_pipeline_destroy(ctx);
+  obs_water_pipeline_destroy(ctx);
   obs_post_pipeline_destroy(ctx);
   if (skyboxPipelineLayout)
     vkDestroyPipelineLayout(ctx->device, skyboxPipelineLayout, NULL);
@@ -2081,7 +2084,6 @@ static void execute_main_pass(VkCommandBuffer cmd, void *user_data) {
       obs_lighting_needs_shadow_map(CTX_LIGHTING(ctx), shadowsEnabled) ? 1 : 0;
   CTX_LIGHTING(ctx)->iblEnabled =
       (ctx->iblLoaded && iblLightingEnabled) ? 1 : 0;
-  CTX_LIGHTING(ctx)->ambientIntensity = 1.0f;
 
   updateLightingUBO(ctx);
 
@@ -3348,6 +3350,10 @@ void recordCommandBuffer(VulkanContext *ctx, ObsWindow *w,
   obs_frame_profile_command_scope_end(OBS_FRAME_COMMAND_RENDER_GRAPH,
                                       cpu_render_graph_start);
 
+  profile_stage(ctx, cmd, OBS_GPU_PROFILE_WATER, 0);
+  obs_water_record(ctx, w, cmd);
+  profile_stage(ctx, cmd, OBS_GPU_PROFILE_WATER, 1);
+
   // 6.  SCREEN-SPACE TRANSMISSION COPY, TRANSMISSION PASS & TRANSPARENT PASS
   // Always do the screen copy — compact.comp may have put transmission meshes
   // in stream 1 even if indirectDrawCount == opaqueMeshCount from the CPU side.
@@ -4299,6 +4305,7 @@ void cleanup(VulkanContext *ctx) {
   }
   obs_pick_shutdown(ctx);
   obs_grass_shutdown(ctx);
+  obs_water_shutdown(ctx);
   obs_post_shutdown(ctx);
   obs_sky_volume_shutdown(ctx);
   if (shadowCoveragePipeline) {
@@ -5662,11 +5669,12 @@ static bool mega_geometry_submit_prepared(VulkanContext *ctx,
                                           const MegaGeometryCounts *counts,
                                           ObsGeometryUploadBatch *batch,
                                           const ObsGeometrySourceSpan *sources,
+                                          FILE *file,
                                           MegaGeometryBases *bases) {
   if (!ctx || !counts || !batch || !bases ||
       batch->state != OBS_UPLOAD_PREPARED || !geometry_legacy_allowed() ||
-      (sources && batch->bytes) ||
-      (!sources && batch->plan.staging_bytes && !batch->bytes))
+      (sources && (file || batch->bytes)) || (file && batch->bytes) ||
+      (!sources && !file && batch->plan.staging_bytes && !batch->bytes))
     return false;
   const ObsGeometryReservation reservation = batch->plan.reservation;
   const ObsGeometryReservation *r = &reservation;
@@ -5684,8 +5692,8 @@ static bool mega_geometry_submit_prepared(VulkanContext *ctx,
                                ? r->base[OBS_GEOM_MESHLET_TRIANGLE]
                                : UINT32_MAX,
   };
-  /* The caller validates every borrowed stream before Vulkan setup. The only
-   * source read below packs it into staging before submission. */
+  /* Borrowed spans are validated before Vulkan setup. File or batch bytes are
+   * read/copied into mapped staging before any command is submitted. */
   VkBuffer staging = VK_NULL_HANDLE;
   VkDeviceMemory memory = VK_NULL_HANDLE;
   VkCommandBuffer command = VK_NULL_HANDLE;
@@ -5741,6 +5749,10 @@ static bool mega_geometry_submit_prepared(VulkanContext *ctx,
     if (sources) {
       if (!obs_geometry_upload_pack_memory(sources, &batch->plan, mapped,
                                            batch->plan.staging_bytes))
+        goto cleanup;
+    } else if (file) {
+      if (!obs_geometry_upload_read_file(file, &batch->plan, mapped,
+                                         batch->plan.staging_bytes))
         goto cleanup;
     } else {
       memcpy(mapped, batch->bytes, batch->plan.staging_bytes);
@@ -5930,9 +5942,10 @@ bool megaGeometryUploadCacheBatch(VulkanContext *ctx, FILE *file,
   if (!geometry_budget_for(ctx, counts, &budget))
     return false;
   ObsGeometryUploadBatch batch = {0};
-  if (!obs_geometry_upload_prepare_file(file, &budget, &batch))
+  if (!obs_geometry_upload_plan(&budget, &batch.plan))
     return false;
-  return mega_geometry_submit_prepared(ctx, counts, &batch, NULL, bases);
+  batch.state = OBS_UPLOAD_PREPARED;
+  return mega_geometry_submit_prepared(ctx, counts, &batch, NULL, file, bases);
 }
 
 bool megaGeometryUploadCookedBatch(VulkanContext *ctx,
@@ -5973,7 +5986,7 @@ bool megaGeometryUploadCookedBatch(VulkanContext *ctx,
       .plan = plan,
       .state = OBS_UPLOAD_PREPARED,
   };
-  return mega_geometry_submit_prepared(ctx, counts, &batch, spans, bases);
+  return mega_geometry_submit_prepared(ctx, counts, &batch, spans, NULL, bases);
 }
 
 uint32_t megaBufferAllocate(VulkanContext *ctx, Vertex *vertices,
@@ -7149,10 +7162,6 @@ static bool mesh_ssbo_reserve(VulkanContext *ctx, uint32_t required_meshes) {
   return true;
 }
 
-bool obs_mesh_ssbo_reserve(VulkanContext *ctx, uint32_t required_meshes) {
-  return mesh_ssbo_reserve(ctx, required_meshes);
-}
-
 void createIndirectBuffer(VulkanContext *ctx, uint32_t maxMeshes) {
   (void)maxMeshes;
   // Mesh shaders draw via vkCmdDrawMeshTasksEXT — no indirect buffer needed
@@ -7225,8 +7234,9 @@ void markMeshDirty(VulkanContext *ctx, uint32_t meshIndex) {
 }
 
 void updateMeshSSBOAndIndirect(VulkanContext *ctx, Meshes *meshes) {
-  if (meshes->count > UINT32_MAX ||
-      !mesh_ssbo_reserve(ctx, (uint32_t)meshes->count)) {
+  /* With room for every immediate draw of the frame: see alloc_slot. */
+  if (meshes->count > UINT32_MAX - MAX_DYNAMIC_MESHES ||
+      !mesh_ssbo_reserve(ctx, (uint32_t)meshes->count + MAX_DYNAMIC_MESHES)) {
     fprintf(stderr, "Could not grow mesh SSBO for %zu meshes\n", meshes->count);
     return;
   }
@@ -7281,8 +7291,9 @@ void updateMeshSSBOAndIndirect(VulkanContext *ctx, Meshes *meshes) {
 /* Call once per frame from beginFrame - uploads SSBO only to currentFrame if
  * dirty */
 void flushMeshSSBO(VulkanContext *ctx, Meshes *meshes) {
-  if (meshes->count > UINT32_MAX ||
-      !mesh_ssbo_reserve(ctx, (uint32_t)meshes->count)) {
+  /* With room for every immediate draw of the frame: see alloc_slot. */
+  if (meshes->count > UINT32_MAX - MAX_DYNAMIC_MESHES ||
+      !mesh_ssbo_reserve(ctx, (uint32_t)meshes->count + MAX_DYNAMIC_MESHES)) {
     fprintf(stderr, "Could not grow mesh SSBO for %zu meshes\n", meshes->count);
     return;
   }

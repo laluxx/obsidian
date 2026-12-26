@@ -1,6 +1,7 @@
 /// museum_build — boxes, finishes and lighting volume of the museum building
 #include "baked.h"
 #include "museum_build.h"
+#include "text_shape.h"
 
 #include "context.h"
 #include "renderer.h"
@@ -9,6 +10,7 @@
 #include "spatial.h"
 #include "vulkan_setup.h"
 
+#include <float.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -19,8 +21,8 @@
 #include <sys/stat.h>
 #include <time.h>
 
-#define MAX_BOXES 512
-#define MAX_LIGHTS 6
+#define MAX_BOXES 2048
+#define MAX_LIGHTS 8
 #define TILE 512u
 #define TILE_METRES 2.0f
 
@@ -28,14 +30,16 @@ static struct {
   ObsSkyBox boxes[MAX_BOXES];
   ObsAcousticBox acoustic[MAX_BOXES];
   size_t box_count;
+  float dim; /* what boxes added now keep of the light that reaches them */
   struct { int32_t color, normal, rough; } finish[OBS_FINISH_COUNT];
 
-  ObsSkyGrid grid;
+  ObsSkyGrid grids[MAX_LIGHTS];
   ObsSkyLight lights[MAX_LIGHTS];
   size_t light_count;
   float *visibility[MAX_LIGHTS], *bounce[MAX_LIGHTS];
   atomic_bool baked[MAX_LIGHTS];
   atomic_bool cancel;
+  atomic_size_t wanted;
   pthread_t worker;
   bool working;
 } build;
@@ -155,6 +159,30 @@ static Texel finish_texel(ObsFinish finish, float u, float v) {
     t.rough = 0.95f;
     break;
   }
+  case OBS_FINISH_SAND: {
+    const float bend = 0.5f * fbm(u, v, 2, 2, 141, 4);
+    const float ripple = 0.5f + 0.5f * sinf(6.2831853f * (13.0f * v + 3.0f * u + 1.6f * bend));
+    const float grain = noise(u, v, 256, 256, 143), broad = fbm(u, v, 3, 3, 147, 5);
+    t.height = 0.006f * ripple * (0.4f + 1.2f * broad) + 0.010f * broad + 0.0010f * grain;
+    t.shade = 0.84f + 0.10f * ripple + 0.16f * (grain - 0.5f) + 0.16f * (broad - 0.5f);
+    t.rough = 0.98f;
+    break;
+  }
+  case OBS_FINISH_MOSAIC: { /* twenty to two metres, none quite like the next */
+    const float x = u * 20.0f, y = v * 20.0f;
+    const uint32_t tile = (uint32_t)x + 20u * (uint32_t)y;
+    const float a = fabsf(x - floorf(x) - 0.5f), b = fabsf(y - floorf(y) - 0.5f);
+    const float joint = ramp(0.462f, 0.476f, fmaxf(a, b));
+    const float round = ramp(0.40f, 0.47f, fmaxf(a, b));
+    const float grime = fbm(u, v, 3, 3, 131, 5);
+    t.shade = (0.97f + 0.06f * hash2(tile, 5, 113)) * (1.0f - joint * (0.20f + 0.25f * grime)) *
+              (0.97f + 0.05f * grime);
+    t.rough = 0.55f + 0.35f * grime + 1.6f * joint;
+    t.height = -0.0014f * joint - 0.0004f * round +
+               0.0012f * (x - floorf(x) - 0.5f) * (hash2(tile, 9, 117) - 0.5f) +
+               0.0012f * (y - floorf(y) - 0.5f) * (hash2(tile, 11, 119) - 0.5f);
+    break;
+  }
   case OBS_FINISH_STEEL: {
     const float brush = fbm(u, v, 2, 200, 101, 2);
     t.shade = 0.93f + 0.10f * brush;
@@ -264,6 +292,12 @@ Mesh obs_build_mesh_defaults(void) {
   glm_mat4_identity(m.model);
   glm_mat4_identity(m.local_transform);
   return m;
+}
+
+void obs_build_dress(Mesh *mesh, ObsFinish finish) {
+  mesh->textureIndex = build.finish[finish].color;
+  mesh->normalMapIndex = build.finish[finish].normal;
+  mesh->metallicRoughIndex = build.finish[finish].rough;
 }
 
 size_t obs_build_box(const float center[3], const float size[3],
@@ -415,6 +449,159 @@ size_t obs_build_lathe(const float (*line)[2], size_t count, uint32_t around) {
   return ok ? scene->meshes.count - 1 : SIZE_MAX;
 }
 
+size_t obs_build_crates(const char *name, const ObsCrate *crates, size_t count, float roughness) {
+  Vertex *v = count ? calloc(24 * count, sizeof(*v)) : NULL;
+  uint32_t *index = count ? malloc(36 * count * sizeof(*index)) : NULL;
+  Mesh meta = obs_build_mesh_defaults();
+  meta.vertexCount = 24 * (uint32_t)count;
+  meta.indexCount = 36 * (uint32_t)count;
+  meta.roughnessFactor = roughness;
+  glm_vec3_fill(meta.aabbMin, FLT_MAX);
+  glm_vec3_fill(meta.aabbMax, -FLT_MAX);
+  for (size_t i = 0; v && index && i < count; ++i)
+    for (int face = 0; face < 6; ++face) {
+      const int n = face / 2, s = (n + 1) % 3, t = (n + 2) % 3;
+      const float sign = face % 2 ? 1.0f : -1.0f;
+      const uint32_t base = (uint32_t)(24 * i) + 4 * (uint32_t)face;
+      for (int k = 0; k < 4; ++k) {
+        Vertex *p = &v[base + (uint32_t)k];
+        p->normal[n] = sign;
+        p->tangent[s] = 1.0f;
+        p->tangent[3] = sign;
+        p->pos[n] = crates[i].center[n] + 0.5f * sign * crates[i].size[n];
+        p->pos[s] = crates[i].center[s] + (k == 1 || k == 2 ? 0.5f : -0.5f) * crates[i].size[s];
+        p->pos[t] = crates[i].center[t] + (k >= 2 ? 0.5f : -0.5f) * crates[i].size[t];
+        for (int a = 0; a < 3; ++a)
+          p->color[a] = crates[i].color[a] * crates[i].color[a]; /* swatches are perceptual */
+        p->color[3] = 1.0f;
+        glm_vec3_minv(meta.aabbMin, p->pos, meta.aabbMin);
+        glm_vec3_maxv(meta.aabbMax, p->pos, meta.aabbMax);
+      }
+      static const uint32_t out[6] = {0, 1, 2, 0, 2, 3}, in[6] = {0, 2, 1, 0, 3, 2};
+      for (int k = 0; k < 6; ++k)
+        index[36 * i + 6 * (size_t)face + (size_t)k] = base + (sign > 0.0f ? out[k] : in[k]);
+    }
+  const bool ok = v && index && obs_renderer_restore_static_mesh(scene, name, &meta, v, index);
+  free(v);
+  free(index);
+  return ok ? scene->meshes.count - 1 : SIZE_MAX;
+}
+
+size_t obs_build_triangles(const char *name, const float (*points)[3], size_t count, const float color[3],
+                           float roughness) {
+  count -= count % 3;
+  Vertex *v = count ? calloc(count, sizeof(*v)) : NULL;
+  uint32_t *index = count ? malloc(count * sizeof(*index)) : NULL;
+  Mesh meta = obs_build_mesh_defaults();
+  meta.vertexCount = meta.indexCount = (uint32_t)count;
+  glm_vec3_copy((float *)color, meta.baseColorFactor);
+  meta.roughnessFactor = roughness;
+  glm_vec3_fill(meta.aabbMin, FLT_MAX);
+  glm_vec3_fill(meta.aabbMax, -FLT_MAX);
+  for (size_t i = 0; v && index && i < count; ++i) {
+    const float(*t)[3] = &points[i - i % 3];
+    vec3 a, b, normal, along;
+    glm_vec3_sub((float *)t[1], (float *)t[0], a);
+    glm_vec3_sub((float *)t[2], (float *)t[0], b);
+    glm_vec3_crossn(a, b, normal);
+    glm_vec3_normalize_to(a, along);
+    glm_vec3_copy((float *)points[i], v[i].pos);
+    glm_vec3_copy(normal, v[i].normal);
+    glm_vec4_copy((vec4){along[0], along[1], along[2], 1.0f}, v[i].tangent);
+    glm_vec4_one(v[i].color);
+    glm_vec3_minv(meta.aabbMin, v[i].pos, meta.aabbMin);
+    glm_vec3_maxv(meta.aabbMax, v[i].pos, meta.aabbMax);
+    index[i] = (uint32_t)i;
+  }
+  const bool ok = v && index && obs_renderer_restore_static_mesh(scene, name, &meta, v, index);
+  free(v);
+  free(index);
+  return ok ? scene->meshes.count - 1 : SIZE_MAX;
+}
+
+size_t obs_build_prism(const float (*outline)[2], size_t count, float tall, const float color[3], float roughness) {
+  float points[12 * 32][3];
+  size_t n = 0;
+  if (count < 3 || count > 32)
+    return SIZE_MAX;
+#define PUT(i, y) memcpy(points[n++], (float[]){outline[i][0], y, outline[i][1]}, sizeof(points[0]))
+  for (size_t i = 0; i < count; ++i) {
+    const size_t k = (i + 1) % count;
+    PUT(i, 0); PUT(k, tall); PUT(k, 0);
+    PUT(i, 0); PUT(i, tall); PUT(k, tall);
+    if (i && k) {
+      PUT(0, tall); PUT(k, tall); PUT(i, tall);
+      PUT(0, 0); PUT(i, 0); PUT(k, 0);
+    }
+  }
+#undef PUT
+  return obs_build_triangles("Prism", points, n, color, roughness);
+}
+
+size_t obs_build_ball(const float at[3], float radius, const float color[3], float roughness) {
+  static float line[17][2];
+  for (int k = 0; k < 17; ++k) {
+    const float a = GLM_PIf * ((float)k / 16.0f - 0.5f);
+    line[k][0] = k % 16 ? radius * cosf(a) : 0.0f;
+    line[k][1] = radius * sinf(a);
+  }
+  const size_t mesh = obs_build_lathe(line, 17, 28);
+  if (mesh == SIZE_MAX)
+    return mesh;
+  Mesh *m = &scene->meshes.items[mesh];
+  glm_vec3_copy((float *)color, m->baseColorFactor);
+  m->roughnessFactor = roughness;
+  glm_translate_make(m->model, (float *)at);
+  glm_mat4_copy(m->model, m->local_transform);
+  return mesh;
+}
+
+size_t obs_build_glow(size_t mesh, const float color[3], float strength) {
+  if (mesh < scene->meshes.count) {
+    memcpy(scene->meshes.items[mesh].emissiveFactor, color, 3 * sizeof(float));
+    scene->meshes.items[mesh].emissiveStrength = strength;
+  }
+  return mesh;
+}
+
+void obs_build_shine(size_t mesh, const float color[3], float strength) {
+  if (mesh >= scene->meshes.count)
+    return;
+  const Mesh *m = &scene->meshes.items[mesh];
+  float off = fabsf(m->emissiveStrength - strength);
+  for (int a = 0; a < 3; ++a)
+    off = fmaxf(off, fabsf(m->emissiveFactor[a] - color[a]) * fmaxf(strength, 0.02f));
+  if (off < 0.004f + 0.006f * strength && (strength > 0.0f || m->emissiveStrength == 0.0f))
+    return;
+  (void)obs_build_glow(mesh, color, strength);
+  markMeshDirty(&context, (uint32_t)mesh);
+}
+
+void obs_build_move(size_t mesh, mat4 model) {
+  if (mesh >= scene->meshes.count || !memcmp(scene->meshes.items[mesh].model, model, sizeof(mat4)))
+    return;
+  glm_mat4_copy(model, scene->meshes.items[mesh].model);
+  glm_mat4_copy(model, scene->meshes.items[mesh].local_transform);
+  markMeshDirty(&context, (uint32_t)mesh);
+}
+
+size_t obs_build_text(const char *text, mat4 frame, float tall, const float color[3], float glow) {
+  ObsTextShape shape = {0};
+  size_t mesh = SIZE_MAX;
+  if (obs_text_shape("sans", text, &shape) && shape.count) {
+    mat4 model;
+    glm_mat4_copy(frame, model);
+    glm_scale_uni(model, tall);
+    const int at = obs_mesh_flat(text, (vec2 const *)shape.points, shape.count, model,
+                                 (vec4){color[0], color[1], color[2], 1.0f}, -1);
+    if (at >= 0)
+      mesh = obs_build_glow((size_t)at, color, glow);
+  }
+  obs_text_shape_free(&shape);
+  return mesh;
+}
+
+void obs_build_dim(float dim) { build.dim = dim; }
 void obs_build_occluder(const float min[3], const float max[3],
                         const float color[3], ObsSurface surface) {
   if (build.box_count >= MAX_BOXES) {
@@ -426,7 +613,7 @@ void obs_build_occluder(const float min[3], const float max[3],
   for (int a = 0; a < 3; ++a) {
     sky->min[a] = ear->min[a] = min[a];
     sky->max[a] = ear->max[a] = max[a];
-    sky->albedo[a] = color[a];
+    sky->albedo[a] = color[a] * (1.0f - build.dim);
   }
   ear->surface = surface;
 }
@@ -453,8 +640,9 @@ void obs_build_acoustics(void) {
 
 /// Interior light
 
-static size_t probe_values(void) {
-  return (size_t)build.grid.size[0] * build.grid.size[1] * build.grid.size[2] * 4;
+static size_t probe_values(size_t light) {
+  const uint32_t *n = build.grids[light].size;
+  return (size_t)n[0] * n[1] * n[2] * 4;
 }
 
 static uint64_t fnv(uint64_t hash, const void *data, size_t size) {
@@ -464,14 +652,30 @@ static uint64_t fnv(uint64_t hash, const void *data, size_t size) {
   return hash;
 }
 
-static bool cache_path(size_t light, char *out, size_t size, uint64_t *key) {
+/* Only what stands near a grid can shade it. */
+static size_t boxes_near(size_t light, ObsSkyBox *near) {
+  const ObsSkyGrid *g = &build.grids[light];
+  size_t n = 0;
+  for (size_t i = 0; i < build.box_count; ++i) {
+    bool close = true;
+    for (int a = 0; a < 3; ++a)
+      close = close && build.boxes[i].max[a] > g->origin[a] - 60.0f &&
+              build.boxes[i].min[a] < g->origin[a] + g->cell * (float)g->size[a] + 60.0f;
+    if (close)
+      near[n++] = build.boxes[i];
+  }
+  return n;
+}
+
+static bool cache_path(size_t light, const ObsSkyBox *near, size_t boxes, char *out, size_t size,
+                       uint64_t *key) {
   const char *home = getenv("HOME");
   if (!home)
     return false;
   *key = fnv(14695981039346656037ull, "sky1", 4);
-  *key = fnv(*key, &build.grid, sizeof(build.grid));
+  *key = fnv(*key, &build.grids[light], sizeof(build.grids[light]));
   *key = fnv(*key, &build.lights[light], sizeof(build.lights[light]));
-  *key = fnv(*key, build.boxes, build.box_count * sizeof(build.boxes[0]));
+  *key = fnv(*key, near, boxes * sizeof(*near));
   char dir[512];
   snprintf(dir, sizeof(dir), "%s/.cache/obsidian", home);
   mkdir(dir, 0777);
@@ -480,11 +684,10 @@ static bool cache_path(size_t light, char *out, size_t size, uint64_t *key) {
 
 /* Half floats keep a bake to a few megabytes. The key sits in the header, so
  * a changed building simply overwrites its four files. */
-static bool cache_read(const char *path, uint64_t key, float *a, float *b) {
+static bool cache_read(const char *path, uint64_t key, size_t n, float *a, float *b) {
   FILE *f = obs_cache_open(path);
   if (!f)
     return false;
-  const size_t n = probe_values();
   uint64_t stored = 0;
   _Float16 *half = malloc(2 * n * sizeof(*half));
   const bool ok = half && fread(&stored, sizeof(stored), 1, f) == 1 &&
@@ -498,12 +701,11 @@ static bool cache_read(const char *path, uint64_t key, float *a, float *b) {
   return ok;
 }
 
-static void cache_write(const char *path, uint64_t key, const float *a,
+static void cache_write(const char *path, uint64_t key, size_t n, const float *a,
                         const float *b) {
   char temporary[640];
   snprintf(temporary, sizeof(temporary), "%s.part", path);
   FILE *f = fopen(temporary, "wb");
-  const size_t n = probe_values();
   _Float16 *half = f ? malloc(2 * n * sizeof(*half)) : NULL;
   bool ok = half != NULL;
   for (size_t i = 0; ok && i < n; ++i) {
@@ -520,38 +722,50 @@ static void cache_write(const char *path, uint64_t key, const float *a,
 }
 
 static bool bake_light(size_t i) {
-  const size_t n = probe_values();
+  const size_t n = probe_values(i);
+  ObsSkyBox *near = malloc((build.box_count + 1) * sizeof(*near));
+  if (!near)
+    return false;
+  const size_t boxes = boxes_near(i, near);
   char path[600];
   uint64_t key = 0;
-  const bool cached = cache_path(i, path, sizeof(path), &key);
-  build.visibility[i] = malloc(n * sizeof(float));
-  build.bounce[i] = malloc(n * sizeof(float));
-  if (!build.visibility[i] || !build.bounce[i])
-    return false;
-  if (!cached || !cache_read(path, key, build.visibility[i], build.bounce[i])) {
-    if (!obs_sky_volume_bake(&build.grid, build.boxes, build.box_count,
-                             &build.lights[i], build.visibility[i],
-                             build.bounce[i]))
-      return false;
-    if (cached)
-      cache_write(path, key, build.visibility[i], build.bounce[i]);
+  const bool cached = cache_path(i, near, boxes, path, sizeof(path), &key);
+  float *visibility = build.visibility[i] = malloc(n * sizeof(float));
+  float *bounce = build.bounce[i] = malloc(n * sizeof(float));
+  bool ok = visibility && bounce;
+  if (ok && (!cached || !cache_read(path, key, n, visibility, bounce))) {
+    ok = obs_sky_volume_bake(&build.grids[i], near, boxes, &build.lights[i], visibility, bounce);
+    if (ok && cached)
+      cache_write(path, key, n, visibility, bounce);
   }
-  atomic_store(&build.baked[i], true);
-  return true;
+  free(near);
+  if (ok)
+    atomic_store(&build.baked[i], true);
+  return ok;
 }
 
 static void *bake_rest(void *data) {
   (void)data;
-  for (size_t i = 1; i < build.light_count && !atomic_load(&build.cancel); ++i)
-    (void)bake_light(i);
+  bool tried[MAX_LIGHTS] = {true};
+  while (!atomic_load(&build.cancel)) {
+    /* What somebody stands in and waits for comes first. */
+    size_t next = atomic_load(&build.wanted);
+    for (size_t i = 1; (next >= build.light_count || tried[next]) && i < build.light_count; ++i)
+      if (!tried[i])
+        next = i;
+    if (next >= build.light_count || tried[next])
+      break;
+    tried[next] = true;
+    (void)bake_light(next);
+  }
   return NULL;
 }
 
-bool obs_build_ambient(const ObsSkyGrid *grid, const ObsSkyLight *lights,
+bool obs_build_ambient(const ObsSkyGrid *grids, const ObsSkyLight *lights,
                        size_t count) {
-  if (!grid || !lights || !count || count > MAX_LIGHTS)
+  if (!grids || !lights || !count || count > MAX_LIGHTS)
     return false;
-  build.grid = *grid;
+  memcpy(build.grids, grids, count * sizeof(*grids));
   build.light_count = count;
   memcpy(build.lights, lights, count * sizeof(*lights));
   struct timespec from, to;
@@ -567,9 +781,13 @@ bool obs_build_ambient(const ObsSkyGrid *grid, const ObsSkyLight *lights,
 }
 
 bool obs_build_ambient_show(size_t index) {
-  if (index >= build.light_count || !atomic_load(&build.baked[index]))
+  if (index >= build.light_count)
     return false;
-  return obs_sky_volume_upload(&context, &build.grid, build.visibility[index],
+  if (!atomic_load(&build.baked[index])) {
+    atomic_store(&build.wanted, index);
+    return false;
+  }
+  return obs_sky_volume_upload(&context, &build.grids[index], build.visibility[index],
                                build.bounce[index]);
 }
 
@@ -608,9 +826,9 @@ bool obs_build_export(FILE *json, const char *dir) {
     build.working = false;
   }
   fprintf(json, "\"grid\":{\"min\":[%g,%g,%g],\"cell\":%g,\"size\":[%u,%u,%u]},\n",
-          (double)build.grid.origin[0], (double)build.grid.origin[1],
-          (double)build.grid.origin[2], (double)build.grid.cell, build.grid.size[0],
-          build.grid.size[1], build.grid.size[2]);
+          (double)build.grids[0].origin[0], (double)build.grids[0].origin[1],
+          (double)build.grids[0].origin[2], (double)build.grids[0].cell, build.grids[0].size[0],
+          build.grids[0].size[1], build.grids[0].size[2]);
   fputs("\"boxes\":[", json);
   for (size_t i = 0; i < build.box_count; ++i) {
     const ObsSkyBox *b = &build.boxes[i];
@@ -639,9 +857,10 @@ bool obs_build_export(FILE *json, const char *dir) {
     ok = fclose(f) == 0 && ok;
   snprintf(path, sizeof(path), "%s/light.f16", dir);
   f = fopen(path, "wb");
-  const size_t n = probe_values();
+  const size_t n = probe_values(0);
   ok = ok && f && build.light_count && write_half(f, build.visibility[0], n);
-  for (size_t i = 0; ok && i < build.light_count; ++i)
+  /* Only the lights of the museum itself: they share its grid. */
+  for (size_t i = 0; ok && i < build.light_count && probe_values(i) == n; ++i)
     ok = atomic_load(&build.baked[i]) && write_half(f, build.bounce[i], n);
   return f && fclose(f) == 0 && ok;
 }

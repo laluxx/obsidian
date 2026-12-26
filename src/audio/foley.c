@@ -446,6 +446,98 @@ uint32_t obs_foley_button(bool down, ObsFoleySeed *seed, float *mono) {
     return finish(mono, 0.12f, 0.9f);
 }
 
+uint32_t obs_foley_tick(bool tock, ObsFoleySeed *seed, float *mono) {
+    memset(mono, 0, FRAMES * sizeof(*mono));
+    const float p = tock ? 0.79f : 1.0f;
+    static const float modes[5][3] = {{410, 0.030f, 0.40f}, {905, 0.016f, 0.45f}, {1720, 0.010f, 0.35f}, {3150, 0.006f, 0.25f}, {5400, 0.003f, 0.16f}};
+    for (int k = 0; k < 2; ++k) { /* the tooth drops, then the pallet follows */
+        const uint32_t from = at_time(k ? 0.0085f : 0.0f);
+        for (int m = 0; m < 5; ++m) {
+            const float hz = modes[m][0] * p * (1.0f + 0.01f * bipolar(seed));
+            for (uint32_t i = from; i < at_time(0.2f); ++i) {
+                const float t = (float)(i - from) / RATE;
+                mono[i] += (k ? 0.45f : 1.0f) * modes[m][2] * expf(-t / modes[m][1]) * sinf(TAU * hz * t);
+            }
+        }
+    }
+    return finish(mono, 0.2f, 0.5f);
+}
+
+uint32_t obs_foley_string(float hz, float force, ObsFoleySeed *seed, float *mono) {
+    memset(mono, 0, FRAMES * sizeof(*mono));
+    force = clamp01(force);
+    hz = fminf(fmaxf(hz, 40.0f), 4000.0f);
+    /* A loop as long as one swing. What does not fit into whole samples, and the
+     * half sample its own average takes, an all-pass makes up for. */
+    const float swing = RATE / hz;
+    const uint32_t length = (uint32_t)(swing - 0.5f - 0.2f);
+    const float rest = swing - 0.5f - (float)length, c = (1.0f - rest) / (1.0f + rest);
+    float line[2048];
+    if (length < 2 || length > 2048)
+        return 0;
+    /* Plucked a seventh along: every seventh partial is missing. */
+    float soft = 0.0f, mean = 0.0f;
+    const float dull = mix(0.92f, 0.25f, force); /* a soft finger is a wide one */
+    for (uint32_t i = 0; i < length; ++i) {
+        soft += (bipolar(seed) - soft) * (1.0f - dull);
+        line[i] = soft;
+    }
+    float raw[2048];
+    memcpy(raw, line, length * sizeof(*raw));
+    for (uint32_t i = 0; i < length; ++i) {
+        line[i] = raw[i] - raw[(i + length - length / 7) % length];
+        mean += line[i] / (float)length;
+    }
+    float most = 1.0e-6f;
+    for (uint32_t i = 0; i < length; ++i) {
+        line[i] -= mean;
+        most = fmaxf(most, fabsf(line[i]));
+    }
+    for (uint32_t i = 0; i < length; ++i) line[i] /= most;
+    const float seconds = fminf(2.4f, (float)FRAMES / RATE), lasts = 1.9f * powf(220.0f / hz, 0.45f);
+    const float keep = expf(-6.9f / (lasts * hz));
+    float x1 = 0.0f, y1 = 0.0f, last = line[length - 1];
+    uint32_t at = 0;
+    for (uint32_t i = 0; i < at_time(seconds) && i < FRAMES; ++i) {
+        const float now = line[at], x = keep * 0.5f * (now + last), y = c * (x - y1) + x1;
+        last = now;
+        x1 = x;
+        y1 = y;
+        line[at] = y;
+        at = at + 1 == length ? 0 : at + 1;
+        mono[i] = now;
+    }
+    return finish(mono, seconds, mix(0.35f, 0.8f, force));
+}
+
+uint32_t obs_foley_pipe(float hz, float seconds, ObsFoleySeed *seed, float *mono) {
+    memset(mono, 0, FRAMES * sizeof(*mono));
+    seconds = fminf(fmaxf(seconds, 0.15f), (float)FRAMES / RATE - 0.3f);
+    const float rise = 0.035f + 6.0f / hz, end = seconds + 0.22f;
+    float phase[7], breath = 0.0f, narrow = 0.0f;
+    for (int h = 0; h < 7; ++h) phase[h] = TAU * unit(seed);
+    const float turn = TAU * hz / RATE;
+    for (uint32_t i = 0; i < at_time(end) && i < FRAMES; ++i) {
+        const float t = (float)i / RATE;
+        const float stands = (1.0f - expf(-t / rise)) * (t > seconds ? expf(-(t - seconds) / 0.05f) : 1.0f);
+        /* Higher partials speak first, and weaken as the tone settles. */
+        const float chiff = expf(-t / (1.2f * rise));
+        const float wave = 0.0012f * sinf(TAU * 5.1f * t) * clamp01((t - 0.4f) * 2.0f);
+        float v = 0.0f;
+        for (int h = 0; h < 7; ++h) {
+            static const float level[7] = {1.0f, 0.42f, 0.23f, 0.10f, 0.06f, 0.03f, 0.02f};
+            phase[h] += turn * (float)(h + 1) * (1.0f + wave);
+            if (hz * (float)(h + 1) < 0.45f * RATE)
+                v += level[h] * (h ? 1.0f + 1.6f * chiff : 1.0f) * sinf(phase[h]);
+        }
+        /* Air at the lip, tuned a little by the pipe. */
+        breath += (bipolar(seed) - breath) * 0.30f;
+        narrow += (breath - narrow) * fminf(3.0f * turn, 0.9f);
+        mono[i] = stands * v * 0.5f + (0.05f + 0.35f * chiff) * stands * (breath - narrow);
+    }
+    return finish(mono, end + 0.12f, 0.6f);
+}
+
 uint32_t obs_foley_swell(float hz, float seconds, ObsFoleySeed *seed,
                          float *mono) {
     memset(mono, 0, FRAMES * sizeof(*mono));
@@ -518,6 +610,152 @@ uint32_t obs_foley_bird(ObsFoleySeed *seed, float *mono) {
     return finish(mono, fminf(when + 0.05f, 2.4f), 0.8f);
 }
 
+/// Far away
+
+/* A tone whose pitch, loudness and rasp follow a line through a few points. */
+typedef struct { float at, hz, level; } Bend;
+static void glide(float *mono, float when, const Bend *line, int points, float rasp, float bright,
+                  float gain, ObsFoleySeed *n) {
+    const uint32_t start = at_time(when), count = at_time(line[points - 1].at);
+    float phase = 0.0f, rough = 0.0f;
+    int k = 0;
+    for (uint32_t i = 0; i < count && start + i < FRAMES; ++i) {
+        const float t = (float)i / RATE;
+        while (k < points - 2 && t > line[k + 1].at) ++k;
+        float u = clamp01((t - line[k].at) / (line[k + 1].at - line[k].at));
+        u = u * u * (3.0f - 2.0f * u);
+        rough += (bipolar(n) - rough) * 0.02f;
+        phase = fmodf(phase + TAU * mix(line[k].hz, line[k + 1].hz, u) * (1.0f + rasp * rough) / RATE, TAU);
+        const float level = mix(line[k].level, line[k + 1].level, u);
+        float x = 0.0f, h = 1.0f;
+        for (int p = 1; p <= 5; ++p, h *= bright) x += h * sinf((float)p * phase);
+        mono[start + i] += gain * level * x * (1.0f + 2.0f * rasp * rough);
+    }
+}
+
+uint32_t obs_foley_gull(ObsFoleySeed *seed, float *mono) {
+    memset(mono, 0, FRAMES * sizeof(*mono));
+    const float p = mix(0.85f, 1.15f, unit(seed));
+    const int cries = 1 + (int)(4.0f * unit(seed));
+    float when = 0.0f;
+    for (int i = 0; i < cries && when < 1.7f; ++i) {
+        const float last = vary(seed, i ? 0.24f : 0.55f, 0.2f), high = p * vary(seed, 1180.0f, 0.06f);
+        const Bend cry[4] = {{0, 0.72f * high, 0}, {0.18f * last, high, 1}, {0.6f * last, 0.86f * high, 0.7f}, {last, 0.55f * high, 0}};
+        glide(mono, when, cry, 4, 0.10f, 0.62f, 0.20f, seed);
+        when += last + mix(0.05f, 0.14f, unit(seed));
+    }
+    return finish(mono, fminf(when + 0.05f, 2.4f), 0.8f);
+}
+
+uint32_t obs_foley_owl(ObsFoleySeed *seed, float *mono) {
+    memset(mono, 0, FRAMES * sizeof(*mono));
+    const float hz = mix(330.0f, 400.0f, unit(seed));
+    /* Hoo ... hu, hu-hoooo. */
+    static const float at[4] = {0.0f, 1.05f, 1.27f, 1.46f}, last[4] = {0.42f, 0.13f, 0.12f, 0.80f};
+    for (int i = 0; i < 4; ++i) {
+        const Bend hoot[4] = {{0, 0.94f * hz, 0}, {0.25f * last[i], hz, 1}, {0.7f * last[i], 0.99f * hz, 0.8f}, {last[i], 0.92f * hz, 0}};
+        glide(mono, at[i], hoot, 4, i == 3 ? 0.05f : 0.02f, 0.10f, 0.32f, seed);
+    }
+    return finish(mono, 2.35f, 0.8f);
+}
+
+uint32_t obs_foley_bell(float hz, ObsFoleySeed *seed, float *mono) {
+    memset(mono, 0, FRAMES * sizeof(*mono));
+    static const float part[7][3] = {{0.5f, 2.6f, 0.30f}, {1.0f, 1.5f, 0.32f}, {1.19f, 1.1f, 0.26f}, {1.5f, 0.8f, 0.14f},
+                                     {2.0f, 0.7f, 0.24f}, {2.66f, 0.3f, 0.12f}, {4.1f, 0.14f, 0.07f}};
+    for (int i = 0; i < 7; ++i)
+        for (int twin = 0; twin < 2; ++twin) /* no casting is quite round: each one beats */
+            ring(mono, 0, hz * part[i][0] * (twin ? 1.0023f : 1.0f) * vary(seed, 1.0f, 0.0008f), part[i][1], 0.5f * part[i][2], 0.0012f);
+    const uint32_t end = at_time(0.5f); /* cut short by the buffer, not by the bell */
+    for (uint32_t i = 0; i < end; ++i) {
+        const float left = (float)i / (float)end;
+        mono[FRAMES - 1 - i] *= left * left;
+    }
+    return finish(mono, (float)FRAMES / RATE, 0.75f);
+}
+
+uint32_t obs_foley_groan(float hz, ObsFoleySeed *seed, float *mono) {
+    memset(mono, 0, FRAMES * sizeof(*mono));
+    const float a = vary(seed, hz, 0.12f), b = a * mix(0.72f, 1.25f, unit(seed)), last = mix(1.5f, 2.35f, unit(seed));
+    const Bend line[4] = {{0, a, 0}, {0.3f * last, 0.5f * (a + b), 0.8f}, {0.62f * last, b, 1}, {last, 0.93f * b, 0}};
+    glide(mono, 0, line, 4, 0.14f, 0.55f, 0.20f, seed);
+    /* It sets the rest of the pipe going. */
+    for (int i = 0; i < 4; ++i)
+        ring(mono, at_time(last * mix(0.1f, 0.7f, unit(seed))), hz * mix(2.5f, 7.0f, unit(seed)), 0.16f, 0.05f, 0.002f);
+    return finish(mono, fminf(last + 0.1f, 2.48f), 0.75f);
+}
+
+uint32_t obs_foley_creak(ObsFoleySeed *seed, float *mono) {
+    memset(mono, 0, FRAMES * sizeof(*mono));
+    /* It sticks and slips, faster while it is leant on. */
+    const float last = mix(0.35f, 0.9f, unit(seed)), body = mix(260.0f, 420.0f, unit(seed));
+    for (float t = 0.0f; t < last;) {
+        const float push = sinf(0.5f * TAU * t / last), force = 0.10f + 0.30f * push * unit(seed);
+        ring(mono, at_time(t), vary(seed, body, 0.03f), 0.018f, 0.6f * force, 0.0004f);
+        ring(mono, at_time(t), vary(seed, 2.7f * body, 0.05f), 0.009f, 0.5f * force, 0.0002f);
+        ring(mono, at_time(t), vary(seed, 6.1f * body, 0.08f), 0.004f, 0.35f * force, 0.0001f);
+        t += vary(seed, mix(0.040f, 0.011f, push), 0.35f);
+    }
+    return finish(mono, last + 0.15f, 0.7f);
+}
+
+uint32_t obs_foley_thunder(float near, ObsFoleySeed *seed, float *mono) {
+    memset(mono, 0, FRAMES * sizeof(*mono));
+    near = clamp01(near);
+    /* The bolt is kilometres long: its parts arrive one after the other. */
+    float slow = 0.0f, slower = 0.0f, roll = 0.0f, want = 0.0f;
+    const float cut = 1.0f - expf(-TAU * mix(70.0f, 420.0f, near) / RATE);
+    for (uint32_t i = 0; i < FRAMES; ++i) {
+        const float t = (float)i / (float)FRAMES;
+        if (i % 4096 == 0) want = powf(unit(seed), 1.5f);
+        roll += (want - roll) * 0.0004f;
+        slow += (bipolar(seed) - slow) * cut;
+        slower += (slow - slower) * cut;
+        const float shape = fminf(t / mix(0.25f, 0.02f, near), 1.0f) * (1.0f - t) * (1.0f - t);
+        mono[i] = slower * shape * (0.35f + 1.3f * roll) * mix(9.0f, 4.0f, near);
+    }
+    if (near > 0.6f) hiss(mono, 0, 1800.0f, 0.8f, 0.002f, 0.12f, 0.8f * near, seed);
+    return finish(mono, (float)FRAMES / RATE, 0.9f);
+}
+
+uint32_t obs_foley_shimmer(float hz, ObsFoleySeed *seed, float *mono) {
+    memset(mono, 0, FRAMES * sizeof(*mono));
+    static const float part[4][2] = {{1.0f, 0.26f}, {2.0f, 0.10f}, {2.76f, 0.06f}, {5.4f, 0.025f}};
+    const float peak = mix(0.25f, 0.55f, unit(seed)), last = 2.45f;
+    for (int i = 0; i < 4; ++i)
+        for (int twin = -1; twin <= 1; twin += 2) {
+            const float f = hz * part[i][0] * (1.0f + 0.0011f * (float)twin * vary(seed, 1.0f, 0.5f)), start = TAU * unit(seed);
+            for (uint32_t k = 0; k < at_time(last); ++k) {
+                const float t = (float)k / (last * RATE), up = t < peak ? t / peak : (1.0f - t) / (1.0f - peak);
+                mono[k] += 0.5f * part[i][1] * up * up * up * sinf(start + TAU * fmodf(f * (float)k / RATE, 1.0f));
+            }
+        }
+    return finish(mono, last, 0.8f);
+}
+
+uint32_t obs_foley_passage(const float *hz, uint32_t count, ObsFoleySeed *seed, float *mono) {
+    memset(mono, 0, FRAMES * sizeof(*mono));
+    const float opens = 0.62f, last = 2.45f;
+    float low = 0.0f, band = 0.0f;
+    for (uint32_t i = 0; i < at_time(last); ++i) {
+        const float t = (float)i / RATE;
+        const float in = t < opens ? powf(t / opens, 3.0f) : expf(-(t - opens) * 3.4f);
+        const float f = 2.0f * sinf(0.5f * TAU * (160.0f + 1500.0f * in) / RATE), x = bipolar(seed);
+        low += f * band; /* a filter that opens with the gust */
+        band += f * (x - low - 1.1f * band);
+        mono[i] = 0.34f * in * (band + 0.5f * low);
+    }
+    for (uint32_t v = 0; v < count; ++v) {
+        const float start = TAU * unit(seed), from = opens - 0.10f + 0.07f * (float)v;
+        for (uint32_t i = at_time(from); i < at_time(last); ++i) {
+            const float t = (float)i / RATE - from, left = (last - from - t) / (last - from);
+            mono[i] += 0.42f / (float)count * (1.0f - expf(-7.0f * t)) * left * left *
+                       (sinf(start + TAU * fmodf(hz[v] * t, 1.0f)) + 0.25f * sinf(TAU * fmodf(2.003f * hz[v] * t, 1.0f)));
+        }
+    }
+    return finish(mono, last, 0.85f);
+}
+
 /* Runs a generator past the end and folds the tail onto the head. */
 typedef float (*LoopFn)(ObsFoleySeed *n, float *state, float phase);
 
@@ -570,6 +808,22 @@ static float flame_sample(ObsFoleySeed *n, float *s, float phase) {
 
 void obs_foley_flame(ObsFoleySeed seed, float *mono, uint32_t frames) {
     make_loop(seed, mono, frames, flame_sample);
+}
+
+static float shore_sample(ObsFoleySeed *n, float *s, float phase) {
+    /* It rises slowly, breaks, and the foam sinks into the sand. */
+    const float turn = phase / TAU * 2.0f, t = turn - floorf(turn), late = floorf(turn) > 0.0f ? 0.72f : 1.0f;
+    const float up = t < 0.38f ? powf(t / 0.38f, 2.4f) : expf(-(t - 0.38f) * 5.2f);
+    const float foam = t > 0.36f ? (1.0f - expf(-(t - 0.36f) * 22.0f)) * expf(-(t - 0.36f) * 3.0f) : 0.0f;
+    const float x = bipolar(n);
+    s[0] += (x - s[0]) * (0.020f + 0.055f * up);
+    s[1] += (s[0] - s[1]) * 0.05f;
+    s[2] += (x - s[2]) * 0.34f;
+    return late * (s[1] * (0.35f + 3.4f * up) + (s[2] - s[0]) * (0.010f + 0.16f * foam));
+}
+
+void obs_foley_shore(ObsFoleySeed seed, float *mono, uint32_t frames) {
+    make_loop(seed, mono, frames, shore_sample);
 }
 
 static float room_sample(ObsFoleySeed *n, float *s, float phase) {

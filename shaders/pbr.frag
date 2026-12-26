@@ -120,6 +120,8 @@ layout(location = 0) out vec4 outColor;
 
 #include "scene_color.glsl"
 
+#include "dream_sky.glsl"
+#define DREAM_WORLD
 #include "pbr_shading.glsl"
 
 /// Main

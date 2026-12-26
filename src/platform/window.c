@@ -120,10 +120,10 @@ static void obs_gpu_profile_collect_slot(uint32_t frame_index) {
             timestamps[0], timestamps[1], context.profileTimestampValidBits,
             context.profileTimestampPeriod, &profile.stage_ns[stage]))
       continue;
-    profile.stage_mask |= UINT32_C(1) << stage;
+    profile.stage_mask |= UINT64_C(1) << stage;
   }
   profile.gpu_ns = profile.stage_ns[OBS_GPU_PROFILE_FRAME];
-  if (!(profile.stage_mask & (UINT32_C(1) << OBS_GPU_PROFILE_FRAME)))
+  if (!(profile.stage_mask & (UINT64_C(1) << OBS_GPU_PROFILE_FRAME)))
     return;
   s_gpu_ready[tail] = profile;
   s_gpu_ready_count++;
@@ -972,7 +972,7 @@ GLFWwindow *initWindow(int width, int height, const char *title) {
   ld->sun.color[2] = 0.8f;
   ld->sun.color[3] = 3.0f; // w=intensity
   ld->pointLightCount = 0;
-  ld->ambientIntensity = 0.4f;
+  ld->ambientIntensity = 1.0f;
   ld->iblEnabled = 0;
   ld->cameraPos[0] = 0.0f;
   ld->cameraPos[1] = 0.0f;
@@ -1229,7 +1229,7 @@ bool obs_headless_init(uint32_t width, uint32_t height, bool readback_enabled) {
   lighting->sun.color[1] = 0.95f;
   lighting->sun.color[2] = 0.8f;
   lighting->sun.color[3] = 3.0f;
-  lighting->ambientIntensity = 0.4f;
+  lighting->ambientIntensity = 1.0f;
   return true;
 }
 

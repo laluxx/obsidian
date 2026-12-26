@@ -226,6 +226,9 @@ void grab_confirm(void);
 void editor_grab_cursor_without_selection(void);
 void editor_grab_cursor_and_select(void);
 void editor_grab_selected_mesh(void);
+/* Every mesh that is selected, those inside selected groups too, each once.
+ * Returns how many were written. */
+int editor_selected_meshes(int *indices, int most);
 void cb_rotate_under_cursor(void);
 
 /// texture_drop.c

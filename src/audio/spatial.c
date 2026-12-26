@@ -15,6 +15,8 @@
 #define LINES 8
 #define LINE_FRAMES 4096u
 #define PROBES 32
+#define RING 8192u        /* what a live voice has written, and just played */
+#define RING_FAR 2311u    /* how far behind its second ear listens */
 
 /// State
 
@@ -24,6 +26,9 @@ typedef struct {
     VoiceState state;
     uint32_t generation;
     float *samples; /* owned; released by the owner thread */
+    ObsVoiceFill fill; /* live: `samples` is a ring, `written` counts frames */
+    void *live;
+    uint64_t written;
     uint32_t frames;
     double cursor;  /* negative while the sound is still on its way */
     ObsVoiceDesc desc;
@@ -48,11 +53,14 @@ static ObsAcousticBox *s_boxes;
 static uint32_t s_box_count;
 static bool s_ready, s_steam, s_device, s_binaural = true;
 static ObsAir s_air = OBS_AIR_DEFAULT;
+static float s_immersed; /* atomic */
+static float s_under;    /* the mixer's, gliding there */
 static float s_reverb = 1.0f, s_volume = 1.0f;
 static float s_pending[BLOCK * 2];
 static uint32_t s_pending_at = BLOCK;
 
 /* Fallback reverb: eight delays mixed by a Hadamard matrix. */
+static float s_boom, s_boom_low;
 static float s_lines[LINES][LINE_FRAMES], s_damp[LINES];
 static uint32_t s_line_at;
 static float s_room_decay = 0.8f, s_room_level;
@@ -199,12 +207,9 @@ static float clarity(const ObsAir *air, float metres) {
     return hz >= 19900.0f ? 1.0f : 1.0f - expf(-6.2831853f * hz / RATE);
 }
 
-ObsVoice obs_voice_play(const float *mono, uint32_t frames,
-                        const ObsVoiceDesc *desc) {
-    if (!s_ready || !mono || !frames || !desc) return 0;
-    float *samples = malloc(frames * sizeof(*samples));
-    if (!samples) return 0;
-    memcpy(samples, mono, frames * sizeof(*samples));
+/* Takes `samples` over. */
+static ObsVoice start(float *samples, uint32_t frames, ObsVoiceFill fill,
+                      void *live, const ObsVoiceDesc *desc) {
     pthread_mutex_lock(&s_lock);
     int slot = -1;
     double oldest = -INFINITY;
@@ -229,6 +234,8 @@ ObsVoice obs_voice_play(const float *mono, uint32_t frames,
                      .generation = generation ? generation : 1u,
                      .samples = samples,
                      .frames = frames,
+                     .fill = fill,
+                     .live = live,
                      .desc = *desc,
                      .fresh = true,
                      .distance = -1.0f,
@@ -255,6 +262,34 @@ ObsVoice obs_voice_play(const float *mono, uint32_t frames,
     pthread_mutex_unlock(&s_lock);
     free(samples);
     return handle;
+}
+
+ObsVoice obs_voice_play(const float *mono, uint32_t frames,
+                        const ObsVoiceDesc *desc) {
+    if (!s_ready || !mono || !frames || !desc) return 0;
+    float *samples = malloc(frames * sizeof(*samples));
+    if (!samples) return 0;
+    memcpy(samples, mono, frames * sizeof(*samples));
+    return start(samples, frames, NULL, NULL, desc);
+}
+
+ObsVoice obs_voice_stream(ObsVoiceFill fill, void *state, const ObsVoiceDesc *desc) {
+    if (!s_ready || !fill || !desc) return 0;
+    float *ring = calloc(RING, sizeof(*ring));
+    if (!ring) return 0;
+    ObsVoiceDesc lasting = *desc;
+    lasting.loop = true; /* never robbed of its slot, and may be wide */
+    return start(ring, RING, fill, state, &lasting);
+}
+
+void obs_voice_end(ObsVoice handle) {
+    pthread_mutex_lock(&s_lock);
+    Voice *v = lookup(handle);
+    if (v) {
+        v->state = FINISHED;
+        v->fill = NULL;
+    }
+    pthread_mutex_unlock(&s_lock);
 }
 
 void obs_voice_move(ObsVoice handle, const float position[3]) {
@@ -298,6 +333,10 @@ void obs_spatial_set_air(const ObsAir *air) {
     pthread_mutex_unlock(&s_lock);
 }
 ObsAir obs_spatial_air(void) { return s_air; }
+void obs_spatial_set_immersed(float amount) {
+    amount = fminf(fmaxf(amount, 0.0f), 1.0f);
+    __atomic_store(&s_immersed, &amount, __ATOMIC_RELAXED);
+}
 void obs_spatial_set_binaural(bool enabled) { s_binaural = enabled; }
 void obs_spatial_set_reverb(float level) { s_reverb = fmaxf(level, 0.0f); }
 void obs_spatial_set_volume(float level) { s_volume = fmaxf(level, 0.0f); }
@@ -443,7 +482,18 @@ static void room(const float *send, float *left, float *right) {
 static bool fetch(Voice *v, float *mono, float *far) {
     const float step = (v->target - v->gain) / BLOCK;
     const float bend = (v->shift_goal - v->shift) * 0.2f / BLOCK;
-    const float haze = (v->clear_goal - v->clear) * 0.2f / BLOCK;
+    /* The surface turns back nearly all that meets it, from either side. */
+    const float across = v->desc.local ? 0.0f : v->desc.wet ? 1.0f - s_under : s_under;
+    const float murk = v->desc.wet && s_under > 0.5f ? 1.0f : v->clear_goal;
+    const float haze = (murk + (0.055f - murk) * across - v->clear) * 0.2f / BLOCK;
+    if (v->fill) {
+        const uint64_t need = (uint64_t)fmax(v->cursor, 0.0) + 2u +
+                              (uint64_t)(BLOCK * v->desc.pitch * fmaxf(v->shift, v->shift_goal));
+        while (v->written < need && need < v->written + RING - RING_FAR - OBS_VOICE_CHUNK) {
+            v->fill(v->live, v->samples + v->written % RING, OBS_VOICE_CHUNK);
+            v->written += OBS_VOICE_CHUNK;
+        }
+    }
     bool alive = true;
     for (int i = 0; i < BLOCK; ++i) {
         v->shift += bend;
@@ -453,32 +503,80 @@ static bool fetch(Voice *v, float *mono, float *far) {
             v->cursor += 1.0;
             continue;
         }
-        const uint32_t a = (uint32_t)v->cursor;
-        if (a >= v->frames) {
+        const uint64_t whole = (uint64_t)v->cursor;
+        const uint32_t a = (uint32_t)(v->fill ? whole % RING : whole);
+        if (!v->fill && whole >= v->frames) {
             mono[i] = 0.0f;
             alive = false;
             continue;
         }
         const uint32_t b = a + 1 < v->frames ? a + 1 : v->desc.loop ? 0 : a;
-        const float t = (float)(v->cursor - (double)a);
+        const float t = (float)(v->cursor - (double)whole);
         v->gain += step;
         v->dulled += ((v->samples[a] + (v->samples[b] - v->samples[a]) * t) * v->gain -
                       v->dulled) * v->clear;
         mono[i] = v->dulled;
         if (far) {
-            const float x = v->samples[(a + v->frames / 2u) % v->frames] * v->gain;
+            const float x = v->samples[(a + (v->fill ? RING - RING_FAR : v->frames / 2u)) % v->frames] * v->gain;
             v->dulled_far += (x - v->dulled_far) * v->clear;
             far[i] = v->dulled_far;
         }
         v->cursor += (double)(v->desc.pitch * v->shift);
-        if (v->desc.loop && v->cursor >= (double)v->frames)
+        if (v->desc.loop && !v->fill && v->cursor >= (double)v->frames)
             v->cursor -= (double)v->frames;
     }
     v->gain = v->target;
     return alive && !v->stopping;
 }
 
+/* One value that is no number would echo for ever, and nothing else be heard. */
+static bool sane(const float *x) {
+    float sum = 0.0f;
+    for (int k = 0; k < BLOCK; ++k) sum += fabsf(x[k]);
+    return isfinite(sum);
+}
+
+/// Meters
+
+static struct { float a1, a2, b, y1, y2, x1, x2, level; } s_bands[OBS_SPATIAL_BANDS];
+static uint32_t s_heard[OBS_SPATIAL_BANDS]; /* atomic, as bits of a float */
+
+static void measure(const float *stereo) {
+    if (s_bands[0].b == 0.0f)
+        for (int i = 0; i < OBS_SPATIAL_BANDS; ++i) {
+            const float hz = 40.0f * powf(300.0f, (float)i / (OBS_SPATIAL_BANDS - 1));
+            const float w = 6.2831853f * hz / AUDIO_SAMPLE_RATE, alpha = 0.21f * sinf(w);
+            s_bands[i].b = alpha / (1.0f + alpha);
+            s_bands[i].a1 = -2.0f * cosf(w) / (1.0f + alpha);
+            s_bands[i].a2 = (1.0f - alpha) / (1.0f + alpha);
+        }
+    for (int i = 0; i < OBS_SPATIAL_BANDS; ++i) {
+        float peak = 0.0f, y1 = s_bands[i].y1, y2 = s_bands[i].y2, x1 = s_bands[i].x1, x2 = s_bands[i].x2;
+        for (int k = 0; k < BLOCK; ++k) {
+            const float x = 0.5f * (stereo[2 * k] + stereo[2 * k + 1]);
+            const float y = s_bands[i].b * (x - x2) - s_bands[i].a1 * y1 - s_bands[i].a2 * y2;
+            x2 = x1, x1 = x, y2 = y1, y1 = y;
+            peak = fmaxf(peak, fabsf(y));
+        }
+        if (!isfinite(y1)) y1 = y2 = x1 = x2 = peak = 0.0f;
+        s_bands[i].y1 = y1, s_bands[i].y2 = y2, s_bands[i].x1 = x1, s_bands[i].x2 = x2;
+        s_bands[i].level = fmaxf(peak, s_bands[i].level * expf(-(float)BLOCK / (0.28f * AUDIO_SAMPLE_RATE)));
+        const union { float f; uint32_t u; } bits = {s_bands[i].level};
+        __atomic_store_n(&s_heard[i], bits.u, __ATOMIC_RELAXED);
+    }
+}
+
+void obs_spatial_bands(float levels[OBS_SPATIAL_BANDS]) {
+    for (int i = 0; i < OBS_SPATIAL_BANDS; ++i) {
+        union { uint32_t u; float f; } v = {__atomic_load_n(&s_heard[i], __ATOMIC_RELAXED)};
+        levels[i] = v.f;
+    }
+}
+
 static void render_block(float *stereo) {
+    float immersed;
+    __atomic_load(&s_immersed, &immersed, __ATOMIC_RELAXED);
+    s_under += (immersed - s_under) * 0.12f;
     float left[BLOCK] = {0}, right[BLOCK] = {0}, send[BLOCK] = {0}, mono[BLOCK], far[BLOCK];
     const float *f = s_ears.forward, *u = s_ears.up;
     const float r[3] = {f[1] * u[2] - f[2] * u[1], f[2] * u[0] - f[0] * u[2],
@@ -489,7 +587,21 @@ static void render_block(float *stereo) {
         const float spread = v->desc.loop && !v->desc.local
                                  ? fminf(fmaxf(v->desc.spread, 0.0f), 1.0f) : 0.0f;
         const bool alive = fetch(v, mono, spread > 0.0f ? far : NULL);
+        if (!sane(mono) || (spread > 0.0f && !sane(far)) ||
+            !isfinite(v->desc.position[0] + v->desc.position[1] + v->desc.position[2] +
+                      v->distance_gain)) {
+            v->state = FINISHED;
+            v->fill = NULL;
+            continue;
+        }
         float shared = 1.0f;
+        if (!v->desc.local) {
+            const float lost = v->desc.wet ? 1.0f - s_under : s_under;
+            for (int k = 0; k < BLOCK; ++k) {
+                mono[k] *= 1.0f - 0.72f * lost;
+                if (spread > 0.0f) far[k] *= 1.0f - 0.72f * lost;
+            }
+        }
         if (v->desc.local) {
             for (int k = 0; k < BLOCK; ++k) {
                 left[k] += mono[k] * 0.7f;
@@ -506,11 +618,15 @@ static void render_block(float *stereo) {
             float direction[3] = {dot3(to, r) * scale, dot3(to, u) * scale,
                                   -dot3(to, f) * scale};
             if (scale == 0.0f) direction[2] = -1.0f;
+            /* Within arm's reach a point fills the head; under water all does. */
+            const float near = fminf(fmaxf((distance - 0.12f) / 0.5f, 0.0f), 1.0f);
+            const float placed = s_binaural ? (0.35f + 0.65f * near) * (1.0f - 0.8f * s_under) : 0.0f;
             if (s_steam) {
                 if (v->fresh) obs_steam_voice_reset(i);
-                obs_steam_voice_apply(i, point, direction, s_binaural, left, right,
+                obs_steam_voice_apply(i, point, direction, placed, left, right,
                                       &shared);
             } else {
+                direction[0] *= placed;
                 pan(v, point, direction, left, right);
                 shared = 0.3f + 0.7f * v->openness;
             }
@@ -529,14 +645,30 @@ static void render_block(float *stereo) {
         for (int k = 0; k < BLOCK; ++k) send[k] += mono[k] * wet;
         if (!alive) v->state = FINISHED;
     }
+    /* Small rooms would answer a step with a boom: what is lowest stays dry. */
+    for (int k = 0; k < BLOCK; ++k) {
+        s_boom += (send[k] - s_boom) * 0.0195f; /* 150 Hz */
+        s_boom_low += (s_boom - s_boom_low) * 0.0195f;
+        send[k] -= 2.0f * s_boom - s_boom_low; /* two poles */
+    }
     if (s_steam)
         obs_steam_reverb_apply(send, &s_ears, s_binaural, s_reverb, left, right);
     else if (s_reverb > 0.0f)
         room(send, left, right);
+    if (!sane(left) || !sane(right)) {
+        memset(left, 0, sizeof(left));
+        memset(right, 0, sizeof(right));
+        memset(s_lines, 0, sizeof(s_lines));
+        memset(s_damp, 0, sizeof(s_damp));
+        s_boom = s_boom_low = 0.0f;
+        for (uint32_t i = 0; s_steam && i < VOICES; ++i) obs_steam_voice_reset(i);
+        if (s_steam) obs_steam_room_reset();
+    }
     for (int k = 0; k < BLOCK; ++k) {
         stereo[2 * k] = left[k] * s_volume;
         stereo[2 * k + 1] = right[k] * s_volume;
     }
+    measure(stereo);
 }
 
 void obs_spatial_render(float *stereo, uint32_t frames) {

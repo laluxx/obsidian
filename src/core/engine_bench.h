@@ -60,7 +60,7 @@ typedef struct {
     uint32_t vertex2d_count;
     uint64_t gpu_ns;
     uint64_t gpu_stage_ns[OBS_GPU_PROFILE_STAGE_COUNT];
-    uint32_t gpu_stage_mask;
+    uint64_t gpu_stage_mask;
     uint64_t draw_calls;
     uint64_t indirect_draws;
     uint64_t submitted_vertices;

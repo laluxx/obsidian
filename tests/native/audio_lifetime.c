@@ -3,16 +3,18 @@
 #include "audio_contract.h"
 #include <assert.h>
 #include <limits.h>
+#include <math.h>
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
 
 static ma_device *current;
+static bool refuse;
 static ma_uint64 fixture_frames = 12, fixture_decoded = 12;
 static int read_result = MA_SUCCESS;
 ma_device_config ma_device_config_init(int type) { (void)type; return (ma_device_config){0}; }
 ma_result ma_device_init(void *unused, const ma_device_config *config,ma_device *device) {
-    (void)unused; device->config=*config; current=device; return MA_SUCCESS;
+    (void)unused; if (refuse) return MA_ERROR; device->config=*config; current=device; return MA_SUCCESS;
 }
 ma_result ma_device_start(ma_device *device) { (void)device; return MA_SUCCESS; }
 void ma_device_uninit(ma_device *device) { if (current == device) current=NULL; }
@@ -54,6 +56,32 @@ int main(void) {
     buf->frame_count=4;buf->loop=false;
     audio_buffer_seek(buf,2);assert(buf->cursor==2);
     audio_buffer_stop(buf);assert(!buf->playing);
+    /* A device that keeps asking is left alone; one that stopped is opened anew,
+     * and carries on with what was playing. */
+    assert(!audio_revive_if_silent(1.0));
+    for (int i = 1; i <= 20; ++i) {
+        current->config.dataCallback(current,mix,NULL,4);
+        assert(!audio_revive_if_silent(1.0 + 0.2 * i));
+    }
+    audio_buffer_play(buf);
+    current = NULL;
+    assert(!audio_revive_if_silent(5.3) && !current);
+    assert(audio_revive_if_silent(5.8) && current);
+    current->config.dataCallback(current,mix,NULL,4);
+    assert(mix[0]==1.f);
+    /* While it cannot be opened it keeps trying. */
+    assert(!audio_revive_if_silent(5.9));
+    refuse = true;
+    assert(!audio_revive_if_silent(7.0) && !current);
+    assert(!audio_revive_if_silent(8.0) && !current);
+    refuse = false;
+    assert(audio_revive_if_silent(9.0) && current);
+    /* No number, no sound; but nothing worse. */
+    audio_buffer_fill(buf,(float[8]){NAN,1,INFINITY,1,0,0,0,0},4);
+    audio_buffer_play(buf);
+    current->config.dataCallback(current,mix,NULL,4);
+    for (int i = 0; i < 8; ++i) assert(isfinite(mix[i]));
+    assert(mix[1] == 1.f);
     assert(!audio_load_wav("missing"));
     fixture_frames=(ma_uint64)UINT32_MAX+1u;
     assert(!audio_load_wav("huge"));

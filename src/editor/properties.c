@@ -8,6 +8,8 @@
 #include "editor_internal.h"
 #include "gizmo.h"
 #include "grass.h"
+#include "fluid.h"
+#include "water.h"
 #include "physics.h"
 #include "post.h"
 #include "spatial.h"
@@ -362,6 +364,66 @@ static bool aperture_write(const ObsProperty *p, const float v[4]) {
   return true;
 }
 
+/* The water nearest to the camera: a pool's, or the sea's. */
+static bool water_read(const ObsProperty *p, float v[4]) {
+  const ObsWaterLook *look = obs_water_look_near(camera.position);
+  if (!look)
+    return false;
+  memcpy(v, (const char *)look + p->offset,
+         p->kind == OBS_PROPERTY_COLOR ? 3 * sizeof(float) : sizeof(float));
+  if (p->kind == OBS_PROPERTY_COLOR)
+    v[3] = 1.0f;
+  return true;
+}
+static bool water_write(const ObsProperty *p, const float v[4]) {
+  ObsWaterLook *look = obs_water_look_near(camera.position);
+  if (look)
+    memcpy((char *)look + p->offset, v,
+           p->kind == OBS_PROPERTY_COLOR ? 3 * sizeof(float) : sizeof(float));
+  return look != NULL;
+}
+/* Of the tank one stands at. */
+static ObsFluidTank *tank_here(void) {
+  ObsFluidTank *t = obs_fluid_tank_near(camera.position);
+  return t && glm_vec3_distance(t->at, camera.position) < 14.0f ? t : NULL;
+}
+static size_t fluid_bytes(const ObsProperty *p) {
+  return p->kind == OBS_PROPERTY_NUMBER ? sizeof(float) : 3 * sizeof(float);
+}
+static bool fluid_read(const ObsProperty *p, float v[4]) {
+  const ObsFluidTank *t = tank_here();
+  if (t)
+    memcpy(v, (const char *)t + p->offset, fluid_bytes(p));
+  if (p->kind == OBS_PROPERTY_COLOR)
+    v[3] = 1.0f;
+  return t != NULL;
+}
+static bool fluid_write(const ObsProperty *p, const float v[4]) {
+  ObsFluidTank *t = tank_here();
+  if (t)
+    memcpy((char *)t + p->offset, v, fluid_bytes(p));
+  return t != NULL;
+}
+static bool sea_read(const ObsProperty *p, float v[4]) {
+  const ObsSea *sea = obs_water_sea();
+  if (sea) {
+    v[0] = *(const float *)((const char *)sea + p->offset);
+    if (v[0] == 0.0f && p->offset == offsetof(ObsSea, height))
+      v[0] = 1.0f;
+    if (v[0] == 0.0f && p->offset == offsetof(ObsSea, choppiness))
+      v[0] = 1.1f;
+  }
+  return sea != NULL;
+}
+static bool sea_write(const ObsProperty *p, const float v[4]) {
+  if (!obs_water_sea())
+    return false;
+  ObsSea sea = *obs_water_sea();
+  *(float *)((char *)&sea + p->offset) = v[0];
+  obs_water_set_sea(&sea);
+  return true;
+}
+
 static bool air_read(const ObsProperty *p, float v[4]) {
   const ObsAir air = obs_spatial_air();
   v[0] = p->offset ? air.humidity * 100.0f : air.temperature;
@@ -450,7 +512,8 @@ static const ObsProperty s_table[] = {
     MESH("alpha-mode", "Edges", CHOICE, alpha_mode, 0, 2, 0, .choices = "Solid|Cut|Blend"),
     MESH("alpha-cutoff", "Cut below", NUMBER, alpha_cutoff, 0, 1, 0.005f),
 
-    BODY("collider", "Shape", CHOICE, collider_type, 0, 3, 0, .choices = "None|Box|Ball|Pill"),
+    BODY("collider", "Shape", CHOICE, collider_type, 0, 6, 0,
+         .choices = "None|Box|Ball|Pill|Drum|Hull|Exact"),
     BODY("mass", "Mass (kg)", NUMBER, mass, 0, 1e5f, 0.5f),
     BODY("friction", "Friction", NUMBER, friction, 0, 1, 0.005f),
     BODY("bounce", "Bounce", NUMBER, restitution, 0, 1, 0.005f),
@@ -504,6 +567,10 @@ static const ObsProperty s_table[] = {
     GLOBAL("picture.saturation", "Saturation", NUMBER, &postSettings.saturation, 0, 2, 0.005f),
     GLOBAL("picture.bloom", "Bloom", NUMBER, &postSettings.bloom, 0, 0.5f, 0.001f),
     GLOBAL("picture.vignette", "Vignette", NUMBER, &postSettings.vignette, 0, 1, 0.005f),
+    GLOBAL("picture.paint", "Brush strokes", NUMBER, &postSettings.paint, 0, 1, 0.005f),
+    GLOBAL("picture.toning", "Toning", NUMBER, &postSettings.toning, 0, 1, 0.005f),
+    GLOBAL("picture.shadows", "Tone of shadows", COLOR, postSettings.dark, 0, 1, 0),
+    GLOBAL("picture.lights", "Tone of lights", COLOR, postSettings.bright, 0, 1, 0),
     GLOBAL("picture.grain", "Grain", NUMBER, &postSettings.grain, 0, 0.1f, 0.0005f),
 
     {"camera.position", "Position", VECTOR, 0, 0, 0.05f, .read = global_read, .write = camera_write, .at = camera.position},
@@ -527,6 +594,31 @@ static const ObsProperty s_table[] = {
     VIA("air.humidity", "Humidity (%)", NUMBER, air_read, air_write, 1, 0, 100, 0.25f),
     VIA("world.gravity", "Gravity", VECTOR, gravity_read, gravity_write, 0, 0, 0, 0.05f),
     GLOBAL("world.grass", "Grass", SWITCH, &grassEnabled, 0, 0, 0),
+#define WATER(id, label, kind, field, high, speed)                             \
+  VIA("water." id, label, kind, water_read, water_write, offsetof(ObsWaterLook, field), 0, high, speed)
+#define FLUID(id, label, kind, field, high, speed)                             \
+  VIA("fluid." id, label, kind, fluid_read, fluid_write, offsetof(ObsFluidTank, field), 0, high, speed)
+#define SEA(id, label, field, low, high, speed)                                \
+  VIA("sea." id, label, NUMBER, sea_read, sea_write, offsetof(ObsSea, field), low, high, speed)
+    GLOBAL("water.visible", "Water", SWITCH, &waterEnabled, 0, 0, 0),
+    WATER("swallows", "Swallows (1/m)", COLOR, absorb, 1, 0),
+    WATER("glow", "Glow of the depth", COLOR, scatter, 1, 0),
+    WATER("murk", "Murk (1/m)", NUMBER, murk, 2, 0.005f),
+    WATER("ripples", "Ripples", NUMBER, ripples, 1, 0.005f),
+    WATER("roughness", "Roughness", NUMBER, roughness, 0.6f, 0.002f),
+    WATER("foam", "Foam", NUMBER, foam, 3, 0.01f),
+    WATER("rain", "Rain on it", NUMBER, rain, 1, 0.005f),
+    FLUID("thickness", "Thickness (m2/s)", NUMBER, viscosity, 0.2f, 0.0005f),
+    FLUID("density", "Weight (kg/m3)", NUMBER, density, 20000, 10),
+    FLUID("fill", "Filled", NUMBER, fill, 0.45f, 0.002f),
+    FLUID("pump", "Pump", NUMBER, pour, 1, 0.005f),
+    FLUID("swallows", "Swallows (1/m)", VECTOR, absorb, 40, 0.05f),
+    FLUID("glow", "Colour of its body", COLOR, scatter, 1, 0),
+    FLUID("light", "Light behind it", COLOR, panel, 1, 0),
+    SEA("wind", "Wind (m/s)", wind, 0.5f, 28, 0.05f),
+    SEA("height", "Height of the waves", height, 0.05f, 3, 0.01f),
+    SEA("choppiness", "Sharp crests", choppiness, 0.05f, 2, 0.01f),
+    SEA("level", "Sea level", level, -8, 8, 0.02f),
 
     GLOBAL("editor.snap", "Snap to steps", SWITCH, &gizmo.snap, 0, 0, 0),
     GLOBAL("editor.bones", "Show bones", SWITCH, &editor_show_bones, 0, 0, 0),

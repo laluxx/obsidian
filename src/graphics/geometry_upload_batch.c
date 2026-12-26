@@ -62,6 +62,34 @@ bool obs_geometry_upload_plan(const ObsGeometryBudget *budget,
   return true;
 }
 
+bool obs_geometry_upload_read_file(FILE *file,
+                                   const ObsGeometryUploadPlan *plan,
+                                   void *destination,
+                                   size_t destination_bytes) {
+  if (!file || !plan || destination_bytes < plan->staging_bytes ||
+      (plan->staging_bytes && !destination))
+    return false;
+  for (unsigned i = 0; i < OBS_GEOM_POOL_COUNT; ++i) {
+    const ObsGeometryCopy *copy = &plan->copies[i];
+    if (copy->source_bytes > SIZE_MAX || copy->copy_bytes > SIZE_MAX ||
+        copy->source_bytes > copy->copy_bytes || copy->source_offset > SIZE_MAX)
+      return false;
+    const size_t offset = (size_t)copy->source_offset;
+    const size_t source_bytes = (size_t)copy->source_bytes;
+    const size_t copy_bytes = (size_t)copy->copy_bytes;
+    if (offset > plan->staging_bytes ||
+        copy_bytes > plan->staging_bytes - offset)
+      return false;
+    if (!copy_bytes)
+      continue;
+    unsigned char *ptr = (unsigned char *)destination + offset;
+    if (fread(ptr, 1, source_bytes, file) != source_bytes)
+      return false;
+    memset(ptr + source_bytes, 0, copy_bytes - source_bytes);
+  }
+  return true;
+}
+
 /// Failure-atomic CPU preparation
 bool obs_geometry_upload_prepare_file(FILE *file,
                                       const ObsGeometryBudget *budget,
@@ -75,17 +103,10 @@ bool obs_geometry_upload_prepare_file(FILE *file,
   next.bytes = next.plan.staging_bytes ? malloc(next.plan.staging_bytes) : NULL;
   if (next.plan.staging_bytes && !next.bytes)
     return false;
-  for (unsigned i = 0; i < OBS_GEOM_POOL_COUNT; ++i) {
-    const ObsGeometryCopy *c = &next.plan.copies[i];
-    if (!c->source_bytes)
-      continue;
-    unsigned char *ptr = next.bytes + (size_t)c->source_offset;
-    if (fread(ptr, 1, (size_t)c->source_bytes, file) !=
-        (size_t)c->source_bytes) {
-      free(next.bytes);
-      return false;
-    }
-    memset(ptr + c->source_bytes, 0, (size_t)(c->copy_bytes - c->source_bytes));
+  if (!obs_geometry_upload_read_file(file, &next.plan, next.bytes,
+                                     next.plan.staging_bytes)) {
+    free(next.bytes);
+    return false;
   }
   next.state = OBS_UPLOAD_PREPARED;
   *out = next;

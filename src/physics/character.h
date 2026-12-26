@@ -18,6 +18,7 @@ typedef struct {
     float step_height;
     float max_slope;
     float bob;          /* head-bob strength; 0 disables it */
+    float swim_speed;   /* 0 is 1.9 */
 } ObsCharacterTuning;
 
 extern const ObsCharacterTuning OBS_CHARACTER_TUNING_DEFAULT;
@@ -25,6 +26,7 @@ extern const ObsCharacterTuning OBS_CHARACTER_TUNING_DEFAULT;
 typedef struct {
     float move[2];      /* strafe (right +), forward (+); clamped to length 1 */
     float yaw;          /* same convention as Camera.yaw, in radians */
+    float pitch;        /* up is positive, in radians; only swimmers use it */
     bool jump, sprint, crouch; /* held state; press edges are detected here */
 } ObsCharacterInput;
 
@@ -47,7 +49,7 @@ typedef struct {
     float roll;         /* radians, tiny lean while strafing */
     float speed;        /* measured horizontal speed */
     float eye_height;
-    bool grounded, crouched;
+    bool grounded, crouched, swimming;
     ObsSurface surface;
 } ObsCharacterView;
 
@@ -56,8 +58,15 @@ typedef struct ObsCharacter ObsCharacter;
 /* Requires physics_init(). Destroy before physics_cleanup(). */
 ObsCharacter *obs_character_create(const float feet[3],
                                    const ObsCharacterTuning *tuning);
+/* Walks and falls differently from now on; its size stays what it was. */
+void obs_character_tune(ObsCharacter *character, const ObsCharacterTuning *tuning);
 void obs_character_destroy(ObsCharacter *character);
 void obs_character_teleport(ObsCharacter *character, const float feet[3]);
+/* Moves everything by `delta` without a stop, as if the world had been swapped. */
+void obs_character_shift(ObsCharacter *character, const float delta[3]);
+/* Height of the water surface where the character is; -INFINITY for none. Out
+ * of its depth it swims: where it looks, up with jump and down with crouch. */
+void obs_character_set_water(ObsCharacter *character, float surface);
 /* Runs whole 120 Hz ticks and keeps the remainder, so motion, step cadence and
  * jump height do not depend on the frame rate. */
 void obs_character_update(ObsCharacter *character,

@@ -13,6 +13,7 @@
 #include "gizmo.h"
 #include "live_editor.h"
 #include "live_eval.h"
+#include "physics.h"
 #include "properties.h"
 #include "runtime.h"
 #include "types.h"
@@ -1185,6 +1186,55 @@ static RuntimeValue *object_natural(void *c, int argc, RuntimeValue **argv) {
   return rt_value_float((double)obs_body_toughness(&body));
 }
 
+/// Colliders of what is selected, by its place among the selected
+
+static Mesh *selected(const RuntimeValue *nth) {
+  static int meshes[SCENE_TREE_MAX_NODES];
+  const int count = editor_selected_meshes(meshes, SCENE_TREE_MAX_NODES);
+  const int n = (int)number_of(nth);
+  return n >= 0 && n < count ? &scene->meshes.items[meshes[n]] : NULL;
+}
+static RuntimeValue *selected_count(void *c, int argc, RuntimeValue **argv) {
+  (void)c, (void)argc, (void)argv;
+  static int meshes[SCENE_TREE_MAX_NODES];
+  return rt_value_int(editor_selected_meshes(meshes, SCENE_TREE_MAX_NODES));
+}
+static RuntimeValue *selected_moves(void *c, int argc, RuntimeValue **argv) {
+  (void)c, (void)argc;
+  const Mesh *m = selected(argv[0]);
+  return rt_value_bool(m && m->mass > 0.0f);
+}
+static RuntimeValue *selected_collides(void *c, int argc, RuntimeValue **argv) {
+  (void)c, (void)argc;
+  const Mesh *m = selected(argv[0]);
+  return rt_value_bool(m && (m->collider_type || physics_mesh_has_body(m)));
+}
+static RuntimeValue *collider_match(void *c, int argc, RuntimeValue **argv) {
+  (void)c, (void)argc;
+  /* Asked for one kind after the other: measured on the first. */
+  static const Mesh *of;
+  static float match[OBS_COLLIDER_COUNT];
+  const Mesh *m = selected(argv[0]);
+  const int kind = (int)number_of(argv[1]);
+  if (!m || kind < 0 || kind >= OBS_COLLIDER_COUNT)
+    return rt_value_float(0.0);
+  if (kind <= OBS_COLLIDER_BOX || of != m)
+    (void)physics_mesh_match(m, match);
+  of = m;
+  return rt_value_float((double)match[kind]);
+}
+static RuntimeValue *collider_set(void *c, int argc, RuntimeValue **argv) {
+  (void)c, (void)argc;
+  Mesh *m = selected(argv[0]);
+  const int kind = (int)number_of(argv[1]);
+  if (!m || kind < 0 || kind >= OBS_COLLIDER_COUNT ||
+      !physics_mesh_set_collider(m, (ObsColliderKind)kind))
+    return no();
+  extern bool scene_topology_dirty;
+  scene_topology_dirty = true;
+  return yes();
+}
+
 /// Drawing a panel
 
 float obs_monad_ui_render_panel(float x, float row, float w) {
@@ -1248,6 +1298,11 @@ bool obs_monad_ui_register_live_api(MonadLiveEvaluator *evaluator) {
       {"object-shatter!", ">b", object_break, NULL},
       {"object-mend!", ">b", object_break, (void *)1},
       {"object-natural-toughness", ">f", object_natural, NULL},
+      {"selected-meshes", ">i", selected_count, NULL},
+      {"selected-moves?", "i>b", selected_moves, NULL},
+      {"selected-collides?", "i>b", selected_collides, NULL},
+      {"selected-collider-match", "ii>f", collider_match, NULL},
+      {"selected-collider!", "ii>b", collider_set, NULL},
       {"ui-heading", "s>b", ui_heading, NULL},
       {"ui-text", "s>b", ui_text, NULL},
       {"ui-title", "s>b", ui_text, (void *)1},

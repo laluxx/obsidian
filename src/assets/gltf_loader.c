@@ -134,6 +134,7 @@ static OmdlMeshMeta *omdl_metas = NULL;
 static uint32_t omdl_vertex_count = 0;
 static size_t omdl_vertex_capacity = 0;
 static uint32_t omdl_index_count = 0;
+static size_t omdl_index_capacity = 0;
 static uint32_t omdl_morph_count = 0;
 static uint32_t omdl_meshlet_count = 0;
 static uint32_t omdl_meshlet_vertex_count = 0;
@@ -147,6 +148,7 @@ static void omdl_discard_cook_arrays(void) {
   omdl_vertex_capacity = 0;
   free(omdl_indices);
   omdl_indices = NULL;
+  omdl_index_capacity = 0;
   free(omdl_morphs);
   omdl_morphs = NULL;
   free(omdl_meshlets);
@@ -346,6 +348,83 @@ static bool omdl_source_digest(const cgltf_data *data, uint64_t *out) {
   return true;
 }
 
+/* Hash external buffers through a small working window. Cache hits need the
+ * source bytes for identity, but not a second full-size cgltf buffer copy. */
+static bool omdl_source_digest_stream(const cgltf_data *data,
+                                      const char *filepath, uint64_t *out) {
+  if (!data || !filepath || !out || (!data->file_data && data->file_size))
+    return false;
+
+  size_t max_uri_length = 0;
+  bool needs_path = false;
+  for (size_t i = 0; i < data->buffers_count; ++i) {
+    const cgltf_buffer *buffer = &data->buffers[i];
+    if (buffer->data)
+      continue;
+    if (!buffer->uri) {
+      if (buffer->size)
+        return false;
+      continue;
+    }
+    if (!buffer->size || strncmp(buffer->uri, "data:", 5) == 0 ||
+        strstr(buffer->uri, "://"))
+      return false;
+    size_t uri_length = strlen(buffer->uri);
+    if (uri_length > max_uri_length)
+      max_uri_length = uri_length;
+    needs_path = true;
+  }
+
+  char *path = NULL;
+  if (needs_path) {
+    size_t filepath_length = strlen(filepath);
+    if (max_uri_length > SIZE_MAX - filepath_length - 1)
+      return false;
+    path = malloc(filepath_length + max_uri_length + 1);
+    if (!path)
+      return false;
+  }
+
+  uint64_t digest =
+      omdl_cache_digest_bytes(0, data->file_data, data->file_size);
+  digest = omdl_cache_digest_size(digest, data->file_size);
+  digest = omdl_cache_digest_size(digest, data->buffers_count);
+  unsigned char chunk[16 * 1024];
+  for (size_t i = 0; i < data->buffers_count; ++i) {
+    const cgltf_buffer *buffer = &data->buffers[i];
+    digest = omdl_cache_digest_size(digest, buffer->size);
+    if (buffer->data) {
+      digest = omdl_cache_digest_bytes(digest, buffer->data, buffer->size);
+      continue;
+    }
+    if (!buffer->uri)
+      continue;
+
+    cgltf_combine_paths(path, filepath, buffer->uri);
+    cgltf_decode_uri(path + strlen(path) - strlen(buffer->uri));
+    FILE *file = fopen(path, "rb");
+    if (!file) {
+      free(path);
+      return false;
+    }
+    size_t remaining = buffer->size;
+    while (remaining) {
+      size_t amount = remaining < sizeof(chunk) ? remaining : sizeof(chunk);
+      if (fread(chunk, 1, amount, file) != amount) {
+        fclose(file);
+        free(path);
+        return false;
+      }
+      digest = omdl_cache_digest_bytes(digest, chunk, amount);
+      remaining -= amount;
+    }
+    fclose(file);
+  }
+  free(path);
+  *out = digest;
+  return true;
+}
+
 /* Conservative build-ABI identity for the still-native OMDL payload.
  * Full cross-architecture portability requires field-wise serialization. */
 static uint64_t omdl_native_abi_tag(void) {
@@ -421,6 +500,28 @@ static bool omdl_source_mesh_count(const cgltf_data *data, uint32_t *count) {
   }
   *count = (uint32_t)total;
   return true;
+}
+
+static bool omdl_cache_source_structure_matches(const cgltf_data *data,
+                                                const OmdlHeader *header) {
+  uint32_t source_mesh_count = 0;
+  return data && header && omdl_source_mesh_count(data, &source_mesh_count) &&
+         source_mesh_count == header->mesh_count &&
+         data->nodes_count <= header->node_count &&
+         data->skins_count == header->skin_count &&
+         data->animations_count == header->anim_count;
+}
+
+static void omdl_cache_discard_candidate(FILE **cache_file) {
+  if (cache_file && *cache_file) {
+    fclose(*cache_file);
+    *cache_file = NULL;
+  }
+  free(omdl_cache_metas);
+  omdl_cache_metas = NULL;
+  omdl_scene_graph_destroy(omdl_cache_osg);
+  omdl_cache_osg = NULL;
+  is_omdl_cache_hit = false;
 }
 
 static bool omdl_cache_preflight(FILE *fp, OmdlLayout *layout,
@@ -935,24 +1036,24 @@ static Mesh create_mesh_from_primitive(cgltf_primitive *prim, cgltf_data *data,
   }
 
   size_t vertex_count = pos_accessor->count;
+  cgltf_accessor *indices_accessor = prim->indices;
+  size_t index_count = indices_accessor ? indices_accessor->count : 0;
   if (vertex_count > UINT32_MAX || omdl_vertex_count > omdl_vertex_capacity ||
-      vertex_count > omdl_vertex_capacity - omdl_vertex_count) {
+      vertex_count > omdl_vertex_capacity - omdl_vertex_count ||
+      index_count > UINT32_MAX || omdl_index_count > omdl_index_capacity ||
+      index_count > omdl_index_capacity - omdl_index_count) {
     s_staged_mesh_failed = true;
     return mesh;
   }
   uint32_t final_vertex_count = (uint32_t)vertex_count;
+  uint32_t final_index_count = (uint32_t)index_count;
   Vertex *final_vertices =
       final_vertex_count ? &omdl_vertices[omdl_vertex_count] : NULL;
+  uint32_t *indices =
+      final_index_count ? &omdl_indices[omdl_index_count] : NULL;
 
   // Handle indices
-  cgltf_accessor *indices_accessor = prim->indices;
-  size_t index_count = 0;
-  uint32_t *indices = NULL;
-
   if (indices_accessor) {
-    index_count = indices_accessor->count;
-    indices = malloc(index_count * sizeof(uint32_t));
-
     for (size_t i = 0; i < index_count; i++) {
       indices[i] = (uint32_t)cgltf_accessor_read_index(indices_accessor, i);
     }
@@ -965,7 +1066,6 @@ static Mesh create_mesh_from_primitive(cgltf_primitive *prim, cgltf_data *data,
   mesh.visible = true;
   apply_material(&mesh, prim->material, data);
 
-  uint32_t final_index_count = (uint32_t)index_count;
   uint32_t final_morph_count = (uint32_t)prim->targets_count;
 
   uint32_t *final_indices = NULL;
@@ -1291,11 +1391,7 @@ static Mesh create_mesh_from_primitive(cgltf_primitive *prim, cgltf_data *data,
     omdl_vertex_count += final_vertex_count;
   }
   if (final_index_count > 0) {
-    omdl_indices =
-        realloc(omdl_indices,
-                (omdl_index_count + final_index_count) * sizeof(uint32_t));
-    memcpy(&omdl_indices[omdl_index_count], final_indices,
-           final_index_count * sizeof(uint32_t));
+    /* final_indices already occupies its exact slice in the pre-sized array. */
     omdl_index_count += final_index_count;
   }
   if (final_morph_count > 0) {
@@ -1345,8 +1441,6 @@ static Mesh create_mesh_from_primitive(cgltf_primitive *prim, cgltf_data *data,
     omdl_meshlet_triangle_count += final_ml_triangle_count;
   }
 
-  if (final_indices)
-    free(final_indices);
   if (final_morphs)
     free(final_morphs);
   if (final_meshlets)
@@ -1451,7 +1545,8 @@ static void process_node(cgltf_node *node, cgltf_data *data, Meshes *meshes,
   }
 }
 
-static bool count_node_vertices(const cgltf_node *node, size_t *total) {
+static bool count_node_geometry(const cgltf_node *node, size_t *vertex_total,
+                                size_t *index_total) {
   if (node->mesh) {
     for (size_t i = 0; i < node->mesh->primitives_count; ++i) {
       const cgltf_primitive *primitive = &node->mesh->primitives[i];
@@ -1462,16 +1557,22 @@ static bool count_node_vertices(const cgltf_node *node, size_t *total) {
           position = attribute->data;
       }
       if (position) {
-        if (*total > UINT32_MAX ||
-            position->count > (size_t)UINT32_MAX - *total)
+        if (*vertex_total > UINT32_MAX ||
+            position->count > (size_t)UINT32_MAX - *vertex_total)
           return false;
-        *total += position->count;
+        *vertex_total += position->count;
+        if (primitive->indices) {
+          if (*index_total > UINT32_MAX ||
+              primitive->indices->count > (size_t)UINT32_MAX - *index_total)
+            return false;
+          *index_total += primitive->indices->count;
+        }
       }
     }
   }
 
   for (size_t i = 0; i < node->children_count; ++i)
-    if (!count_node_vertices(node->children[i], total))
+    if (!count_node_geometry(node->children[i], vertex_total, index_total))
       return false;
   return true;
 }
@@ -1491,27 +1592,37 @@ void load_gltf_meshes(cgltf_data *data, Meshes *meshes) {
   cgltf_scene *scene_root = data->scene ? data->scene : &data->scenes[0];
 
   if (!is_omdl_cache_hit) {
-    /* Size the final contiguous vertex array once for the exact scene walk.
-     * Primitive cooking can then write directly into its final cache slice. */
+    /* Size both final arrays once for the exact scene walk. Primitive cooking
+     * writes directly into each cache slice, avoiding per-primitive staging
+     * allocations, reallocations, and copies. */
     size_t vertex_capacity = 0;
+    size_t index_capacity = 0;
     for (size_t i = 0; i < scene_root->nodes_count; ++i) {
-      if (!count_node_vertices(scene_root->nodes[i], &vertex_capacity)) {
+      if (!count_node_geometry(scene_root->nodes[i], &vertex_capacity,
+                               &index_capacity)) {
         s_staged_mesh_failed = true;
         return;
       }
     }
-    if (vertex_capacity > SIZE_MAX / sizeof(*omdl_vertices)) {
+    if (vertex_capacity > SIZE_MAX / sizeof(*omdl_vertices) ||
+        index_capacity > SIZE_MAX / sizeof(*omdl_indices)) {
       s_staged_mesh_failed = true;
       return;
     }
-    if (vertex_capacity) {
-      omdl_vertices = malloc(vertex_capacity * sizeof(*omdl_vertices));
-      if (!omdl_vertices) {
-        s_staged_mesh_failed = true;
-        return;
-      }
+    Vertex *vertices =
+        vertex_capacity ? malloc(vertex_capacity * sizeof(*vertices)) : NULL;
+    uint32_t *indices =
+        index_capacity ? malloc(index_capacity * sizeof(*indices)) : NULL;
+    if ((vertex_capacity && !vertices) || (index_capacity && !indices)) {
+      free(vertices);
+      free(indices);
+      s_staged_mesh_failed = true;
+      return;
     }
+    omdl_vertices = vertices;
+    omdl_indices = indices;
     omdl_vertex_capacity = vertex_capacity;
+    omdl_index_capacity = index_capacity;
   }
 
   printf("Processing scene with %zu root nodes\n", scene_root->nodes_count);
@@ -1799,13 +1910,15 @@ bool load_gltf(const char *filepath, Scene *scene) {
       cache_enabled = false;
   }
 
-  /* The source is parsed before validating a cache hit so that current
-   * decoded buffer content participates in the cache identity. */
+  /* Parse source metadata first. External buffer bytes can be hashed through
+   * a bounded window before deciding whether a full buffer load is needed. */
   OmdlLayout cache_layout = {0};
   is_omdl_cache_hit = false;
   FILE *fomdl = NULL;
   uint64_t source_digest = 0;
   uint64_t abi_tag = omdl_native_abi_tag();
+  bool buffers_loaded = false;
+  bool source_digest_ready = false;
   cgltf_options options = {0};
   cgltf_data *data = NULL;
   if (cgltf_parse_file(&options, filepath, &data) != cgltf_result_success) {
@@ -1819,26 +1932,12 @@ bool load_gltf(const char *filepath, Scene *scene) {
     return false;
   }
 
-  // Must load buffers even on cache hit until animations/skins are fully
-  // serialized into OMDL
-  if (cgltf_load_buffers(&options, data, filepath) != cgltf_result_success) {
-    cgltf_free(data);
-    if (fomdl)
-      fclose(fomdl);
-    free(omdl_cache_metas);
-    omdl_cache_metas = NULL;
-    omdl_scene_graph_destroy(omdl_cache_osg);
-    omdl_cache_osg = NULL;
-    is_omdl_cache_hit = false;
-    return false;
-  }
-
   /* Old ABI-native cache files cannot accidentally masquerade as v2:
    * they fail the portable envelope check and are recooked automatically. */
-  if (!omdl_source_digest(data, &source_digest))
-    cache_enabled = false;
-  fomdl = cache_enabled ? obs_cache_open(omdl_path) : NULL;
-  if (fomdl) {
+  if (cache_enabled)
+    fomdl = obs_cache_open(omdl_path);
+  if (fomdl && omdl_source_digest_stream(data, filepath, &source_digest)) {
+    source_digest_ready = true;
     if (omdl_cache_preflight(fomdl, &cache_layout, source_digest, abi_tag,
                              &omdl_cache_metas, &omdl_cache_osg)) {
       is_omdl_cache_hit = true;
@@ -1851,23 +1950,50 @@ bool load_gltf(const char *filepath, Scene *scene) {
     }
   }
 
-  if (is_omdl_cache_hit) {
-    uint32_t source_mesh_count = 0;
-    const OmdlHeader *h = &cache_layout.header;
-    if (!omdl_source_mesh_count(data, &source_mesh_count) ||
-        source_mesh_count != h->mesh_count ||
-        data->nodes_count > h->node_count || /* plus extra primitives */
-        data->skins_count != h->skin_count ||
-        data->animations_count != h->anim_count) {
-      fprintf(stderr, "[OMDL] cache/source structure changed; rebuilding\n");
+  if (is_omdl_cache_hit &&
+      !omdl_cache_source_structure_matches(data, &cache_layout.header)) {
+    fprintf(stderr, "[OMDL] cache/source structure changed; rebuilding\n");
+    omdl_cache_discard_candidate(&fomdl);
+  }
+
+  if (fomdl && !source_digest_ready) {
+    if (cgltf_load_buffers(&options, data, filepath) != cgltf_result_success)
+      goto load_buffers_failed;
+    buffers_loaded = true;
+    if (!omdl_source_digest(data, &source_digest)) {
+      cache_enabled = false;
       fclose(fomdl);
       fomdl = NULL;
-      free(omdl_cache_metas);
-      omdl_cache_metas = NULL;
-      omdl_scene_graph_destroy(omdl_cache_osg);
-      omdl_cache_osg = NULL;
-      is_omdl_cache_hit = false;
+    } else {
+      source_digest_ready = true;
+      if (omdl_cache_preflight(fomdl, &cache_layout, source_digest, abi_tag,
+                               &omdl_cache_metas, &omdl_cache_osg)) {
+        is_omdl_cache_hit = true;
+      } else {
+        fprintf(stderr,
+                "[OMDL] invalid, stale or incompatible cache; rebuilding: %s\n",
+                omdl_path);
+        fclose(fomdl);
+        fomdl = NULL;
+      }
+      if (is_omdl_cache_hit &&
+          !omdl_cache_source_structure_matches(data, &cache_layout.header)) {
+        fprintf(stderr, "[OMDL] cache/source structure changed; rebuilding\n");
+        omdl_cache_discard_candidate(&fomdl);
+      }
     }
+  }
+
+  if (!is_omdl_cache_hit && !buffers_loaded) {
+    if (cgltf_load_buffers(&options, data, filepath) != cgltf_result_success)
+      goto load_buffers_failed;
+    buffers_loaded = true;
+  }
+  if (cache_enabled && !source_digest_ready) {
+    if (omdl_source_digest(data, &source_digest))
+      source_digest_ready = true;
+    else
+      cache_enabled = false;
   }
 
   if (is_omdl_cache_hit &&
@@ -1940,6 +2066,7 @@ bool load_gltf(const char *filepath, Scene *scene) {
     omdl_vertex_count = 0;
     omdl_vertex_capacity = 0;
     omdl_index_count = 0;
+    omdl_index_capacity = 0;
     omdl_morph_count = 0;
     omdl_mesh_count = 0;
     omdl_meshlet_count = 0;
@@ -2389,6 +2516,8 @@ bool load_gltf(const char *filepath, Scene *scene) {
     omdl_vertex_capacity = 0;
     if (omdl_indices)
       free(omdl_indices);
+    omdl_indices = NULL;
+    omdl_index_capacity = 0;
     if (omdl_morphs)
       free(omdl_morphs);
     if (omdl_metas)
@@ -2536,6 +2665,17 @@ bool load_gltf(const char *filepath, Scene *scene) {
     cgltf_free(data);
 
   return true;
+
+load_buffers_failed:
+  cgltf_free(data);
+  if (fomdl)
+    fclose(fomdl);
+  free(omdl_cache_metas);
+  omdl_cache_metas = NULL;
+  omdl_scene_graph_destroy(omdl_cache_osg);
+  omdl_cache_osg = NULL;
+  is_omdl_cache_hit = false;
+  return false;
 }
 
 bool obs_gltf_last_load_used_cache(void) { return is_omdl_cache_hit; }
