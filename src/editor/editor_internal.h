@@ -59,6 +59,7 @@ typedef struct {
   int mesh_index;
   uint32_t vertex_count;
   uint64_t expected_mesh_revision;
+  double when;
   Vertex *alternate_vertices;
   EditorMeshGeometrySnapshot geometry_before;
   bool topology_change;
@@ -229,6 +230,7 @@ void editor_grab_selected_mesh(void);
 /* Every mesh that is selected, those inside selected groups too, each once.
  * Returns how many were written. */
 int editor_selected_meshes(int *indices, int most);
+int editor_selected_fields(int *indices, int most);
 void cb_rotate_under_cursor(void);
 
 /// texture_drop.c

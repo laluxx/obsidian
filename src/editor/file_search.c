@@ -55,8 +55,9 @@ static void update_search_scroll(void) {
     (void)obs_monad_live_editor_filesystem_tree_selection(&selected, true);
     float lh = tree_view_row_height();
     float target_y_pos = s->selected_index * lh;
-    float ch = editor.panels[PANEL_RIGHT].size * editor.inspector_fs_split -
-               TITLE_H - PAD;
+    float ch = ((float)context.drawExtent.height - TITLE_H - PAD) *
+                   (1.0f - editor.inspector_fs_split) -
+               TITLE_H;
     float scroll_target = ed_fs_tree_state.scroll.target;
     if (!obs_monad_live_editor_tree_scroll_center_target(target_y_pos, ch,
                                                          &scroll_target)) {

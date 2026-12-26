@@ -20,6 +20,8 @@ typedef struct {
   size_t mesh;
   float strength; /* of the mesh, fully lit */
   int target;
+  void (*instead)(int argument); /* locked: what a click does then */
+  int argument;
 } Light;
 
 static struct {
@@ -35,6 +37,10 @@ static void press(int i) {
   Light *l = light_at(i);
   if (!l)
     return;
+  if (l->instead) {
+    l->instead(l->argument);
+    return;
+  }
   obs_light_set(i, !l->on);
   obs_museum_sound_switch(l->on, l->kind == OBS_LIGHT_TUBE, l->at);
 }
@@ -80,11 +86,23 @@ void obs_light_set(int light, bool on) {
     l->since = 0.0f;
   }
 }
+void obs_light_lock(int light, void (*instead)(int argument), int argument) {
+  Light *l = light_at(light);
+  if (l) {
+    l->instead = instead;
+    l->argument = argument;
+    if (instead && !l->on)
+      l->heat = l->level = 0.0f; /* it never burned */
+  }
+}
 int obs_light_count(void) { return lit.count; }
 
 const char *obs_light_hint(const ObsPanelButton *button) {
   if (!button || button->press != press)
     return NULL;
+  const Light *l = light_at(button->argument);
+  if (l && l->instead)
+    return "Dark until its place is found";
   return obs_light_on(button->argument) ? "Switch off" : "Switch on";
 }
 

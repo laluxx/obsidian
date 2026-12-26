@@ -14,7 +14,7 @@ MINT, GOLD = "#8fae7a", "#e2b978"
 HALLS = [("Surfaces", 0, 6), ("Light", 6, 10), ("Motion", 10, 14), ("Sound", 14, 17),
          ("Matter", 17, 22), ("Objects", 22, 35), ("Workshop", 35, 42), ("Meadow", 42, 45),
          ("Force", 45, 49), ("Court", 49, 50), ("Liquids", 50, 54), ("Music", 54, 55),
-         ("Planets", 55, 56), ("Study", 56, 57), ("Elsewhere", 57, 60)]
+         ("Planets", 55, 56), ("Study", 56, 57), ("Elsewhere", 57, 61)]
 LABEL = {"Surfaces": (-5.9, 1.4), "Light": (-3.2, -10.2), "Motion": (-2.7, -19.6), "Sound": (-19.9, -9.9),
          "Matter": (-18.6, -19.3), "Objects": (-6.3, -29.0), "Workshop": (-15.5, -29.0), "Meadow": (17.4, -33),
          "Force": (-10.0, 11.4), "Court": (-12.0, -3.9), "Liquids": (-25.6, 0.4), "Music": (-24.0, -9.6),
@@ -27,7 +27,7 @@ walls = [b for b in boxes if b[1] < 0.6 and b[4] > 2.4]
 low = [b for b in boxes if b[1] < 0.6 and 0.3 < b[4] <= 2.4]
 out = [f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="60 -8 1720 1044" role="img" aria-labelledby="t d">
   <title id="t">Floor plan of the museum</title>
-  <desc id="d">Eight connected halls, Surfaces, Light, Motion, Sound, Matter, Objects, Workshop and Force, a dark wing with four liquids, a music room, a planetarium, a study and a listening room behind it, a nave with a long pool at the end, a court with water, a meadow, and a forecourt with a basin before the house whose three corridors lead to other worlds. Dots mark exhibits.</desc>
+  <desc id="d">Eight connected halls, Surfaces, Light, Motion, Sound, Matter, Objects, Workshop and Force, a dark wing with four liquids, a music room, a planetarium, a study and a listening room behind it, a nave with a long pool at the end, a court with water, a meadow, and a forecourt with a basin before the house whose four corridors lead to other worlds. Dots mark exhibits.</desc>
   <style>
     .sans {{ font-family: system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }}
     .hall {{ font-size: 21px; font-weight: 600; fill: #f3f0e8; }}

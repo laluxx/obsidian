@@ -1,6 +1,7 @@
 /// museum — walkable showcase of the engine's features
 #pragma once
 #include "font.h"
+#include "glass.h"
 #include <GLFW/glfw3.h>
 #include <stdbool.h>
 
@@ -15,6 +16,13 @@ typedef struct {
   bool hold;         /* the same button, still down: turns what it was pressed on */
   int place;         /* 1..9 to go there, 10 for the beginning, 0 to stay */
   float focus, lens; /* wheel steps: focus distance, and lens opening */
+  float zoom;        /* wheel steps: how close everything is */
+  bool dig, rewind;  /* the other button, and Z; where ground can be dug */
+  int tool;          /* -1 or 1: what the hand holds there */
+  char view;         /* the key of a debug view, pressed this frame */
+  bool looks;        /* P is held: the looks have the wheel and the letters */
+  char look_key;
+  ObsGlassPointer glass; /* while the pane has the pointer */
 } ObsMuseumInput;
 
 /* `--museum` as the only argument, or OBSIDIAN_MUSEUM=1. */
@@ -27,6 +35,7 @@ void obs_museum_shutdown(void);
 ObsMuseumInput obs_museum_poll(GLFWwindow *window);
 void obs_museum_update(const ObsMuseumInput *input, float delta_time);
 void obs_museum_draw(void);
+void obs_museum_hide_hints(bool hidden); /* only the world and what is written in it, for pictures */
 /* The host calls this when it enters or leaves play mode (window.h). Edits are
  * kept: exhibits stay where they were put and what was deleted stays away. */
 void obs_museum_play(bool playing);

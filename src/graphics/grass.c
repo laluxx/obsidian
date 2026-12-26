@@ -134,6 +134,7 @@ void obs_grass_pipeline_create(VulkanContext *ctx) {
                                                          .stage_count = 3,
                                                          .layout = s_layout,
                                                          .depth = true,
+                                                         .coarse = true,
                                                          .name = "Grass"});
   if (!s_pipeline)
     fprintf(stderr, "Grass pipeline unavailable; fields will not be drawn\n");

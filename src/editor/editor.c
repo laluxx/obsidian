@@ -1,6 +1,9 @@
 /// editor — start, update, draw and route input
 #include "../monad/ui_api.h"
 #include "editor_internal.h"
+#include "model_drop.h"
+#include "panel_dock.h"
+#include "glass.h"
 #include "toolbar.h"
 #include "add_menu.h"
 #include "animation_editor.h"
@@ -46,7 +49,6 @@ float ed_search_anim_t = 0.0f;
 KeyChordMap editor_search_keymap;
 // Animation constants
 #define EDITOR_MAX_DT 0.05f     // cap dt to avoid jumps after focus loss
-#define EDITOR_ANIM_SPEED 12.0f // how fast t chases target_t
 
 /// Implementation
 
@@ -124,7 +126,7 @@ bool editor_wants_mouse_internal(bool include_message_hover,
 
   if (ed_ui_active_id != NULL && ed_ui_active_id != &ed_file_drag_active)
     return true; // Actively dragging UI
-  if (editor_toolbar_contains(ed_ui_mx, ed_ui_my))
+  if (panel_dock_holds() || editor_toolbar_contains(ed_ui_mx, ed_ui_my) || obs_glass_contains(ed_ui_mx, ed_ui_my))
     return true;
   for (int i = 0; i < PANEL_COUNT; i++) {
     Panel *p = &editor.panels[i];
@@ -151,7 +153,11 @@ void editor_mouse_move(double xpos, double ypos) {
     float dy = (float)ed_ui_my - s_message.press_y;
     s_message.moved_since_press = dx * dx + dy * dy > 25.0f;
   }
-  if (ed_file_drag_active) {
+  if (model_drop_carried()) {
+    ObsViewportPixel pixel;
+    const bool there = !editor_wants_mouse() && editor_file_drag_pixel(xpos, ypos, &pixel);
+    model_drop_aim(there ? pixel.x : -1.0, there ? pixel.y : -1.0);
+  } else if (ed_file_drag_active) {
     ObsViewportPixel pixel;
     if (!editor_wants_mouse() && editor_file_drag_pixel(xpos, ypos, &pixel))
       (void)editor_update_file_texture_preview(pixel.x, pixel.y);
@@ -188,9 +194,25 @@ void editor_mouse_move(double xpos, double ypos) {
   }
 }
 
+/* Escape lets go of a file that is dragged, and puts its model away. */
+bool editor_file_drag_key(int key, int action) {
+  const bool model = model_drop_key(key, action);
+  if (!model && (key != GLFW_KEY_ESCAPE || action != GLFW_PRESS || !ed_file_drag_active))
+    return false;
+  if (ed_ui_active_id == &ed_file_drag_active)
+    ed_ui_active_id = NULL;
+  ed_file_drag_active = ed_file_drag_load_requested = false;
+  ed_file_drag_item = NULL;
+  ed_ui_mdown = false;
+  editor_cancel_texture_preview();
+  return true;
+}
+
 bool editor_scroll(double x, double y, double x_offset, double y_offset) {
   if (!editor.initialized || (x_offset == 0.0 && y_offset == 0.0))
     return false;
+  if (model_drop_scroll(y_offset, hierarchy_modifier_down(GLFW_KEY_LEFT_SHIFT, GLFW_KEY_RIGHT_SHIFT)))
+    return true;
   return obs_scroll_wheel(context.window, (float)x,
                           (float)context.drawExtent.height - (float)y, x_offset,
                           y_offset);
@@ -315,6 +337,9 @@ void editor_mouse_button(int button, int action, int mods) {
         }
       }
 
+      if (panel_dock_press())
+        return;
+
       if (editor.panels[PANEL_BOTTOM].open &&
           editor.panels[PANEL_BOTTOM].t > 0.01f) {
         float px, py, pw, ph;
@@ -411,6 +436,7 @@ void editor_mouse_button(int button, int action, int mods) {
       if (ed_file_drag_active) {
         ed_file_drag_active = false;
         ed_ui_active_id = NULL;
+        model_drop_release();
 
         if (!ed_file_drag_load_requested && ed_file_drag_item) {
           bool over_panel = false;
@@ -574,10 +600,10 @@ void editor_init(void) {
   editor.inspector.aabb_color[3] = CT.bound.a;
   editor.hierarchy.selected_index = -1;
   editor.hierarchy.show_hidden = false;
-  editor.inspector_fs_split = 0.66f; // Split inspector/filesystem at 50%
-  editor.fs_split_target = 0.5f;
+  editor.inspector_fs_split = 0.66f;
+  editor.fs_split_target = 0.66f;
   editor.fs_split_start = 0.5f;
-  editor.fs_split_saved = 0.5f;
+  editor.fs_split_saved = 0.66f;
   editor.fs_anim_t = 1.0f;
   editor.fs_collapsed = false;
   editor.last_tab_click_time = 0.0;
@@ -616,6 +642,7 @@ void editor_init(void) {
   REGISTER_EDITOR_ACTION("editor-code-lens", code_lens_toggle);
   REGISTER_EDITOR_ACTION("editor-toggle-figures", editor_figures_toggle);
   REGISTER_EDITOR_ACTION("editor-toggle-guide", editor_guide_toggle);
+  REGISTER_EDITOR_ACTION("editor-toggle-glass", obs_glass_toggle);
   REGISTER_EDITOR_ACTION("editor-open-animation-editor", open_animation_editor);
   REGISTER_EDITOR_ACTION("editor-toggle-mesh-edit-mode",
                          editor_toggle_mesh_edit_mode);
@@ -811,22 +838,14 @@ void editor_update(void) {
     }
 
     if (!over_panel && !ed_file_drag_load_requested) {
-      const char *ext = strrchr(ed_file_drag_item->name, '.');
-      if (ext &&
-          (strcasecmp(ext, ".gltf") == 0 || strcasecmp(ext, ".glb") == 0)) {
-        ed_file_drag_load_requested =
-            editor_async_gltf_request(ed_file_drag_item->full_path);
-        if (!ed_file_drag_load_requested)
-          message(MSG_ERROR, "Could not queue asynchronous glTF load");
-      } else if (ext && strcasecmp(ext, ".obj") == 0) {
-        ed_file_drag_load_requested =
-            editor_async_obj_request(ed_file_drag_item->full_path);
-        if (!ed_file_drag_load_requested)
-          message(MSG_ERROR, "Could not queue asynchronous OBJ load");
+      if (model_drop_takes(ed_file_drag_item->full_path)) {
+        ed_file_drag_load_requested = model_drop_begin(ed_file_drag_item->full_path);
+        editor_mouse_move(ed_ui_mx, (double)context.drawExtent.height - ed_ui_my);
       }
     }
   }
 
+  model_drop_step(dt);
   if (ed_grab_active) {
     apply_grab_update();
   }
@@ -956,17 +975,7 @@ void editor_update(void) {
     }
   }
 
-  for (int i = 0; i < PANEL_COUNT; i++) {
-    Panel *p = &editor.panels[i];
-    float diff = p->target_t - p->t;
-
-    if (fabsf(diff) < 0.0001f) {
-      p->t = p->target_t;
-    } else {
-      // Exponential approach: smooth, frame-rate independent
-      p->t += diff * EDITOR_ANIM_SPEED * dt;
-    }
-  }
+  panel_dock_step(dt);
 
   obs_repl_panel_update(dt, ed_ui_mx,
                         (double)context.drawExtent.height - ed_ui_my);
@@ -1114,8 +1123,19 @@ void editor_render(void) {
   const bool guide_pressed = editor_guide_shown() && ed_ui_mclicked;
   if (guide_pressed)
     ed_ui_mclicked = false;
+  /* The glass lies on top of all of it: nothing under it hears a press. */
+  obs_glass_margins(editor_panel_visible_extent(PANEL_LEFT), editor_panel_visible_extent(PANEL_RIGHT), 56.0f);
+  if (context.window)
+    obs_glass_step(&(ObsGlassPointer){(float)ed_ui_mx, (float)ed_ui_my,
+                                      glfwGetMouseButton(context.window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS, true}, ed_ui_dt);
+  else
+    obs_glass_step(NULL, ed_ui_dt);
+  const bool on_glass = obs_glass_contains(ed_ui_mx, ed_ui_my), glass_pressed = on_glass && ed_ui_mclicked;
+  if (glass_pressed)
+    ed_ui_mclicked = false;
   code_lens_begin();
-  editor_toolbar_render(editor.font);
+  if (!panel_dock_shows(PANEL_DOCK_PICTURE))
+    editor_toolbar_render(editor.font);
 
   // Explicit Z-order: render BOTTOM panel last so it sits on top of the side
   // panels
@@ -1142,6 +1162,7 @@ void editor_render(void) {
 
     panel_draw_titlebar(p, x, y, w, h);
   }
+  panel_dock_render();
 
   colorpicker_render(&ed_color_picker, editor.font);
   if (ed_color_picker.visible)
@@ -1207,14 +1228,20 @@ void editor_render(void) {
                        powf((float)ed_ui_my - ed_file_drag_start_y, 2.0f));
     if (dist > 5.0f && editor.font) {
       float tw = measure_text_width(editor.font, ed_file_drag_item->name, 1.0f);
+      char told[96];
+      const bool telling = model_drop_told(told, sizeof(told));
+      if (telling)
+        tw = fmaxf(tw, measure_text_width(editor.font, told, 1.0f));
       float pad = 8.0f;
       float lh = editor.font->ascent - editor.font->descent;
 
       float draw_x = (float)ed_ui_mx + 15.0f;
       float draw_y = (float)ed_ui_my - 15.0f - lh - pad * 2.0f;
+      const float more = telling ? lh + 3.0f : 0.0f;
+      ed_shadow(draw_x, draw_y - more, tw + 20.0f + pad * 2.0f, lh + pad * 2.0f + more, 6.0f);
 
-      exQuad2D((vec2){draw_x, draw_y},
-               (vec2){tw + 20.0f + pad * 2.0f, lh + pad * 2.0f},
+      exQuad2D((vec2){draw_x, draw_y - more},
+               (vec2){tw + 20.0f + pad * 2.0f, lh + pad * 2.0f + more},
                (vec4){4.0f, 4.0f, 4.0f, 4.0f}, 0.0f, CT.bg_alt, CT.bg_alt);
 
       obs_icon_draw(ed_file_drag_item->type == FILE_ITEM_DIR
@@ -1225,6 +1252,9 @@ void editor_render(void) {
 
       text(editor.font, ed_file_drag_item->name, draw_x + pad + 20.0f,
            draw_y + pad + lh * 0.5f - 2.0f, CT.text);
+      if (telling)
+        text(editor.font, told, draw_x + pad + 20.0f,
+             draw_y - more + pad + lh * 0.5f - 2.0f, CT.text_dim);
     }
   }
 
@@ -1232,6 +1262,7 @@ void editor_render(void) {
     editor_mesh_edit_render_overlay();
 
   obs_editor_frames_render_window_layout();
+  obs_glass_draw(editor.font);
   ed_overlay_end();
   obs_monad_ui_run_commands();
   ed_ui_mclicked = false; // Reset one-frame click flag

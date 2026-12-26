@@ -3,6 +3,7 @@
 #include "editor_frames.h"
 #include "gizmo.h"
 #include "window.h"
+#include "world_shape.h"
 #include "hierarchy_selection_internal.h"
 
 /// State
@@ -188,15 +189,9 @@ editor_scene_node_screen_bounds(const SceneNode *node) {
   } else if (node->sdf_index >= 0 &&
              node->sdf_index < (int32_t)scene->sdf_count) {
     const SdfPrimitive *primitive = &scene->sdfs[node->sdf_index];
-    vec3 extent;
-    if (primitive->type == SDF_TYPE_SPHERE)
-      glm_vec3_copy(
-          (vec3){primitive->size[0], primitive->size[0], primitive->size[0]},
-          extent);
-    else
-      glm_vec3_copy(
-          (vec3){primitive->size[0], primitive->size[1], primitive->size[2]},
-          extent);
+    vec3 extent = {1.0f, 1.0f, 1.0f};
+    if (!obs_world_shape_extent(primitive, extent) && primitive->world)
+      return bounds; /* it has no end */
     vec3 minimum = {-extent[0], -extent[1], -extent[2]};
     vec3 maximum = {extent[0], extent[1], extent[2]};
     mat4 model;
@@ -359,9 +354,11 @@ static bool hierarchy_select_additive_node(int32_t node_index) {
     return false;
   SceneNode *node = &scene->tree.nodes[node_index];
   ObsMonadHierarchySelectionAction action;
-  if (!obs_monad_live_editor_hierarchy_selection(node_index, false, true, -1,
+  /* A second time takes it out again. */
+  const bool there = node->selected;
+  if (!obs_monad_live_editor_hierarchy_selection(node_index, there, !there, -1,
                                                  &action) ||
-      action != OBS_MONAD_HIERARCHY_SELECT_APPEND ||
+      action != (there ? OBS_MONAD_HIERARCHY_SELECT_TOGGLE : OBS_MONAD_HIERARCHY_SELECT_APPEND) ||
       !hierarchy_apply_selection_effect(action, node))
     return false;
   editor.hierarchy.selected_index = node_index;
@@ -373,11 +370,37 @@ static bool hierarchy_select_additive_node(int32_t node_index) {
   return true;
 }
 
+void editor_select_sdf(int index) {
+  inspector_deselect();
+  if (index < 0 || index >= (int)scene->sdf_count)
+    return;
+  g_selected_sdf_index = index;
+  gizmo.active = true;
+  for (int32_t i = 1; i < scene->tree.count; ++i)
+    if (scene->tree.nodes[i].sdf_index == index) {
+      scene->tree.nodes[i].selected = true;
+      editor.hierarchy.selected_index = i;
+      break;
+    }
+}
+
 bool hierarchy_select_additive_mesh(int mesh_index) {
   for (int32_t i = 1; i < scene->tree.count; ++i)
     if (scene->tree.nodes[i].mesh_index == mesh_index)
       return hierarchy_select_additive_node(i);
   return false;
+}
+
+bool hierarchy_select_gltf(const GLTFInstance *instance) {
+  if (!instance || !instance->mesh_count)
+    return false;
+  const int first = (int)instance->mesh_start_index, end = first + (int)instance->mesh_count;
+  inspector_select_mesh(first);
+  for (int32_t i = 1; i < scene->tree.count; ++i)
+    if (scene->tree.nodes[i].mesh_index >= first && scene->tree.nodes[i].mesh_index < end)
+      scene->tree.nodes[i].selected = true;
+  editor_hierarchy_promote_complete_gltfs(scene);
+  return true;
 }
 
 bool hierarchy_select_additive_sdf(int sdf_index) {
@@ -457,6 +480,15 @@ void hierarchy_sync_active_selection(int preferred) {
       return;
     }
   }
+  for (int i = 0; i < scene->tree.count; i++) {
+    const SceneNode *node = &scene->tree.nodes[i];
+    if (node->selected && node->sdf_index >= 0) {
+      editor.inspector.selected_mesh_index = -1;
+      g_selected_sdf_index = node->sdf_index;
+      gizmo.active = true;
+      return;
+    }
+  }
   inspector_deselect();
 }
 
@@ -484,6 +516,7 @@ void inspector_select_mesh_internal(int index) {
     editor_mesh_edit_release();
   }
   editor.inspector.selected_mesh_index = index;
+  g_selected_sdf_index = -1;
   editor.hierarchy.selected_index = index;
   gizmo.active = true;
   editor_selected_bone = NULL;

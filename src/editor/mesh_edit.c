@@ -166,6 +166,7 @@ static void editor_mesh_edit_history_push(Vertex *before, uint32_t vertex_count,
   }
   ed_mesh_edit_undo[ed_mesh_edit_undo_count++] =
       (EditorMeshEditUndoEntry){.owner_scene = scene,
+                                .when = glfwGetTime(),
                                 .mesh_index = mesh_index,
                                 .vertex_count = vertex_count,
                                 .expected_mesh_revision = scene->mesh_revision,
@@ -205,6 +206,7 @@ static void editor_mesh_edit_history_push_topology(
   }
   ed_mesh_edit_undo[ed_mesh_edit_undo_count++] =
       (EditorMeshEditUndoEntry){.owner_scene = scene,
+                                .when = glfwGetTime(),
                                 .mesh_index = mesh_index,
                                 .expected_mesh_revision = scene->mesh_revision,
                                 .geometry_before = *geometry_before,
@@ -908,6 +910,8 @@ static bool editor_mesh_edit_upload_topology(Vertex *vertices,
   free(meshlet_triangles);
   return ok;
 }
+
+double editor_mesh_edit_when(void) { return s_mesh_edit_undo_cursor ? ed_mesh_edit_undo[s_mesh_edit_undo_cursor - 1].when : -1.0; }
 
 EditorMeshEditUndoResult editor_mesh_edit_undo(void) {
   if (s_mesh_edit_undo_cursor == 0)

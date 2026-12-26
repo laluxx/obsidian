@@ -50,7 +50,7 @@ typedef struct {
   int freezeCulling;  // 1 = frozen, 0 = active
   int hzbValid;       // Previous-frame HZB is initialized and readable
   int multiViewCullingDisabled;
-  int _pad2;
+  float meshlets; /* metres within which each cluster has a colour of its own; below 0, beyond which */
   vec4 cascadeTexelWorld; // world size of one shadow texel, per cascade
   vec4 cascadeDepthRange; // world length of shadow depth [0,1], per cascade
   vec4 shadowParams;      // x=tan(half light angle) y=1/atlas z=PCSS w=strength
@@ -100,10 +100,17 @@ typedef struct {
 #define SDF_TYPE_SPHERE 0
 #define SDF_TYPE_BOX 1
 #define SDF_TYPE_TERRAIN 2
+/* These only exist in the melting world; they agree with ObsEditKind. */
+#define SDF_TYPE_CAPSULE 3
+#define SDF_TYPE_RING 4
+#define SDF_TYPE_CYLINDER 5
+#define SDF_TYPE_LAND 6
+#define SDF_TYPE_THINGS 7
 
 #define SDF_OP_UNION 0
 #define SDF_OP_SMOOTH_UNION 1
 #define SDF_OP_SMOOTH_SUBTRACT 2
+#define SDF_OP_STAIN 3 /* colours what is there, melting world only */
 
 typedef struct __attribute__((aligned(32))) {
   mat4 inverseTransform;
@@ -116,8 +123,8 @@ typedef struct __attribute__((aligned(32))) {
   float smoothness; // Blend factor
   int type;         // SDF_TYPE_SPHERE, SDF_TYPE_BOX, SDF_TYPE_TERRAIN
   int operation;    // SDF_OP_UNION, SDF_OP_SMOOTH_UNION
-  int _pad1;
-  int _pad2;
+  int octaves;      // of TERRAIN and LAND
+  int world;        // 1: part of the world everything melts into (sdf_world.h)
   int _pad3;
   int _pad4; // Pad to exactly 160 bytes (multiple of 32)
   int _pad5;
@@ -196,6 +203,11 @@ void renderer2D_clear_clip_rect(void);
 void quad2D(vec2 position, vec2 size, Color color);
 void quad2D_with_face(vec2 position, vec2 size, Color color,
                       const ObsFaceShaderData *face_data);
+/* A line through `count` points, `width` pixels wide, smooth at its sides and
+ * round at its ends; every point has a colour. Closed when the first is the last. */
+void stroke2D(const vec2 *points, uint32_t count, float width, const Color *colors);
+/* A convex shape through `count` points, in one colour. */
+void fill2D(const vec2 *points, uint32_t count, Color color);
 void exQuad2D(vec2 position, vec2 size, vec4 radii, float borderThickness,
               Color borderColor, Color color);
 void renderer2D_upload();
@@ -213,7 +225,7 @@ typedef enum {
   TEXTURE_STATUS_FAILED = 6
 } TextureStatus;
 
-typedef struct {
+typedef struct Texture2D {
   VkImage image;
   VkDeviceMemory memory;
   VkImageView view;
@@ -254,6 +266,9 @@ bool load_texture(VulkanContext *context, const char *filename,
                   Texture2D *texture);
 void destroy_texture(VulkanContext *context, Texture2D *texture);
 void texture2D(vec2 position, vec2 size, Texture2D *texture, Color tint);
+/* `part` is left, top, right, bottom of the texture, 0..1. */
+void texturePart2D(vec2 position, vec2 size, Texture2D *texture,
+                   const float part[4], float corner, Color tint);
 
 // Texture pool management
 void texture_pool_init();
@@ -620,5 +635,8 @@ void line_renderer_shutdown();
 
 void circle2D(vec2 center, float radius, Color color);
 void line2D(vec2 start, vec2 end, Color color);
+/* All that was drawn since a mark, bent as post_glass.frag bends its pane. */
+uint32_t renderer2D_mark(void);
+void renderer2D_bend(uint32_t mark, const float middle[2], const float half[2], float bend, float lean, float size);
 void triangle_col(vec2 p0, Color c0, vec2 p1, Color c1, vec2 p2, Color c2);
 void shaderQuad2D(vec2 position, vec2 size, int shaderId, vec4 customParams);

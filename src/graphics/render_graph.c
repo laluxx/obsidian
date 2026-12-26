@@ -47,6 +47,7 @@ struct RgPass {
   RgResId depth_resolve;
   VkResolveModeFlagBits depth_resolve_mode;
   bool depth_clear, has_depth;
+  const void *shading_rate; /* chained into the rendering info */
   RgExecuteFn exec_fn;
   void *user_data;
 };
@@ -384,6 +385,10 @@ bool rg_pass_depth_attachment_resolve(RgPass *p, RgResId id, RgResId resolve_id,
   p->depth_clear = clear;
   return true;
 }
+void rg_pass_shading_rate(RgPass *p, const void *attachment) {
+  if (p)
+    p->shading_rate = attachment;
+}
 void rg_pass_execute(RgPass *p, RgExecuteFn fn, void *data) {
   if (!p || !p->graph || p->graph->error != RG_OK)
     return;
@@ -570,6 +575,7 @@ bool rg_execute_checked(RgGraph *g, VkCommandBuffer cmd) {
             .clearValue.depthStencil = {1.0f, 0}};
       }
       VkRenderingInfo info = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+                              .pNext = p->shading_rate,
                               .renderArea = {{0, 0}, {width, height}},
                               .layerCount = 1,
                               .colorAttachmentCount = p->color_count,

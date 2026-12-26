@@ -1,0 +1,55 @@
+#version 460
+/// One brick: 512 distances, what they are made of, and where in it the surface runs
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 8) in;
+#include "field_common.glsl"
+layout(push_constant) uniform Push { Field field; } pc;
+layout(set = 0, binding = 0, r16f) uniform writeonly image3D distances;
+layout(set = 0, binding = 1, rgba8) uniform writeonly image3D colors;
+layout(set = 0, binding = 2, rgba8) uniform writeonly image3D stuffs;
+#define field pc.field
+#include "field.glsl"
+shared float around[512];
+shared uint  lowX, lowY, lowZ, highX, highY, highZ;
+
+/// Shader entry
+void main() {
+    ivec4 item = field.fills.item[gl_WorkGroupID.x];
+    int   level = item.w & 15, slot = item.w >> 4;
+    float v = field.level[level].voxel.x;
+    vec3  low = vec3(item.xyz * 7) * v;
+    if (gl_LocalInvocationIndex == 0u) {
+        gather(low - v, low + 8.0 * v, v);
+        lowX = lowY = lowZ = 8u;
+        highX = highY = highZ = 0u;
+        memoryBarrierShared();
+    }
+    barrier();
+    uvec3 i = gl_LocalInvocationID;
+    At    at = evalField(low + vec3(i) * v, v);
+    around[gl_LocalInvocationIndex] = at.d;
+    ivec3 to = slotOrigin(slot) + ivec3(i);
+    imageStore(distances, to, vec4(clamp(at.d / v, -12.0, 12.0)));
+    float shines = max(at.glow.r, max(at.glow.g, at.glow.b));
+    imageStore(colors, to, vec4(sqrt(clamp(at.color, 0.0, 1.0)), 1.0));
+    imageStore(stuffs, to, vec4(at.rough, at.metal, sqrt(clamp(shines / 16.0, 0.0, 1.0)), 1.0));
+    memoryBarrierShared();
+    barrier();
+    if (all(lessThan(i, uvec3(7)))) {
+        bool in_ = false, out_ = false;
+        for (uint k = 0u; k < 8u; ++k) {
+            float d = around[gl_LocalInvocationIndex + (k & 1u) + (k >> 1 & 1u) * 8u + (k >> 2) * 64u];
+            in_ = in_ || d <= 0.0;
+            out_ = out_ || d > 0.0;
+        }
+        if (in_ && out_) {
+            atomicMin(lowX, i.x); atomicMin(lowY, i.y); atomicMin(lowZ, i.z);
+            atomicMax(highX, i.x + 1u); atomicMax(highY, i.y + 1u); atomicMax(highZ, i.z + 1u);
+        }
+    }
+    memoryBarrierShared();
+    barrier();
+    if (gl_LocalInvocationIndex == 0u)
+        field.bricks.brick[slot] = Brick(ivec4(item.xyz, level), lowX | lowY << 8 | lowZ << 16,
+                                         highX | highY << 8 | highZ << 16, field.frame, highX > lowX ? 1u : 0u);
+}

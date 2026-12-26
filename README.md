@@ -4,7 +4,8 @@
 
 <p align="center">
   <a href="#start-here"><b>Start here</b></a> ·
-  <a href="#three-worlds">Worlds</a> ·
+  <a href="#five-worlds">Worlds</a> ·
+  <a href="#one-soft-shape">Soft world</a> ·
   <a href="#water">Water</a> ·
   <a href="#sound-from-matter">Sound</a> ·
   <a href="#how-a-frame-is-drawn">Renderer</a> ·
@@ -18,7 +19,12 @@ is written in [Monad](https://github.com/laluxx/monadc), compiled to native code
 while the engine runs. The quickest way to see what it does is to walk through
 its museum.
 
-![A town of pink brick on an island of rose-coloured grass, painted under a violet sky](.github/assets/town.webp)
+![A tall hall at dusk: coloured glass throws red and violet onto stone, bronze balls hang from a bridge, and a slab of obsidian stands in a long pool](.github/assets/nave.webp)
+
+<table><tr>
+<td width="50%"><img src=".github/assets/soft.webp" width="100%" alt="Caramel hills with pink arches, a violet cube melting into the ground and an enormous planet behind"><br><sub>A world that is one single shape</sub></td>
+<td width="50%"><img src=".github/assets/gates.webp" width="100%" alt="A basin at dusk before a small house with four doorways edged in turquoise, amber, pink and green"><br><sub>Four gates, and each leads somewhere else</sub></td>
+</tr></table>
 
 ## Start Here
 
@@ -52,7 +58,10 @@ than the next; `make bake` stores the result beside the executable. Without
 | Click | Press the button in view, pick something up, or throw |
 | Hold a knob and move the mouse, or scroll over it | Turn it; a click puts it back |
 | Scroll | Move the focus nearer or farther |
+| <kbd>Ctrl</kbd> + scroll | Zoom, up to twelve times closer |
 | Right mouse and scroll | Open or close the lens |
+| <kbd>T</kbd> | See how it works: boxes, clusters, ray steps, distances |
+| <kbd>`</kbd> | A pane of curved glass with the frame, the memory, the sound and a map; drag it anywhere |
 | <kbd>1</kbd> to <kbd>9</kbd>, <kbd>0</kbd> | Go to one of nine places at once; back to the beginning |
 | Click a lamp, the sun or the moon | Switch it; let the day go on |
 | <kbd>F</kbd> | Autofocus, or depth of field off |
@@ -61,19 +70,22 @@ than the next; `make bake` stores the result beside the executable. Without
 No such GPU at hand? An earlier, smaller edition of the museum
 [runs in the browser](https://laluxx.github.io/obsidian/).
 
-## Three Worlds
+## Five Worlds
 
 A brass line runs through every hall. One end is in the workshop; the other
-passes nine unlit lamps and ends before a house with two dark doorways. Keep
+passes nine unlit lamps and ends before a house with four dark doorways. Keep
 walking.
 
-![Nine glowing lamp posts behind a basin with jets of water at dusk, before a house with a turquoise and a pink doorway](.github/assets/gates.webp)
+<table><tr>
+<td width="50%"><img src=".github/assets/hall.webp" width="100%" alt="A bright hall with marble plinths, shafts of sun and a polished floor that mirrors the word obsidian"><br><sub>Where one comes in</sub></td>
+<td width="50%"><img src=".github/assets/meadow.webp" width="100%" alt="A wooden deck beside a flowering meadow in golden evening light"><br><sub>Outside, an hour before dark</sub></td>
+</tr></table>
 
 Nine places are worth finding, and some hide well. Each one found lights its
 lamp, and a lit post takes you back there. Something happens when all nine burn.
 
 <p align="center">
-  <img src=".github/assets/worlds.svg" width="100%" alt="The museum in the middle; one corridor leads to the flooded baths, one to the rose town on its island, one to two hundred lamps over black water">
+  <img src=".github/assets/worlds.svg" width="100%" alt="The museum in the middle; one corridor leads to the flooded baths, one to the rose town on its island, one to two hundred lamps over black water, one to a world made of a single soft shape">
 </p>
 
 **The museum** is where things explain themselves. Change the time of day, the
@@ -94,8 +106,13 @@ glass and alabaster. Fifteen bronze balls drift apart and meet again every minut
 Sand on a steel plate draws the shape of a note. Four rods lie in one fire, and only
 some of them pass the heat on. At the far end a slab of obsidian stands in the water.
 
+<table><tr>
+<td width="50%"><img src=".github/assets/study.webp" width="100%" alt="A study with green walls, a red carpet, shelves of books and a marble chess board under a lamp"><br><sub>The study. It is your move</sub></td>
+<td width="50%"><img src=".github/assets/planets.webp" width="100%" alt="A glowing sun on a brass stand, ringed by orbits, mirrored in a black floor under stars"><br><sub>The planetarium, with true constellations</sub></td>
+</tr></table>
+
 <p align="center">
-  <img src=".github/assets/museum.svg" width="82%" alt="Floor plan drawn from the engine's own geometry: eight halls, a court with water, a dark wing with four liquids, a music room, a planetarium, a study and a listening room, the nave with its pool, a meadow, and a forecourt with three corridors to elsewhere">
+  <img src=".github/assets/museum.svg" width="82%" alt="Floor plan drawn from the engine's own geometry: eight halls, a court with water, a dark wing with four liquids, a music room, a planetarium, a study and a listening room, the nave with its pool, a meadow, and a forecourt with four corridors to elsewhere">
 </p>
 
 **The baths** go on longer than they should. White tiles, warm water, a lamp
@@ -103,17 +120,49 @@ about to fail, a fall at the end of a hall. Nobody has been here for a while, bu
 the water is still running. One of the blind doors is not blind: behind it is a
 round hammam, lit by stars cut in its dome.
 
-![White tiled columns standing in still turquoise water, lit through slots in the roof](.github/assets/baths.webp)
+![White tiled columns standing in still turquoise water, a red ball afloat between them, and a fall at the far end](.github/assets/baths.webp)
 
 **The rose town** has its own sky, its own sea and grass of another colour, and
-the picture itself turns to paint. One jumps higher there, too. Climb its stairs, look back from the knoll, let a paper lantern go from the belvedere, or wade in from the beach and swim.
+the picture itself turns to paint. One jumps higher there, too. Climb its stairs,
+look back from the knoll, let a paper lantern go from the belvedere, or wade in
+from the beach and swim.
 
-![A wave breaking along a painted beach, the wet sand mirroring the evening](.github/assets/shore.webp)
+<table><tr>
+<td width="50%"><img src=".github/assets/town.webp" width="100%" alt="A town of pink brick on an island of rose-coloured grass, painted under a violet sky"><br><sub>The town from its hill</sub></td>
+<td width="50%"><img src=".github/assets/shore.webp" width="100%" alt="A wave breaking along a painted beach, the wet sand mirroring the evening"><br><sub>Its shore</sub></td>
+</tr></table>
 
 **After dark** is made of light alone. Thirteen beams sound when something
 crosses them, nine gates change colour around you, two hundred lamps breathe over
 black water, one room mixes red, green and blue out of three discs, and the last
 one has a hole in its roof and an evening that never ends.
+
+![A dark walkway towards a ring of light, with two hundred warm lamps hanging over black water](.github/assets/lamps.webp)
+
+**The soft world** is behind the green gate, and has a section to itself.
+
+## One Soft Shape
+
+Hills, arches, islands and creatures are one distance field, and so is whatever you
+add to it. Click to throw a blob and it becomes ground where it lands. Hold to
+draw, dig with the right button, change what you hold with <kbd>Q</kbd> and
+<kbd>E</kbd>, and take it back with <kbd>Z</kbd>. You walk on the result.
+
+<table><tr>
+<td width="50%"><img src=".github/assets/melt.webp" width="100%" alt="The editor: a ring half melted into yellow ground, with its radius, thickness and smoothness in the Properties panel"><br><sub>A ring melting into the ground, and its numbers</sub></td>
+<td width="50%"><img src=".github/assets/march.webp" width="100%" alt="The same hills coloured from blue to red"><br><sub>Red is where a ray had to ask most often</sub></td>
+</tr></table>
+
+- **Only the surface is stored.** Space is cut into bricks of 8³ distances on five
+  grids around you, each coarser than the last. The GPU decides which bricks are
+  needed, fills them, and refills only those that a change reaches.
+- **Drawn as boxes, marched inside.** Mesh shaders draw each brick; a short march
+  finds the surface in it. It writes real depth, so meshes, water and shadows meet
+  it correctly.
+- **Editable.** In the editor, <kbd>m</kbd> and a letter melts something in where
+  you look: <kbd>b</kbd> ball, <kbd>x</kbd> box, <kbd>p</kbd> pill, <kbd>r</kbd>
+  ring, <kbd>d</kbd> drum, <kbd>h</kbd> a hollow, <kbd>s</kbd> a stain. Click a
+  shape to select it; drag, turn or stretch it, and the ground follows.
 
 ## Water
 
@@ -179,18 +228,34 @@ rooms echo.
   caster is, and kept while nothing moves.
 - **Light that reaches indoors.** Environment lighting outside, and a baked
   volume of bounced light for the rooms.
+- **Work only for what is seen.** A depth pass goes first, so hidden surfaces are
+  never lit. Pools, falls and tanks ask the GPU whether anything of them was
+  visible, and rest when nothing was.
+- **Clean edges.** Four samples per pixel, and no filter over time to smear them.
 - **A camera, not a filter.** Focus, aperture, exposure and bloom work on
   scene light before it is tone mapped.
 
 ![Coloured and dispersive glass dragons beside a chess set](.github/assets/glass.webp)
+
+### See It Work
+
+<kbd>T</kbd> in the museum, or <kbd>v</kbd> and a letter in the editor, turns the
+picture into an explanation of itself. It spreads from where you stand and leaves
+the same way.
+
+<table><tr>
+<td width="50%"><img src=".github/assets/gauge.webp" width="100%" alt="The soft world in violet with a white contour for every metre of distance"><br><sub>The gauge: a line each metre, a bright one each ten</sub></td>
+<td width="50%"><img src=".github/assets/pane.webp" width="100%" alt="A curved pane of glass floating in the nave, showing a map with the current room lit"><br><sub>The glass: time, memory, sound, a lens, a map</sub></td>
+</tr></table>
 
 ## The Editor
 
 <kbd>Esc</kbd> stops the museum, or any scene, and everything in it can be
 changed. What you edit is what you play.
 
-- **Select what you see.** Picking, <kbd>g</kbd> and <kbd>r</kbd> take the
-  topmost pixel, whatever drew it.
+- **Select what you see.** A click takes the topmost pixel, whatever drew it, and
+  <kbd>Shift</kbd> adds to what is selected. <kbd>g</kbd> and <kbd>r</kbd> move and
+  turn all of it, or what is under the pointer when nothing is.
 - **Everything is a property**, with a name, a control and a place in Monad.
 - **See the code of a button**, change it there, and keep working.
 - **Emacs manners.** Split panes, buffers, key chords and <kbd>M-x</kbd>.

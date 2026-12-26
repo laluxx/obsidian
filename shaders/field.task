@@ -1,0 +1,61 @@
+#version 460
+/// Bricks one can see: in view, not behind the last frame, and not inside a finer grid
+#extension GL_EXT_mesh_shader : require
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 32) in;
+#include "field_common.glsl"
+layout(set = 0, binding = 0) uniform UBO { mat4 vp; mat4 view; mat4 proj; vec4 cameraPos; float time; } ubo;
+#define LIGHTING_SET 2
+#define SHADOW_CASCADES 4
+layout(set = 2, binding = 7) uniform sampler2D hzbMap;
+layout(push_constant) uniform Push { Field field; mat4 before; vec4 eye; float hzb; } pc;
+struct Payload { uint count; uint slot[32]; }; // top bit: tucked under the finer grid next to it
+taskPayloadSharedEXT Payload payload;
+shared uint count;
+
+bool hidden(vec3 center, float radius) {
+    vec4 c = pc.before * vec4(center, 1.0);
+    if (c.w <= radius) return false;
+    vec2  ndc = c.xy / c.w, r = radius * vec2(ubo.proj[0][0], abs(ubo.proj[1][1])) / (c.w - radius);
+    vec2  a = clamp((ndc - r) * 0.5 + 0.5, 0.0, 1.0), b = clamp((ndc + r) * 0.5 + 0.5, 0.0, 1.0);
+    vec2  size = (b - a) * vec2(textureSize(hzbMap, 0));
+    float lod = ceil(log2(max(max(size.x, size.y), 1.0))); // no wider than one texel: four taps see all of it
+    float far = max(max(textureLod(hzbMap, a, lod).r, textureLod(hzbMap, b, lod).r),
+                    max(textureLod(hzbMap, vec2(a.x, b.y), lod).r, textureLod(hzbMap, vec2(b.x, a.y), lod).r));
+    vec3 to = pc.eye.xyz - center;
+    float away = length(to);
+    vec4 n = pc.before * vec4(center + to / away * min(radius, away * 0.99), 1.0);
+    return n.w > 0.0 && n.z / n.w > far;
+}
+
+/// Shader entry
+void main() {
+    if (gl_LocalInvocationIndex == 0u) { count = 0u; memoryBarrierShared(); }
+    barrier();
+    uint slot = gl_WorkGroupID.x * 32u + gl_LocalInvocationIndex;
+    Brick b = pc.field.bricks.brick[slot];
+    if (b.live != 0u) {
+        bool see = true, tuck = false;
+        if (b.at.w > 0) {
+            ivec3 low = pc.field.level[b.at.w - 1].low.xyz, two = b.at.xyz * 2;
+            tuck = all(greaterThanEqual(two, low)) && all(lessThanEqual(two + 2, low + SIDE));
+            see = !(all(greaterThanEqual(two, low + 2)) && all(lessThanEqual(two + 4, low + SIDE)));
+        }
+        float wide = 7.0 * pc.field.level[b.at.w].voxel.x, radius = 0.8661 * wide;
+        vec3  center = (vec3(b.at.xyz) + 0.5) * wide;
+        for (int i = 0; see && i < 5; ++i) {
+            int   row = i >> 1;
+            float side = (i & 1) == 0 ? 1.0 : -1.0;
+            vec4  w = vec4(ubo.vp[0][3], ubo.vp[1][3], ubo.vp[2][3], ubo.vp[3][3]);
+            vec4  p = i == 4 ? vec4(ubo.vp[0][2], ubo.vp[1][2], ubo.vp[2][2], ubo.vp[3][2])
+                             : w + side * vec4(ubo.vp[0][row], ubo.vp[1][row], ubo.vp[2][row], ubo.vp[3][row]);
+            see = dot(p.xyz, center) + p.w > -radius * length(p.xyz);
+        }
+        if (see && pc.hzb > 0.5) see = !hidden(center, radius);
+        if (see) payload.slot[atomicAdd(count, 1u)] = slot | (tuck ? 0x80000000u : 0u);
+    }
+    memoryBarrierShared();
+    barrier();
+    if (gl_LocalInvocationIndex == 0u) payload.count = count;
+    EmitMeshTasksEXT((count + 15u) / 16u, 1u, 1u);
+}

@@ -53,7 +53,6 @@ define image-editor-map
 (define hierarchy-select-range 2)
 (define hierarchy-select-append 3)
 (define hierarchy-inspector-mode-state 0)
-(define editor-reselect-grabbed-mesh-on-confirm True)
 
 ;; Each scene is a buffer.  show-selected-mesh-bounds defaults false and is
 ;; automatically scene-local in the native editor API.
@@ -165,15 +164,12 @@ define image-editor-map
 ;; GLFW positive wheel deltas move toward the top; negative deltas
 ;; reveal later rows. Offsets start at 0.0 and grow toward the last row.
 ;; Every list of the editor asks this, not only the files.
-;; g defaults to grabbing the mesh under the pointer without changing selection.
-;; Set editor-grab-select-under-cursor to select the hit mesh before grabbing;
-;; editor-grab-selected-only restores the legacy selected-object-only behavior.
+;; g moves everything that is selected, wherever the pointer is. With nothing
+;; selected it takes whatever owns the pixel under the pointer, without selecting
+;; it unless editor-grab-select-under-cursor is true; editor-grab-selected-only
+;; keeps it from taking anything at all then. r turns by the same rule.
 (define editor-grab-select-under-cursor f)
 (define editor-grab-selected-only f)
-;; G on one of several selected things moves them all; on anything else, that.
-;; Over nothing it moves the selection: from anywhere, or when this is true only
-;; from inside the selection's bounds on screen.
-(define editor-grab-multi-selection-bounds-mode f)
 
 (define (filesystem-tree-wheel-scroll
          [current-scroll : Float] [wheel-delta : Float]
@@ -351,7 +347,8 @@ define image-editor-map
 
 (define (gizmo-rotation-hover-priority [current-part : Int]
                                        [trackball-hit : Int] -> Int)
-  (if (= trackball-hit 1) 9 current-part))
+  ;; A ring in front of the ball is meant when the pointer is on it.
+  (if (and (= trackball-hit 1) (< current-part 0)) 9 current-part))
 
 (define (gizmo-pointer-transition [current-drag : Int]
                                   [hovered-part : Int]
@@ -805,6 +802,8 @@ define z-transform-axis
   (editor-snap-cursor-selected))
 (define (editor-undo-command)
   (interactive) (editor-scene-undo))
+(define (editor-redo-command)
+  (interactive) (editor-scene-redo))
 (define (other-mesh)
   (interactive) (editor-other-mesh))
 (define (editor-open-scene-command)
@@ -1119,6 +1118,7 @@ define z-transform-axis
 (define-key global-map "C-c d" editor-duplicate-selected-command "Duplicate and place selected object" 0)
 (define-key global-map "z" editor-undo-command "Undo scene edit" 0)
 (define-key global-map "C-z" editor-undo-command "Undo scene edit" 0)
+(define-key global-map "C-S-z" editor-redo-command "Move it again after an undo" 0)
 (define-key global-map "o" other-mesh "Select next mesh" 0)
 (define-key global-map "C-d" editor-delete-selected-command "Delete selected mesh" 0)
 (define-key global-map "d" editor-delete-selected-command "Delete selected mesh" 0)
@@ -1161,7 +1161,7 @@ define z-transform-axis
 (define-key global-map "2" editor-edit-edge-select-command "Edge Select" 0)
 (define-key global-map "3" editor-edit-face-select-command "Face Select" 0)
 (define-key global-map "C-c s" editor-toggle-skybox-command "Toggle skybox" 0)
-(define-key global-map "T" editor-toggle-ibl-command "Toggle IBL lighting" 0)
+(define-key global-map "C-c i" editor-toggle-ibl-command "Toggle IBL lighting" 0)
 (define-key global-map "l" editor-toggle-shadows-command "Toggle shadows" 0)
 (define-key global-map "?" editor-toggle-guide-command "Show the guide" 0)
 (define-key global-map "C-h k" editor-show-keybindings-command "Help keybindings" 0)

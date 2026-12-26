@@ -4,6 +4,10 @@
 #include "post_common.glsl"
 #include "scene_color.glsl"
 
+layout(constant_id = 0) const bool LOOK = false; // with a look over it all; else it costs nothing
+vec3 agx(vec3 c, float colour);
+#include "look.glsl"
+
 layout(push_constant) uniform TonemapPush {
     float exposure;
     float bloom;
@@ -15,11 +19,15 @@ layout(push_constant) uniform TonemapPush {
     float outline; // width in pixels; 0 without a selection
     vec4  dark;    // what shadows lean to, grey for nowhere; w = how far
     vec4  bright;  // the same for lights; w = how much of a painting it is
+    vec4  sweep;   // of a debug view: radius, style beyond, style within, sky; 0 for none
+    vec4  lens;    // see xray.glsl
+    Look  look;
 } pc;
+#include "xray.glsl"
 
 // AgX (Troy Sobotka), with Benjamin Wrensch's polynomial for its curve. It
 // rolls saturated highlights off towards white instead of clipping their hue.
-vec3 agx(vec3 c) {
+vec3 agx(vec3 c, float colour) {
     const mat3 inset = mat3(0.842479062253094, 0.0423282422610123, 0.0423756549057051,
                             0.0784335999999992, 0.878468636469772, 0.0784336,
                             0.0792237451477643, 0.0791661274605434, 0.879142973793104);
@@ -31,7 +39,7 @@ vec3 agx(vec3 c) {
     x = 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
     // A little more slope and colour than the neutral base look.
     x = pow(max(x, 0.0), vec3(1.32));
-    x = mix(vec3(dot(x, vec3(0.2126, 0.7152, 0.0722))), x, pc.saturation);
+    x = mix(vec3(dot(x, vec3(0.2126, 0.7152, 0.0722))), x, colour);
     return pow(max(outset * x, 0.0), vec3(2.2));
 }
 
@@ -81,27 +89,54 @@ float outlineCoverage() {
 
 /// Shader entry
 void main() {
-    vec3 seen = texelFetch(sourceMap, ivec2(gl_FragCoord.xy), 0).rgb;
+    vec2  uv = inUV, pixel = gl_FragCoord.xy, size = vec2(textureSize(sourceMap, 0));
+    float glass = 1.0;
+    vec3  seen;
+    if (LOOK) {
+        pixel -= pc.look.place.xy;
+        uv = through(pc.look, pixel * pc.look.place.z / size, size, glass);
+        seen = source(pc.look, uv, size);
+    } else {
+        seen = texelFetch(sourceMap, ivec2(pixel), 0).rgb;
+    }
+    vec3 raw_ = seen;
     if (pc.bright.w > 0.0)
-        seen = mix(seen, strokes(ivec2(gl_FragCoord.xy)), pc.bright.w);
+        seen = mix(seen, strokes(ivec2(uv * size)), pc.bright.w);
     vec3 light = decodeScene(seen);
     if (pc.bloom > 0.0)
-        light = mix(light, textureLod(bloomMap, inUV, 0.0).rgb, pc.bloom);
-    vec2  from = (inUV - 0.5) * 2.0;
+        light = mix(light, textureLod(bloomMap, uv, 0.0).rgb, pc.bloom);
+    vec2  from = (uv - 0.5) * 2.0;
     float edge = dot(from, from) * 0.5;
-    light *= pc.exposure * SCENE_EXPOSURE * (1.0 - pc.vignette * edge * edge);
+    light *= pc.exposure * SCENE_EXPOSURE * max(1.0 - pc.vignette * edge * edge, 0.0);
 
-    vec3 color = clamp(pc.curve == 1 ? agx(light) : tonemapACES(light), 0.0, 1.0);
+    vec3 color;
+    if (LOOK) {
+        light = lit(pc.look, light);
+        int a = int(pc.look.film.x), b = int(pc.look.film.y);
+        color = clamp(developed(b, light, pc.saturation), 0.0, 1.0);
+        if (a != b && pc.look.film.z < 1.0)
+            color = mix(clamp(developed(a, light, pc.saturation), 0.0, 1.0), color, pc.look.film.z);
+    } else {
+        color = clamp(pc.curve == 1 ? agx(light, pc.saturation) : tonemapACES(light), 0.0, 1.0);
+    }
     if (pc.dark.w > 0.0) {
         float high = smoothstep(0.02, 0.60, dot(color, vec3(0.2126, 0.7152, 0.0722)));
         color = clamp(mix(color, color * 2.0 * mix(pc.dark.rgb, pc.bright.rgb, high), pc.dark.w), 0.0, 1.0);
     }
+    if (LOOK)
+        color = seenThrough(pc.look, color, raw_, uv, size, pixel, glass);
     if (pc.grain > 0.0) {
         // Hides banding too: about one display step, in display space.
-        float n = fract(52.9829189 * fract(dot(gl_FragCoord.xy + pc.seed * 5.588238, vec2(0.06711056, 0.00583715)))) - 0.5;
+        // Two dice, so that it has no pattern and flat tones stay flat.
+        uvec2 q = uvec2(gl_FragCoord.xy) * uvec2(1597334677u, 3812015801u);
+        uint  h = (q.x ^ q.y ^ floatBitsToUint(pc.seed)) * 1597334677u;
+        h ^= h >> 15; h *= 2246822519u; h ^= h >> 13;
+        float n = (float(h & 65535u) + float(h >> 16)) / 65535.0 - 1.0;
         vec3  s = pow(color, vec3(1.0 / 2.2)) + n * pc.grain;
         color   = pow(clamp(s, 0.0, 1.0), vec3(2.2));
     }
+    if (pc.sweep.x > 0.0)
+        color = xray(color, clamp(tonemapACES(decodeScene(seen) * SCENE_EXPOSURE), 0.0, 1.0), pc.sweep, pc.lens);
     if (pc.outline > 0.0)
         color = mix(color, vec3(1.0, 0.33, 0.03), outlineCoverage());
     outColor = vec4(color, 1.0);

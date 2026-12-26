@@ -258,8 +258,6 @@ bool obs_monad_live_editor_hierarchy_range_bounds(int32_t anchor_row,
 bool obs_monad_live_editor_hierarchy_node_selection(
     ObsMonadHierarchySelectionAction action, bool selected, bool is_group,
     bool *clear_others, bool *next_selected, bool *next_selected_group);
-bool obs_monad_live_editor_grab_selection_policy(bool *enabled);
-bool obs_monad_live_editor_grab_multi_selection_bounds_mode(bool *enabled);
 bool obs_monad_live_editor_hierarchy_gltf_selection_transition(
     int selected_mesh_count, int mesh_count, bool group_selected,
     ObsMonadGltfSelectionTransition *transition);

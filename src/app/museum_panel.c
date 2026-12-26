@@ -175,11 +175,21 @@ bool obs_panel_add(const ObsPanelPlace *place, const ObsPanelButton *buttons,
       at[a] = place->position[a] + right[a] * along + up[a] * 0.018f * k + normal[a] * 0.008f;
     along += 0.5f * room[i];
     if (buttons[i].press == obs_panel_grab && buttons[i].argument >= 0) {
-      Dial *d = &panel.dials[buttons[i].argument];
+      ObsPanelButton knob = buttons[i];
+      if (panel.dials[knob.argument].pointer != SIZE_MAX) { /* the same thing, turned from two places */
+        const ObsPanelDial does = panel.dials[knob.argument].does;
+        const int twin = obs_panel_dial(&does);
+        if (twin < 0) {
+          ok = false;
+          continue;
+        }
+        knob.argument = twin;
+      }
+      Dial *d = &panel.dials[knob.argument];
       const size_t cap = build_knob(d, frame, at, k);
       d->button = panel.count;
       d->rest = d->value = glm_clamp(d->does.get(d->does.argument), 0.0f, 1.0f);
-      ok = ok && add_button(at, normal, k * KNOB * 1.7f, cap, &buttons[i]);
+      ok = ok && add_button(at, normal, k * KNOB * 1.7f, cap, &knob);
       memcpy(panel.buttons[panel.count - 1].idle, (float[]){0.30f, 0.30f, 0.32f}, 3 * sizeof(float));
       continue;
     }

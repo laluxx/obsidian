@@ -1,4 +1,5 @@
 /// input — platform subsystem
+#include "wall_text.h"
 #include "input.h"
 #include "audio_api.h"
 #include "context.h"
@@ -16,6 +17,7 @@ extern ObsWindow *s_event_window;
 #include "resize_policy.h"
 #include "scene.h"
 #include "scene_undo_input.h"
+#include "model_drop.h"
 #include "sdf_appearance_clipboard.h"
 #include "sdf_inspector.h"
 #include "sdf_property_bridge.h"
@@ -576,6 +578,22 @@ void internal_key_callback(GLFWwindow *window, int key, int scancode,
     return;
   }
 
+  if (obs_editor_enabled() && editor_file_drag_key(key, action)) {
+    skip_next_char = true;
+    s_event_window = NULL;
+    return;
+  }
+  if (obs_editor_enabled() && gizmo_key(key, action)) {
+    skip_next_char = true;
+    s_event_window = NULL;
+    return;
+  }
+  if (obs_editor_enabled() && wall_text_key(key, action)) {
+    skip_next_char = true;
+    s_event_window = NULL;
+    return;
+  }
+
   /* A text field owns printable keys before keymaps see them. Otherwise an
    * unbound character clears the overriding map, leaving the text callback
    * active but routing later control keys to the global map. Non-printable
@@ -598,10 +616,10 @@ void internal_key_callback(GLFWwindow *window, int key, int scancode,
   }
 
   /* Process keychords with stack (local maps have priority) */
-  if (rightMousePressed && mods == 0 &&
+  if (rightMousePressed && !(mods & (GLFW_MOD_ALT | GLFW_MOD_SUPER)) &&
       (action == GLFW_PRESS || action == GLFW_REPEAT) &&
       (key == GLFW_KEY_W || key == GLFW_KEY_A || key == GLFW_KEY_S ||
-       key == GLFW_KEY_D)) {
+       key == GLFW_KEY_D || key == GLFW_KEY_SPACE)) {
     /* These keys are camera movement while RMB is held, not editor commands. */
     skip_next_char = true;
     s_event_window = NULL;
@@ -1169,6 +1187,7 @@ static bool is_dropped_texture_extension(const char *extension) {
 }
 
 void internal_drop_paths_at(double x, double y, int count, const char **paths) {
+  int models = 0;
   for (int i = 0; i < count; i++) {
     const char *path = paths[i];
     const char *ext = strrchr(path, '.');
@@ -1177,16 +1196,14 @@ void internal_drop_paths_at(double x, double y, int count, const char **paths) {
         message(MSG_WARNING, "Drop an image onto a visible mesh");
       continue;
     }
-    if (ext &&
-        (strcasecmp(ext, ".gltf") == 0 || strcasecmp(ext, ".glb") == 0)) {
-      if (obs_editor_enabled() && !editor_async_gltf_request(path))
-        message(MSG_ERROR, "Could not queue asynchronous glTF load");
+    if (model_drop_takes(path)) {
+      /* Several stand beside each other, where they were dropped. */
+      if (obs_editor_enabled())
+        (void)model_drop_place(path, x < 0.0 ? x : x + 90.0 * models, y);
+      ++models;
     } else if (ext && strcasecmp(ext, ".scn") == 0) {
       if (obs_editor_enabled() && !obs_editor_frame_open_scene(path, false))
         message(MSG_ERROR, "Could not open dropped scene");
-    } else if (ext && strcasecmp(ext, ".obj") == 0) {
-      if (obs_editor_enabled() && !editor_async_obj_request(path))
-        message(MSG_ERROR, "Could not queue asynchronous OBJ load");
     } else {
       if (obs_editor_enabled())
         message(MSG_ERROR, "Unsupported dropped file format");

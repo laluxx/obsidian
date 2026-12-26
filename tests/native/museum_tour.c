@@ -78,7 +78,7 @@ static void places(void) {
   expect(fabsf(camera.position[0] - 0.5f) < 0.7f, "no other number goes anywhere", camera.position[0]);
 }
 
-static bool is_light(int button) { return !strcmp(obs_museum_button_label(button), "Light"); }
+static bool is_light(int button) { return obs_light_hint(obs_panel_button(button)) != NULL; } /* one of the soft world is only called so */
 
 static void lights(void) {
   const int count = obs_light_count();

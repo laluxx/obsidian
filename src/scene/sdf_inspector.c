@@ -66,7 +66,7 @@ static bool snapshot(uint64_t ticket, SdfPrimitive **prim, SdfState *out) {
                 .smoothness = s->smoothness,
                 .emissive_strength = s->emissiveStrength,
                 .operation = s->operation, .type = s->type,
-                .octaves = s->_pad1};
+                .octaves = s->octaves};
   for (unsigned i = 0; i < 4; ++i) v.dimensions[i] = s->size[i];
   if (s->type == SDF_TYPE_SPHERE &&
       (v.radius > 1000 || v.radius <= 0)) return false;
@@ -130,7 +130,7 @@ static void publish(SdfPrimitive *s, const SdfState *v) {
   s->roughness = v->roughness;
   s->metallic = v->metallic;
   for (unsigned i = 0; i < 4; ++i) s->size[i] = v->dimensions[i];
-  s->_pad1 = v->octaves;
+  s->octaves = v->octaves;
   s->smoothness = v->smoothness;
   s->operation = v->operation;
   for (unsigned i = 0; i < 3; ++i)

@@ -44,6 +44,28 @@ typedef struct {
 extern ObsDofSettings dofSettings;
 extern ObsPostSettings postSettings;
 
+/* Sound one can see: waves that leave a few points of one room and bend the
+ * light behind them. Each frame anew; NULL, or a `seen` of 0, for still air. */
+#define OBS_WAVE_RAYS 256
+#define OBS_WAVE_LINE 512
+typedef struct {
+  float at[4][4];        /* sources and their echoes; w = how loud */
+  float low[3], high[3]; /* the room; outside of it nothing happens */
+  float seen, part;      /* how much; steps since the newest set out */
+  float ray[OBS_WAVE_RAYS][2], line[OBS_WAVE_LINE]; /* as in slow.h */
+} ObsWaves;
+void obs_post_set_waves(const ObsWaves *waves);
+
+/* A bent pane of frosted glass over the picture, under the interface. Pixels
+ * from the bottom left. NULL for none. */
+typedef struct {
+  float middle[2], half[2];
+  float bend, lean;   /* taller towards its sides; one side higher than the other */
+  float shown, clock, corner;
+  int style;          /* clear, and drawn as in xray.glsl; 0 frosted */
+} ObsGlassPane;
+void obs_post_set_glass(const ObsGlassPane *pane);
+
 /* Lets automatic exposure settle over time; without it, it holds still. */
 void obs_post_advance(float delta_time);
 
@@ -72,6 +94,9 @@ VkImageView obs_post_scene_view(const ObsWindow *w, uint32_t frame);
 bool obs_post_selection_begin(VulkanContext *ctx, ObsWindow *w,
                               VkCommandBuffer cmd);
 void obs_post_selection_end(ObsWindow *w, VkCommandBuffer cmd);
+
+/* The looks that were wanted, side by side as look.h says; NULL before any. */
+struct Texture2D *obs_post_small_looks(void);
 
 /* Expects the scene and depth images in attachment layouts, and the swapchain
  * image untouched since it was acquired. Leaves the depth image and the

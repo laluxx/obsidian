@@ -1,5 +1,6 @@
 /// render_capture — render one glTF scene from an explicit camera to raw RGBA
 /// Developer/regression harness: production renderer, no window or editor.
+#include "field_gpu.h"
 #include "../../src/monad/live_editor.h"
 #include "../../src/monad/runtime.h"
 #include "../../src/monad/ui_api.h"
@@ -11,9 +12,11 @@
 #include "editor.h"
 #include "editor_frames.h"
 #include "gizmo.h"
+#include "moved.h"
 #include "fluid.h"
 #include "shatter.h"
 #include "wall_text.h"
+#include "editor_internal.h"
 #include "gltf_loader.h"
 #include "keychords.h"
 #include "museum.h"
@@ -60,6 +63,7 @@ static uint32_t s_editor_frames;
 
 static void draw_edit(void *data) {
   editor_update();
+  gizmo_render(editor.inspector.selected_mesh_index);
   struct timespec from, to;
   clock_gettime(CLOCK_MONOTONIC, &from);
   editor_render();
@@ -68,7 +72,6 @@ static void draw_edit(void *data) {
     s_editor_ms[s_editor_frames++] = (double)(to.tv_sec - from.tv_sec) * 1e3 +
                                      (double)(to.tv_nsec - from.tv_nsec) / 1e6;
   add_menu_render();
-  gizmo_render(editor.inspector.selected_mesh_index);
   wall_text_render();
   if (*(bool *)data)
     obs_museum_edit_update(1.0f / 60.0f);
@@ -116,16 +119,20 @@ int main(int argc, char **argv) {
   float focus = 0.0f; /* wheel steps */
   const char *press[8];
   uint32_t press_count = 0;
+  float carry = 0.0f;
   const char *chords[8], *select = NULL;
+  const char *file = NULL;
+  bool let_go = false;
   double pointer[2]; /* clicks there once while editing */
   bool start_cube = false, boot = true;
   bool point = false, wheel = false;
   double turn[3]; /* a wheel step there, while editing */
   const char *commands[8], *form = NULL, *typed = NULL;
   double hold[2];
-  bool holding = false;
+  bool holding = false, pulling = false;
+  double pull[2] = {0};
   uint32_t chord_count = 0, command_count = 0;
-  uint32_t samples_per_pixel = 1;
+  uint32_t samples_per_pixel = 0; /* as in the app: four in the museum, else one */
   const char *output = NULL, *ibl = NULL, *audio = NULL, *bake = NULL, *export_to = NULL;
   const char *scenes[8];
   uint32_t scene_count = 0, width = 1280, height = 720, frames = 4;
@@ -137,7 +144,7 @@ int main(int argc, char **argv) {
       continue;
     }
     if (!strcmp(arg, "--museum") || !strcmp(arg, "--walk") || !strcmp(arg, "--tour") ||
-        !strcmp(arg, "--no-dof") || !strcmp(arg, "--press-all") || !strcmp(arg, "--lights-off") ||
+        !strcmp(arg, "--no-dof") || !strcmp(arg, "--clean") || !strcmp(arg, "--press-all") || !strcmp(arg, "--lights-off") ||
         !strcmp(arg, "--drop-steel") ||
         !strcmp(arg, "--click") || !strcmp(arg, "--edit")) {
       edit |= !strcmp(arg, "--edit");
@@ -149,6 +156,8 @@ int main(int argc, char **argv) {
       tour |= !strcmp(arg, "--tour");
       steel |= !strcmp(arg, "--drop-steel");
       blur &= !!strcmp(arg, "--no-dof");
+      if (!strcmp(arg, "--clean"))
+        obs_museum_hide_hints(true);
       continue;
     }
     if (!strcmp(arg, "--cube")) { /* what a new scene starts with */
@@ -183,8 +192,12 @@ int main(int argc, char **argv) {
       commands[command_count++] = value;
     else if (!strcmp(arg, "--hold") && sscanf(value, "%lf,%lf", &hold[0], &hold[1]) == 2)
       holding = true;
+    else if (!strcmp(arg, "--drag") && sscanf(value, "%lf,%lf", &pull[0], &pull[1]) == 2)
+      pulling = true; /* pressed at --pointer and held that far away */
     else if (!strcmp(arg, "--type"))
       typed = value;
+    else if (!strcmp(arg, "--carry"))
+      carry = strtof(value, NULL) * (strchr(value, 'x') ? -1.0f : 1.0f); /* 40x: still in hand at the end */
     else if (!strcmp(arg, "--eval"))
       form = value;
     else if (!strcmp(arg, "--pointer") &&
@@ -195,6 +208,10 @@ int main(int argc, char **argv) {
       wheel = true;
     else if (!strcmp(arg, "--select"))
       select = value;
+    else if (!strcmp(arg, "--load") || !strcmp(arg, "--drop")) {
+      file = value; /* dragged out of the files panel to --pointer; --drop lets it go there */
+      let_go = arg[2] == 'd';
+    }
     else if (!strcmp(arg, "--focus"))
       focus = strtof(value, NULL);
     else if (!strcmp(arg, "--export"))
@@ -227,7 +244,7 @@ int main(int argc, char **argv) {
             "usage: %s --scene GLTF [--scene GLTF] --output RAW "
             "[--eye x,y,z] [--target x,y,z] [--size WxH] [--frames N] "
             "[--ibl HDR] [--msaa N] [--orbit] [--no-shadows] "
-            "[--museum [--walk] [--tour] [--no-dof] [--press LABEL] [--press-all] [--lights-off] [--drop-steel] [--click] [--edit [--cube] [--booting] [--chord KEYS] [--command NAME] [--eval FORM] [--hold X,Y] [--type TEXT] [--select MESH] [--pointer X,Y] [--wheel X,Y,STEPS]] [--focus STEPS] [--audio F32LE]] [--bake FILE] [--export FOLDER]\n",
+            "[--museum [--walk] [--tour] [--no-dof] [--clean] [--press LABEL] [--press-all] [--lights-off] [--drop-steel] [--click] [--edit [--cube] [--booting] [--chord KEYS] [--command NAME] [--eval FORM] [--hold X,Y] [--type TEXT [--carry DEGREES]] [--select MESH] [--load FILE | --drop FILE] [--pointer X,Y] [--wheel X,Y,STEPS]] [--focus STEPS] [--audio F32LE]] [--bake FILE] [--export FOLDER]\n",
             argv[0]);
     return EXIT_FAILURE;
   }
@@ -245,6 +262,8 @@ int main(int argc, char **argv) {
   if (start_cube)
     cube((vec3){0.0f, 0.0f, 0.0f}, 2.0f, (Color){1, 1, 1, 1});
 
+  if (!samples_per_pixel)
+    samples_per_pixel = museum ? 4 : 1;
   if (samples_per_pixel > 1 &&
       !obs_vk_set_antialiasing_request(&context, samples_per_pixel))
     return EXIT_FAILURE;
@@ -386,6 +405,16 @@ int main(int argc, char **argv) {
     if (editing && !holding && typed && frame == frames / 2 + 12)
       for (const char *c = typed; *c; ++c)
         editor_process_text_codepoint((uint32_t)*c);
+    if (carry && editing) { /* RET, a look around with it, and with `carry` above 0 RET again */
+      if (frame == frames / 2 + 16)
+        vertico_select();
+      if (frame > frames / 2 + 18 && frame <= frames / 2 + 38) {
+        camera.yaw += fabsf(carry) / 20.0f;
+        camera_update(&camera);
+      }
+      if (frame == frames / 2 + 42 && carry > 0.0f)
+        printf("set down: %s\n", wall_text_key(GLFW_KEY_ENTER, GLFW_PRESS) && !wall_text_carried() ? "yes" : "no");
+    }
     if (form && editing && frame == frames / 2 + 5) {
       struct timespec from, to;
       const char *why = NULL;
@@ -403,7 +432,34 @@ int main(int argc, char **argv) {
       glfwSetTime((frame + 1) / 60.0);
     if (editing)
       camera_update(&camera);
-    if (editing && point) {
+    double pick[2];
+    if (editing && select && frame == frames / 2 + 6 && sscanf(select, "@%lf,%lf", &pick[0], &pick[1]) == 2) {
+      (void)gizmo_pick_mesh(pick[0], pick[1]); /* what is in the picture there */
+      vec3 at;
+      mat3 axes;
+      vec2 middle = {-1.0f, -1.0f};
+      if (editor_moved_look(at, axes))
+        (void)gizmo_world_pixel(at, middle);
+      printf("selected mesh %d, its middle at %.0f,%.0f\n", editor.inspector.selected_mesh_index, middle[0],
+             (float)context.drawExtent.height - middle[1]);
+    }
+    if (editing && file && frame == frames / 2 + 6) {
+      static FileItem item = {.type = FILE_ITEM_FILE};
+      snprintf(item.full_path, sizeof(item.full_path), "%s", file);
+      snprintf(item.name, sizeof(item.name), "%s", strrchr(file, '/') ? strrchr(file, '/') + 1 : file);
+      ed_file_drag_item = &item;
+      ed_file_drag_active = true;
+      ed_ui_active_id = &ed_file_drag_active;
+    }
+    if (editing && file && let_go && frame + 20 == frames)
+      editor_mouse_button(GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
+    if (editing && point && pulling && frame > frames / 2 + 25) {
+      const double t = fmin((frame - frames / 2 - 25) / 20.0, 1.0);
+      gizmo_mouse_move(pointer[0] + t * pull[0], pointer[1] + t * pull[1]);
+    } else if (editing && point && file) {
+      editor_mouse_move(pointer[0], pointer[1]);
+    } else if (editing && point) {
+      gizmo_mouse_move(pointer[0], pointer[1]);
       editor_mouse_move(pointer[0], pointer[1]);
       if (frame == frames / 2 + 24 && !select)
         inspector_deselect();
@@ -412,8 +468,9 @@ int main(int argc, char **argv) {
       if (frame == frames / 2 + 25 && !editor_wants_mouse()) {
         gizmo_mouse_button(GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0, pointer[0],
                            pointer[1]);
-        gizmo_mouse_button(GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0, pointer[0],
-                           pointer[1]);
+        if (!pulling)
+          gizmo_mouse_button(GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0, pointer[0],
+                             pointer[1]);
         printf("click selected mesh %d of %zu\n",
                editor.inspector.selected_mesh_index, scene->meshes.count);
       }
@@ -426,7 +483,7 @@ int main(int argc, char **argv) {
     ok = frame + 1 == frames ? obs_headless_render_raw(output, draw, &museum)
                              : obs_headless_render_frame(draw, &museum);
     ObsGpuFrameProfile sample = {0};
-    while (timed && obs_gpu_frame_profile_take(&sample))
+    while (timed && !getenv("OBSIDIAN_GLASS") && obs_gpu_frame_profile_take(&sample)) /* the glass wants them */
       if (sample_count <= frames)
         memcpy(samples[sample_count++], sample.stage_ns, sizeof(*samples));
   }
@@ -435,6 +492,10 @@ int main(int argc, char **argv) {
     printf("interface median %.3f ms of processor time\n",
            s_editor_ms[s_editor_frames / 2]);
   }
+  ObsFieldGpuStats soft;
+  obs_field_gpu_stats(&soft);
+  if (soft.bricks)
+    printf("field %u of %u bricks, %u not to be had, %.0f MB\n", soft.bricks, soft.room, soft.lost, (double)soft.bytes / 1e6);
   uint64_t *column = calloc(sample_count + 1, sizeof(*column));
   for (int stage = 0; column && stage < OBS_GPU_PROFILE_STAGE_COUNT; ++stage) {
     uint32_t n = 0;
@@ -444,9 +505,10 @@ int main(int argc, char **argv) {
     if (!n || strncmp(obs_gpu_profile_stage_name(stage), "hzb.", 4) == 0)
       continue;
     qsort(column, n, sizeof(*column), compare_u64);
-    printf("gpu %-24s median %8.1f us max %8.1f us (%u/%u frames)\n",
+    /* The quickest tenth is what it takes when nobody else has the GPU. */
+    printf("gpu %-24s median %8.1f us max %8.1f us (%u/%u frames) alone %8.1f us\n",
            obs_gpu_profile_stage_name(stage), column[n / 2] / 1000.0,
-           column[n - 1] / 1000.0, n, sample_count);
+           column[n - 1] / 1000.0, n, sample_count, column[n / 10] / 1000.0);
   }
   if (sound)
     fclose(sound);

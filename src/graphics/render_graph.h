@@ -80,6 +80,9 @@ bool rg_pass_depth_attachment_resolve(RgPass *pass, RgResId id,
                                       VkResolveModeFlagBits resolve_mode,
                                       bool clear);
 
+/* A VkRenderingFragmentShadingRateAttachmentInfoKHR, or NULL. */
+void rg_pass_shading_rate(RgPass *pass, const void *attachment);
+
 typedef void (*RgExecuteFn)(VkCommandBuffer cmd, void *user_data);
 void rg_pass_execute(RgPass *pass, RgExecuteFn fn, void *user_data);
 /* On false, no Vulkan commands from THIS graph have been recorded. */

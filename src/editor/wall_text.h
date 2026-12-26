@@ -13,7 +13,12 @@ typedef struct {
 bool wall_text_aim(const ObsWallTextStyle *style);
 /* Asks for the text; `command` then gets it. */
 bool wall_text_read(const char *command);
-/* Makes it an object like any other; an empty string changes nothing. */
+/* Makes it an object like any other; an empty string changes nothing. What was
+ * asked for is first carried in front of the eye, wherever one looks and flies. */
 bool wall_text_put(const char *string);
+/* While it is carried: RET sets it down, Escape lets go of it, + and - size it.
+ * True when the key was meant for it. */
+bool wall_text_key(int key, int action);
+bool wall_text_carried(void);
 void wall_text_render(void); /* every editor frame */
 void wall_text_cleanup(void);

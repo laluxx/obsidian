@@ -22,5 +22,8 @@ typedef void (*ObsNorthLight)(const float at[3], float radius, const float color
 void obs_north_update(const float eye[3], float wind, bool hold, float dt, ObsNorthLight light);
 /* How much closer everything is through the telescope: 1 without it. */
 float obs_north_zoom(void);
+/* How strongly sound shakes the air one sees through: 0 none, in the listening
+ * room alone. */
+float obs_north_waves(void);
 int obs_north_rung(void); /* chimes so far; for tests */
 void obs_north_link(ObsMeshLinks *links);

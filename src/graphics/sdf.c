@@ -36,7 +36,7 @@ bool obs_sdf_sync_frame(uint32_t frame) {
                                                visible)) return false;
         uint32_t gpu_count = 0;
         for (uint32_t i = 0; i < scene->sdf_count; ++i) {
-            if (visible[i])
+            if (visible[i] && !scene->sdfs[i].world)
                 sdfSSBOMapped[frame][gpu_count++] = scene->sdfs[i];
         }
         active_sdf_count = gpu_count;

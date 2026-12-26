@@ -112,6 +112,14 @@ void main() {
 
         vec4 mixedColor = mix(fragBorderColor, fragColor, innerAlpha);
         outColor = vec4(mixedColor.rgb, mixedColor.a * outerAlpha);
+    } else if (fragTextureIndex == -5) {
+        // A piece of a line: only its own ends are round
+        vec2 p = fragTexCoord;
+        float past = max(p.x < 0.0 && fragCornerRadius.z > 0.0 ? -p.x : 0.0,
+                         p.x > fragCornerRadius.x && fragCornerRadius.w > 0.0 ? p.x - fragCornerRadius.x : 0.0);
+        float cover = clamp(fragCornerRadius.y + 0.5 - length(vec2(past, p.y)), 0.0, 1.0);
+        if (cover <= 0.0) discard;
+        outColor = vec4(fragColor.rgb, fragColor.a * cover);
     } else if (fragTextureIndex == -3) {
         // --- 1. PERFECT SDF HUE RING ---
         vec2 p = fragTexCoord * 2.0 - 1.0;

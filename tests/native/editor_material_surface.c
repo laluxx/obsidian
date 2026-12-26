@@ -2358,9 +2358,6 @@ int main(int argc, char **argv) {
     assert(
         find_instance_mesh_hit(group_instance, &group_grab_x, &group_grab_y));
     editor_mouse_move(group_grab_x, group_grab_y);
-    assert(monad_live_evaluator_binding_set(
-        obs_monad_engine()->live_evaluator,
-        "editor-grab-multi-selection-bounds-mode", rt_value_bool(1)));
     assert(monad_live_evaluator_binding_set(obs_monad_engine()->live_evaluator,
                                             "editor-grab-selected-only",
                                             rt_value_bool(1)));
@@ -2550,9 +2547,19 @@ int main(int argc, char **argv) {
   assert(!editor_transform_active() && gizmo_should_render());
   assert(editor.inspector.selected_mesh_index == previous_selection);
   editor_render();
+  /* Something selected: that moves, whatever the pointer is on. */
   editor_mouse_move(target_mouse_x, target_mouse_y);
   assert(keychord_process_key_with_stack(GLFW_KEY_G, GLFW_PRESS, 0));
-  assert(editor_transform_active() && !gizmo_should_render());
+  assert(editor_is_grabbing_mesh(previous_selection) &&
+         !editor_is_grabbing_mesh(grabbed_mesh));
+  assert(keychord_process_key_with_stack(GLFW_KEY_G, GLFW_PRESS,
+                                         GLFW_MOD_CONTROL));
+  /* Nothing selected: the pixel decides. */
+  inspector_deselect();
+  editor_render();
+  editor_mouse_move(target_mouse_x, target_mouse_y);
+  assert(keychord_process_key_with_stack(GLFW_KEY_G, GLFW_PRESS, 0));
+  assert(editor_transform_active() && editor_is_grabbing_mesh(grabbed_mesh));
   /* What is grabbed goes where the pointer goes, on a locked axis too. */
   for (int axis = EDITOR_TRANSFORM_AXIS_VIEW; axis <= EDITOR_TRANSFORM_AXIS_Z;
        ++axis) {
@@ -2580,8 +2587,8 @@ int main(int argc, char **argv) {
   editor_mouse_move(target_mouse_x, target_mouse_y);
   editor_update();
   assert(keychord_process_key_with_stack(GLFW_KEY_ENTER, GLFW_PRESS, 0));
-  assert(!editor_transform_active() && gizmo_should_render());
-  assert(editor.inspector.selected_mesh_index == grabbed_mesh);
+  assert(!editor_transform_active());
+  assert(editor.inspector.selected_mesh_index == -1);
   inspector_select_mesh(previous_selection);
   assert(keychord_process_key_with_stack(GLFW_KEY_R, GLFW_PRESS, 0));
   assert(editor_transform_active() && !gizmo_should_render());

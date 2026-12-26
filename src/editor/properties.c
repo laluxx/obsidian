@@ -2,10 +2,12 @@
 //
 // One table feeds the interface, Monad and whatever comes next: a new setting
 // takes one row here to be shown, searched, scripted and reset.
+#include "look.h"
 #include "properties.h"
 #include "scene_buffers.h"
 #include "camera.h"
 #include "editor_internal.h"
+#include "cue.h"
 #include "gizmo.h"
 #include "grass.h"
 #include "fluid.h"
@@ -576,6 +578,43 @@ static const ObsProperty s_table[] = {
     GLOBAL("picture.lights", "Tone of lights", COLOR, postSettings.bright, 0, 1, 0),
     GLOBAL("picture.grain", "Grain", NUMBER, &postSettings.grain, 0, 0.1f, 0.0005f),
 
+    GLOBAL("look.exposure", "Brighter (stops)", NUMBER, &obsLook.exposure, -4, 4, 0.01f),
+    GLOBAL("look.contrast", "Contrast", NUMBER, &obsLook.contrast, -1, 1, 0.005f),
+    GLOBAL("look.saturation", "Colour", NUMBER, &obsLook.saturation, -1, 1, 0.005f),
+    GLOBAL("look.lift", "Grey blacks", NUMBER, &obsLook.lift, 0, 0.5f, 0.002f),
+    GLOBAL("look.warmth", "Warmth", NUMBER, &obsLook.warmth, -1, 1, 0.005f),
+    GLOBAL("look.tint", "Magenta or green", NUMBER, &obsLook.tint, -1, 1, 0.005f),
+    GLOBAL("look.mono", "Black and white", NUMBER, &obsLook.mono, 0, 1, 0.005f),
+    GLOBAL("look.weights", "Weight of colours", VECTOR, obsLook.weights, -2, 2, 0.01f),
+    GLOBAL("look.toning", "Toning", NUMBER, &obsLook.toning, 0, 1, 0.005f),
+    GLOBAL("look.shadows", "Tone of shadows", COLOR, obsLook.dark, 0, 1, 0),
+    GLOBAL("look.lights", "Tone of lights", COLOR, obsLook.bright, 0, 1, 0),
+    GLOBAL("look.bloom", "Glow", NUMBER, &obsLook.bloom, 0, 0.5f, 0.002f),
+    GLOBAL("look.vignette", "Dark corners", NUMBER, &obsLook.vignette, 0, 2, 0.01f),
+    GLOBAL("look.grain", "Grain", NUMBER, &obsLook.grain, 0, 0.1f, 0.0005f),
+    GLOBAL("look.paint", "Brush strokes", NUMBER, &obsLook.paint, 0, 1, 0.005f),
+    GLOBAL("look.fringe", "Colours apart", NUMBER, &obsLook.fringe, 0, 2, 0.01f),
+    GLOBAL("look.bulge", "Round glass", NUMBER, &obsLook.bulge, 0, 0.3f, 0.001f),
+    GLOBAL("look.lines", "Drawn lines", NUMBER, &obsLook.lines, 0, 1, 0.005f),
+    GLOBAL("look.ink", "Ink", COLOR, obsLook.ink, 0, 1, 0),
+    GLOBAL("look.sheet", "Paper instead of colour", NUMBER, &obsLook.sheet, 0, 1, 0.005f),
+    GLOBAL("look.paper", "Paper", COLOR, obsLook.paper, 0, 1, 0),
+    GLOBAL("look.flat", "Few tones", NUMBER, &obsLook.flat, 0, 1, 0.005f),
+    GLOBAL("look.dots", "Printed dots", NUMBER, &obsLook.dots, 0, 1, 0.005f),
+    GLOBAL("look.hatch", "Pencil strokes", NUMBER, &obsLook.hatch, 0, 1, 0.005f),
+    GLOBAL("look.scan", "Scan lines", NUMBER, &obsLook.scan, 0, 1, 0.005f),
+    GLOBAL("look.pixel", "Large pixels", NUMBER, &obsLook.pixel, 0, 16, 0.05f),
+    GLOBAL("look.tape", "Worn tape", NUMBER, &obsLook.tape, 0, 1, 0.005f),
+    GLOBAL("look.flicker", "Flicker", NUMBER, &obsLook.flicker, 0, 1, 0.005f),
+    GLOBAL("look.bars", "Black bars", NUMBER, &obsLook.bars, 0, 1, 0.005f),
+    GLOBAL("look.ramp", "Colours of its own", NUMBER, &obsLook.ramp, 0, 1, 0.005f),
+    GLOBAL("look.steps", "In steps", NUMBER, &obsLook.steps, 0, 1, 0.005f),
+    GLOBAL("look.stop-1", "Black becomes", COLOR, obsLook.stops[0], 0, 1, 0),
+    GLOBAL("look.stop-2", "Dark becomes", COLOR, obsLook.stops[1], 0, 1, 0),
+    GLOBAL("look.stop-3", "Grey becomes", COLOR, obsLook.stops[2], 0, 1, 0),
+    GLOBAL("look.stop-4", "Light becomes", COLOR, obsLook.stops[3], 0, 1, 0),
+    GLOBAL("look.stop-5", "White becomes", COLOR, obsLook.stops[4], 0, 1, 0),
+
     {"camera.position", "Position", VECTOR, 0, 0, 0.05f, .read = global_read, .write = camera_write, .at = camera.position},
     {"camera.target", "Looks at", VECTOR, 0, 0, 0.05f, .read = global_read, .write = camera_write, .at = camera.look_at},
     {"camera.angle", "View angle", NUMBER, 1, 120, 0.2f, .read = global_read, .write = camera_write, .at = &camera.fov},
@@ -624,6 +663,10 @@ static const ObsProperty s_table[] = {
     SEA("level", "Sea level", level, -8, 8, 0.02f),
 
     GLOBAL("editor.snap", "Snap to steps", SWITCH, &gizmo.snap, 0, 0, 0),
+    GLOBAL("editor.ground", "Stand on the ground", SWITCH, &gizmo.ground, 0, 0, 0),
+    GLOBAL("editor.gizmo-own-axes", "Along its own axes", SWITCH, &gizmo.own_axes, 0, 0, 0),
+    GLOBAL("editor.gizmo-plain", "Plain handles", SWITCH, &gizmo.plain, 0, 0, 0),
+    GLOBAL("editor.sounds", "Small sounds", SWITCH, &obsCueOn, 0, 0, 0),
     GLOBAL("editor.bones", "Show bones", SWITCH, &editor_show_bones, 0, 0, 0),
     GLOBAL("editor.bounds", "Show bounds", SWITCH, &editor.inspector.show_aabb, 0, 0, 0),
     GLOBAL("editor.bounds-lines", "Whole edges", SWITCH, &editor.inspector.aabb_full_lines, 0, 0, 0),

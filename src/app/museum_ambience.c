@@ -97,19 +97,31 @@ static const Place PLACES[OBS_AMBIENCE_COUNT] = {
     [OBS_AMBIENCE_COLOR] = {"Colour", {{146.83f, 185.0f, 220.0f}, 0.62f, 0.02f, 0.10f, 2.0f}, 0, 0, {{0}}},
     [OBS_AMBIENCE_SKYSPACE] = {"A piece of sky", {{110.0f, 164.81f, 246.94f}, 0.16f, 0.08f, 0.45f, 2.0f}, 0, 0.35f,
         {{OWL, 14.0f, 36.0f, 24.0f, 40.0f, 14.0f, 0.55f, 0, ALWAYS}, {BELL, 50.0f, 120.0f, 120.0f, 160.0f, 20.0f, 5.0f, 220.0f, ALWAYS}}},
+    [OBS_AMBIENCE_SOFT] = {"The soft world", {{73.42f, 110.0f, 164.81f, 246.94f, 369.99f}, 0.34f, 0.24f, 0.22f, 4.5f}, 0, 0,
+        {{STRING, 4.0f, 13.0f, 8.0f, 26.0f, 6.0f, 0.22f, 293.66f, ALWAYS}, {SHIMMER, 6.0f, 18.0f, 14.0f, 34.0f, 12.0f, 0.16f, 739.99f, ALWAYS},
+         {GROAN, 22.0f, 55.0f, 40.0f, 70.0f, -2.0f, 0.7f, 36.7f, ALWAYS}, {DROP, 5.0f, 15.0f, 5.0f, 14.0f, 0.0f, 0.35f, 0, ALWAYS},
+         {BELL, 40.0f, 95.0f, 60.0f, 110.0f, 30.0f, 2.2f, 146.83f, ALWAYS}}},
+    [OBS_AMBIENCE_UNDER] = {"Inside the hill", {{36.71f, 73.42f, 110.0f, 174.61f}, 0.52f, 0.05f, 0.05f, 6.5f}, 0, 0,
+        {{DROP, 1.6f, 6.0f, 3.0f, 9.0f, 1.0f, 0.8f, 0, ALWAYS}, {SHIMMER, 5.0f, 14.0f, 3.0f, 9.0f, 3.0f, 0.22f, 1174.66f, ALWAYS},
+         {GROAN, 18.0f, 44.0f, 12.0f, 24.0f, -4.0f, 0.7f, 36.7f, ALWAYS}}},
+    /* What it sounds like to see through things. */
+    [OBS_AMBIENCE_XRAY] = {"Behind the picture", {{36.71f, 55.0f, 146.83f, 220.0f, 659.26f, 880.0f}, 0.44f, 0.02f, 0.30f, 3.8f}, 0, 0,
+        {{SHIMMER, 1.4f, 4.5f, 3.0f, 12.0f, 4.0f, 0.12f, 1760.0f, ALWAYS}, {TAP, 0.9f, 3.2f, 3.0f, 10.0f, 2.0f, 0.10f, 0, ALWAYS},
+         {STRING, 6.0f, 15.0f, 6.0f, 15.0f, 4.0f, 0.12f, 587.33f, ALWAYS}}},
     [OBS_AMBIENCE_SILENCE] = {"Nothing", {{0}, 0, 0, 0.1f, 3.0f}, 0, 0, {{0}}}};
 
 /* What stands open in the middle of a passage, by world. */
 static const float OPENS[OBS_WORLD_COUNT][4] = {[OBS_WORLD_MUSEUM] = {146.83f, 220.0f, 293.66f, 440.0f},
                                                 [OBS_WORLD_BATHS] = {69.30f, 103.83f, 207.65f, 220.0f},
                                                 [OBS_WORLD_TOWN] = {146.83f, 277.18f, 369.99f, 659.26f},
-                                                [OBS_WORLD_GLOW] = {73.42f, 220.0f, 415.30f, 554.37f}};
+                                                [OBS_WORLD_GLOW] = {73.42f, 220.0f, 415.30f, 554.37f},
+                                                [OBS_WORLD_FIELD] = {73.42f, 164.81f, 246.94f, 369.99f}};
 static const ObsAmbience FACE[OBS_WORLD_COUNT] = {[OBS_WORLD_MUSEUM] = OBS_AMBIENCE_MEADOW, [OBS_WORLD_BATHS] = OBS_AMBIENCE_BATHS,
-                                                  [OBS_WORLD_TOWN] = OBS_AMBIENCE_TOWN, [OBS_WORLD_GLOW] = OBS_AMBIENCE_HARP};
+                                                  [OBS_WORLD_TOWN] = OBS_AMBIENCE_TOWN, [OBS_WORLD_GLOW] = OBS_AMBIENCE_HARP, [OBS_WORLD_FIELD] = OBS_AMBIENCE_SOFT};
 
 static struct {
   ObsAmbience here, borrowed;
-  bool lends;
+  bool lends, behind;
   float due[CALLS], leak_due;
   int calls;
   float held; /* nothing calls while one is still arriving */
@@ -120,6 +132,7 @@ const char *obs_ambience_name(ObsAmbience p) { return p < OBS_AMBIENCE_COUNT ? P
 ObsAmbience obs_ambience_here(void) { return now.here; }
 void obs_ambience_borrow(ObsAmbience p) { now.lends = p < OBS_AMBIENCE_COUNT; now.borrowed = p; }
 ObsAmbience obs_ambience_borrowed(void) { return now.lends ? now.borrowed : OBS_AMBIENCE_COUNT; }
+void obs_ambience_behind(bool behind) { now.behind = behind; }
 int obs_ambience_calls(void) { return now.calls; }
 void obs_ambience_clear(void) {
   memset(&now, 0, sizeof(now));
@@ -158,6 +171,8 @@ static bool fits(When when, const ObsAmbienceNow *n) {
 }
 
 static ObsAmbience place_of(const ObsAmbienceNow *n) {
+  if (now.behind)
+    return OBS_AMBIENCE_XRAY;
   const ObsRoom *room = obs_room(n->room);
   if (room)
     return now.lends && room->sounds == OBS_AMBIENCE_LISTENING ? now.borrowed : room->sounds;
@@ -238,5 +253,8 @@ void obs_ambience_update(const ObsAmbienceNow *n, float dt) {
     now.due[i] = some(c->from, c->till);
     sound_off(c, n->ears, room);
   }
-  leak(n, dt);
+  if (!now.behind)
+    leak(n, dt);
+  else
+    obs_museum_sound_leak(NULL, n->ears);
 }

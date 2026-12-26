@@ -1,0 +1,47 @@
+#version 460
+/// How finely each tile has to be lit, judged by what it showed a frame ago
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D seen;
+layout(set = 0, binding = 1, r8ui) uniform writeonly uimage2D rate;
+layout(push_constant) uniform Push {
+    mat4  before; // where a direction of now was on screen then
+    vec2  size;   // of the picture, in pixels
+    int   tile;
+    float bear;   // difference between neighbours that nobody notices
+} pc;
+
+float tone(vec3 c) { return sqrt(dot(c, vec3(0.2126, 0.7152, 0.0722))); } // as even to the eye as it needs to be
+
+/// Shader entry
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(vec2(at * pc.tile), pc.size))) return;
+    vec2 middle = (vec2(at) + 0.5) * float(pc.tile);
+    vec4 then = pc.before * vec4(middle / pc.size * 2.0 - 1.0, 1.0, 1.0);
+    vec2 uv = then.xy / then.w * 0.5 + 0.5;
+    uint code = 0u;
+    if (then.w > 0.0 && all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0)))) {
+        // Two pixels apart: what was lit coarsely then still tells how it changes.
+        const int N = 8;
+        int   apart = pc.tile / N;
+        ivec2 first = ivec2(uv * pc.size) - pc.tile / 2, most = ivec2(pc.size) - 1;
+        float row[N + 1], sumX = 0.0, sumY = 0.0, topX = 0.0, topY = 0.0, light = 0.0;
+        for (int y = 0; y <= N; ++y) {
+            float left = 0.0;
+            for (int x = 0; x <= N; ++x) {
+                float v = tone(texelFetch(seen, clamp(first + ivec2(x, y) * apart, ivec2(0), most), 0).rgb);
+                if (x > 0) { float d = abs(v - left); sumX += d; topX = max(topX, d); }
+                if (y > 0) { float d = abs(v - row[x]); sumY += d; topY = max(topY, d); }
+                light += v;
+                left = row[x] = v;
+            }
+        }
+        const float all_ = 1.0 / float((N + 1) * N);
+        // An outline is kept by its samples whatever the rate; a shadow or a word is not.
+        float allowed = pc.bear * (0.35 + light / float((N + 1) * (N + 1)));
+        bool wide = max(sumX * all_, topX * 0.16) < allowed, tall = max(sumY * all_, topY * 0.16) < allowed;
+        code = (wide ? 4u : 0u) | (tall ? 1u : 0u); // log2 of width << 2 | log2 of height
+    }
+    imageStore(rate, at, uvec4(code));
+}

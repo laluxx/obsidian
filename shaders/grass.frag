@@ -43,6 +43,7 @@ void main() {
     // Distant blades are smaller than a pixel; lean on the field's normal.
     float dist = distance(ubo.cameraPos.xyz, inPos);
     float far  = smoothstep(4.0, 40.0, dist);
+    t = mix(t, 0.62, smoothstep(5.0, 26.0, dist)); // and one in the middle of it stands for all of it
     N = normalize(mix(N, vec3(0.0, 1.0, 0.0), mix(0.30, 0.85, far)));
 
     // Cool shaded bases, saturated middles, sun-bleached tips.
@@ -55,11 +56,11 @@ void main() {
         fresh = mix(mix(foot, middle, smoothstep(0.0, 0.6, t)), tip, smoothstep(0.55, 1.0, t));
         dry   = mix(foot * 1.3, tip * vec3(1.15, 1.0, 0.85), t);
     }
-    vec3 albedo = mix(fresh, dry, inBlade.z * inBlade.z * 0.75);
+    vec3 albedo = mix(fresh, dry, inBlade.z * inBlade.z * mix(0.75, 0.3, far));
     albedo *= 1.0 - 0.16 * (1.0 - abs(inBlade.y)) * (1.0 - far); // midrib
 
     float occlusion = mix(0.16, 1.0, smoothstep(0.0, 0.80, t)) * inBlade.w;
-    occlusion = mix(occlusion, 0.8, smoothstep(15.0, 45.0, dist));
+    occlusion = mix(occlusion, 0.8, smoothstep(6.0, 28.0, dist));
     float translucent = 0.9;
     if (inPetal != 0u) {
         const vec3 petals[4] = vec3[4](vec3(0.88, 0.86, 0.80), vec3(0.90, 0.58, 0.05),
@@ -89,7 +90,7 @@ void main() {
     vec3 ambient = lighting.iblEnabled != 0
                  ? texture(irradianceMap, vec3(N.x, -N.y, N.z)).rgb : vec3(1.0);
     if (lighting.skyShade.w > 0.0)
-        ambient = mix(ambient, dreamGlow(N, normalize(-lighting.sun.direction.xyz)), lighting.skyShade.w);
+        ambient = mix(ambient, dreamGlow(N, normalize(-lighting.sun.direction.xyz)), dreamPart());
     SkyAmbient sky = skyAmbient(inPos, vec3(0.0, 1.0, 0.0), N, N);
     ambient = ambient * sky.diffuse + sky.bounce * (1.0 - sky.diffuse);
     light  += ambient * albedo * occlusion * lighting.ambientIntensity * 1.2 *

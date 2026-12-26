@@ -78,6 +78,9 @@ float sampleShadowCascade(int cascade, vec3 worldPos, vec3 Ng, float NdotL) {
         float search  = clamp(p.z * range * tanHalf / texel,
                               SHADOW_MIN_RADIUS, SHADOW_MAX_RADIUS);
         float sum = 0.0, count = 0.0;
+        // Straight ahead first: a wide search may step over a thin thing.
+        float ahead = textureLod(shadowDepthMap, clamp(tile + uv * SIDE, lo, hi), 0.0).r;
+        if (ahead < zRef) { sum = ahead; count = 1.0; }
         for (int i = 0; i < SHADOW_BLOCKER_TAPS; i++) {
             vec2  d = shadowVogel(i, SHADOW_BLOCKER_TAPS, phi) * search * tilePx;
             float z = textureLod(shadowDepthMap,

@@ -28,6 +28,7 @@
 #define STATIC_MAX_TRIANGLES 2097152u
 #define STATIC_MAX_MESHLET_VERTICES 64u
 #define STATIC_MAX_MESHLET_TRIANGLES 124u
+#define STATIC_MIN_TRIANGLES_PER_MESHLET 21u
 
 static const cgltf_accessor *find_attribute(const cgltf_primitive *p,
                                             cgltf_attribute_type type) {
@@ -96,6 +97,82 @@ static bool finite_vec(const float *a, size_t n) {
   return true;
 }
 
+static const uint8_t *accessor_data(const cgltf_accessor *accessor) {
+  if (!accessor || accessor->is_sparse || !accessor->buffer_view)
+    return NULL;
+  const cgltf_buffer_view *view = accessor->buffer_view;
+  const uint8_t *base = view->data;
+  if (!base) {
+    if (!view->buffer || !view->buffer->data)
+      return NULL;
+    base = (const uint8_t *)view->buffer->data + view->offset;
+  }
+  return base + accessor->offset;
+}
+
+static const uint8_t *float_accessor_data(const cgltf_accessor *accessor,
+                                          size_t components) {
+  if (!accessor || accessor->is_sparse || accessor->normalized ||
+      accessor->component_type != cgltf_component_type_r_32f ||
+      !accessor->buffer_view || accessor->stride < components * sizeof(float))
+    return NULL;
+  return accessor_data(accessor);
+}
+
+static bool read_float_accessor(const cgltf_accessor *accessor,
+                                const uint8_t *data, size_t index, float *out,
+                                size_t components) {
+  if (!data)
+    return cgltf_accessor_read_float(accessor, index, out, components);
+  memcpy(out, data + index * accessor->stride, components * sizeof(*out));
+  return true;
+}
+
+static const uint8_t *index_accessor_data(const cgltf_accessor *accessor) {
+  if (!accessor)
+    return NULL;
+  size_t component_size;
+  switch (accessor->component_type) {
+  case cgltf_component_type_r_8u:
+    component_size = sizeof(uint8_t);
+    break;
+  case cgltf_component_type_r_16u:
+    component_size = sizeof(uint16_t);
+    break;
+  case cgltf_component_type_r_32u:
+    component_size = sizeof(uint32_t);
+    break;
+  default:
+    return NULL;
+  }
+  if (accessor->stride < component_size)
+    return NULL;
+  return accessor_data(accessor);
+}
+
+static size_t read_index_accessor(const cgltf_accessor *accessor,
+                                  const uint8_t *data, size_t index) {
+  if (!data)
+    return cgltf_accessor_read_index(accessor, index);
+  const uint8_t *element = data + index * accessor->stride;
+  switch (accessor->component_type) {
+  case cgltf_component_type_r_8u:
+    return *element;
+  case cgltf_component_type_r_16u: {
+    uint16_t value;
+    memcpy(&value, element, sizeof(value));
+    return value;
+  }
+  case cgltf_component_type_r_32u: {
+    uint32_t value;
+    memcpy(&value, element, sizeof(value));
+    return value;
+  }
+  default:
+    return cgltf_accessor_read_index(accessor, index);
+  }
+}
+
 static bool decode_vertices(const cgltf_primitive *p, Vertex *dst,
                             OmdlMeshMeta *meta) {
   const cgltf_accessor *pos = find_attribute(p, cgltf_attribute_type_position);
@@ -106,9 +183,16 @@ static bool decode_vertices(const cgltf_primitive *p, Vertex *dst,
   const cgltf_accessor *color = find_attribute(p, cgltf_attribute_type_color);
   if (!supported_attributes(p, pos))
     return false;
+  const uint8_t *pos_data = float_accessor_data(pos, 3);
+  const uint8_t *normal_data = float_accessor_data(normal, 3);
+  const uint8_t *uv_data = float_accessor_data(uv, 2);
+  const uint8_t *tangent_data = float_accessor_data(tangent, 4);
+  const uint8_t *color_data =
+      color ? float_accessor_data(color, color->type == cgltf_type_vec3 ? 3 : 4)
+            : NULL;
   for (size_t i = 0; i < pos->count; ++i) {
     Vertex *v = &dst[i];
-    if (!cgltf_accessor_read_float(pos, i, v->pos, 3))
+    if (!read_float_accessor(pos, pos_data, i, v->pos, 3))
       return false;
     v->normal[0] = 0.0f;
     v->normal[1] = 1.0f;
@@ -116,13 +200,15 @@ static bool decode_vertices(const cgltf_primitive *p, Vertex *dst,
     v->tangent[3] = 1.0f;
     for (unsigned j = 0; j < 4; ++j)
       v->color[j] = 1.0f;
-    if ((normal && !cgltf_accessor_read_float(normal, i, v->normal, 3)) ||
-        (uv && !cgltf_accessor_read_float(uv, i, v->texCoord, 2)) ||
-        (tangent && !cgltf_accessor_read_float(tangent, i, v->tangent, 4)))
+    if ((normal &&
+         !read_float_accessor(normal, normal_data, i, v->normal, 3)) ||
+        (uv && !read_float_accessor(uv, uv_data, i, v->texCoord, 2)) ||
+        (tangent &&
+         !read_float_accessor(tangent, tangent_data, i, v->tangent, 4)))
       return false;
     if (color) {
-      if (!cgltf_accessor_read_float(color, i, v->color,
-                                     color->type == cgltf_type_vec3 ? 3 : 4))
+      if (!read_float_accessor(color, color_data, i, v->color,
+                               color->type == cgltf_type_vec3 ? 3 : 4))
         return false;
     }
     /* No COLOR_0 means white. The fragment shader multiplies the
@@ -290,8 +376,16 @@ static bool cook_meshlets(const Vertex *vertices, const uint32_t *indices,
 }
 
 static bool allocate_geometry(ObsGltfCacheCandidate *c, uint32_t nv,
-                              uint32_t ni) {
-  const uint32_t triangle_count = ni / 3u;
+                              uint32_t ni, uint32_t meshlet_capacity) {
+  /* Before a meshlet has accepted 21 triangles it has at most 60 local
+   * vertices, so another triangle (at most three novel vertices) always
+   * fits. This bounds meshlet count without assuming anything about topology.
+   * Each meshlet stores at most 64 vertices; triangle bytes need at most
+   * three padding bytes per meshlet. */
+  const uint32_t meshlet_vertex_capacity =
+      ni < meshlet_capacity * STATIC_MAX_MESHLET_VERTICES
+          ? ni
+          : meshlet_capacity * STATIC_MAX_MESHLET_VERTICES;
   const size_t sizes[OBS_GEOM_POOL_COUNT] = {
       [OBS_GEOM_VERTEX] = sizeof(Vertex),
       [OBS_GEOM_INDEX] = sizeof(uint32_t),
@@ -304,11 +398,11 @@ static bool allocate_geometry(ObsGltfCacheCandidate *c, uint32_t nv,
   const uint32_t capacities[OBS_GEOM_POOL_COUNT] = {
       [OBS_GEOM_VERTEX] = nv,
       [OBS_GEOM_INDEX] = ni,
-      [OBS_GEOM_MESHLET] = triangle_count,
-      [OBS_GEOM_BOUNDS] = triangle_count,
-      [OBS_GEOM_SKIN] = triangle_count,
-      [OBS_GEOM_MESHLET_VERTEX] = ni,
-      [OBS_GEOM_MESHLET_TRIANGLE] = ni + 3u * triangle_count};
+      [OBS_GEOM_MESHLET] = meshlet_capacity,
+      [OBS_GEOM_BOUNDS] = meshlet_capacity,
+      [OBS_GEOM_SKIN] = meshlet_capacity,
+      [OBS_GEOM_MESHLET_VERTEX] = meshlet_vertex_capacity,
+      [OBS_GEOM_MESHLET_TRIANGLE] = ni + 3u * meshlet_capacity};
   for (size_t i = 0; i < OBS_GEOM_POOL_COUNT; ++i) {
     if (!capacities[i])
       continue;
@@ -674,8 +768,10 @@ static bool cook_primitive(const StaticWork *work, ObsGltfCacheCandidate *c,
   uint32_t *indices = (uint32_t *)c->streams[OBS_GEOM_INDEX] + index_offset;
   if (!decode_vertices(p, verts, meta))
     return false;
+  const uint8_t *index_data = index_accessor_data(p->indices);
   for (uint32_t i = 0; i < work->indices; ++i) {
-    size_t vertex = p->indices ? cgltf_accessor_read_index(p->indices, i) : i;
+    size_t vertex =
+        p->indices ? read_index_accessor(p->indices, index_data, i) : i;
     if (vertex >= work->vertices)
       return false;
     indices[i] = (uint32_t)vertex;
@@ -683,8 +779,8 @@ static bool cook_primitive(const StaticWork *work, ObsGltfCacheCandidate *c,
   if (p->material && p->material->normal_texture.texture &&
       !find_attribute(p, cgltf_attribute_type_tangent))
     obs_gltf_make_tangents(verts->pos, verts->normal, verts->texCoord,
-                           verts->tangent, sizeof(Vertex), work->vertices, indices,
-                           work->indices);
+                           verts->tangent, sizeof(Vertex), work->vertices,
+                           indices, work->indices);
   if (!cook_meshlets(verts, indices, work->indices / 3, c, meta))
     return false;
   memcpy(m->aabbMin, meta->aabbMin, sizeof(meta->aabbMin));
@@ -775,6 +871,12 @@ bool obs_gltf_cook_static_cpu(const char *path, ObsGltfCacheCandidate **out) {
     uint32_t nodes = 0, nv = 0, ni = 0;
     if (!plan_primitives(data, work, &mesh_count, &nodes, &nv, &ni))
       break;
+    uint32_t meshlet_capacity = 0;
+    for (size_t i = 0; i < mesh_count; ++i) {
+      uint32_t triangles = work[i].indices / 3u;
+      meshlet_capacity += triangles / STATIC_MIN_TRIANGLES_PER_MESHLET +
+                          (triangles % STATIC_MIN_TRIANGLES_PER_MESHLET != 0);
+    }
     uint64_t decoded_size = 0;
     for (size_t i = 0; i < data->buffers_count; ++i) {
       if (data->buffers[i].size > (128u * 1024u * 1024u) - decoded_size) {
@@ -797,7 +899,7 @@ bool obs_gltf_cook_static_cpu(const char *path, ObsGltfCacheCandidate **out) {
     c->graph = calloc(1, sizeof(*c->graph));
     c->source_path = strdup(path);
     if (!c->metadata || !c->meshes || !c->graph || !c->source_path ||
-        !allocate_geometry(c, nv, ni))
+        !allocate_geometry(c, nv, ni, meshlet_capacity))
       break;
     OmdlSceneGraph *g = c->graph;
     g->node_count = nodes;

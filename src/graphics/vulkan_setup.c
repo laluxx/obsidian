@@ -1,3 +1,4 @@
+#include "shading_rate.h"
 #include "vulkan_setup.h"
 #include "../monad/runtime.h"
 #include "antialiasing_policy.h"
@@ -11,6 +12,8 @@
 #include "grass.h"
 #include "pick.h"
 #include "post.h"
+#include "debug_view.h"
+#include "field_gpu.h"
 #include "renderer.h"
 #include "resize_policy.h"
 #include "scene.h"
@@ -70,6 +73,9 @@ typedef struct {
   VkFence fence;
 } ObsVkAsyncGeometry;
 static ObsVkAsyncGeometry s_async_vk;
+/* What moves is written behind all that stays, in every frame. So its place
+ * makes room when an upload begins, not when it is done. */
+static uint32_t s_async_vertices_before;
 static bool geometry_legacy_allowed(void) {
   return !s_geometry_upload_poisoned &&
          !obs_geometry_async_busy(&s_geometry_async);
@@ -182,6 +188,8 @@ VkPipeline shadowPipeline = VK_NULL_HANDLE;
 /* Masked, blended and transmissive casters. */
 VkPipeline shadowCoveragePipeline = VK_NULL_HANDLE;
 static VkPipeline glassPipeline = VK_NULL_HANDLE;
+static VkPipeline prepassPipeline = VK_NULL_HANDLE; /* depth alone, all samples */
+static bool depthPrepassOff; /* OBSIDIAN_NO_PREPASS, to compare */
 #define GLASS_FORMAT VK_FORMAT_R16G16B16A16_UNORM
 bool skyboxEnabled = true;
 bool iblLightingEnabled = true;
@@ -623,7 +631,10 @@ void pickPhysicalDevice(VulkanContext *ctx) {
    * can hide a farther covered sample and invalidate its conservative bound. */
   if (ctx->depthResolveMode == VK_RESOLVE_MODE_NONE)
     ctx->supportedSampleCounts = VK_SAMPLE_COUNT_1_BIT;
-  ctx->rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+  /* Begin with what was asked for, or every pipeline would be made twice. */
+  ctx->rasterizationSamples = ctx->firstSampleCount > 1 && (ctx->supportedSampleCounts & ctx->firstSampleCount)
+                                  ? (VkSampleCountFlagBits)ctx->firstSampleCount
+                                  : VK_SAMPLE_COUNT_1_BIT;
 }
 
 static bool checkDeviceExtensionSupport(VkPhysicalDevice device,
@@ -659,7 +670,7 @@ void createLogicalDevice(VulkanContext *ctx) {
                                  .pQueuePriorities = &pri};
 
   // Extensions
-  const char *enabled_extensions[3];
+  const char *enabled_extensions[4];
   uint32_t enabled_extension_count = 0;
   if (!ctx->headless)
     enabled_extensions[enabled_extension_count++] =
@@ -723,9 +734,14 @@ void createLogicalDevice(VulkanContext *ctx) {
       .meshShader = VK_TRUE,
       .taskShader = VK_TRUE};
 
+  void *const wanted_features = obs_shading_rate_features(ctx, &meshFeatures);
+  if (ctx->shadingRateEnabled)
+    enabled_extensions[enabled_extension_count++] =
+        VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME;
+
   VkDeviceCreateInfo ci = {
       .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-      .pNext = &meshFeatures,
+      .pNext = wanted_features,
       .queueCreateInfoCount = 1,
       .pQueueCreateInfos = &qci,
       .enabledExtensionCount = enabled_extension_count,
@@ -1171,6 +1187,8 @@ void createGraphicsPipelines(VulkanContext *ctx) {
   rastWireframe.depthBiasEnable =
       VK_TRUE; // Push lines forward to prevent z-fighting with the surface
   VkPipelineColorBlendStateCreateInfo blend = makeColorBlend(&kBlendAlpha);
+  const VkPipelineColorBlendAttachmentState nothing = {0};
+  const VkPipelineColorBlendStateCreateInfo blendNothing = makeColorBlend(&nothing);
   VkPipelineDepthStencilStateCreateInfo depth3D = makeDepth(true, true);
   VkPipelineDepthStencilStateCreateInfo depth2D = makeDepth(false, false);
 
@@ -1289,6 +1307,10 @@ void createGraphicsPipelines(VulkanContext *ctx) {
   VkPipelineDepthStencilStateCreateInfo depthSkybox = makeDepth(true, false);
   depthSkybox.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
 
+  /* What the depth pass has settled is shaded where it is equal. */
+  VkPipelineDepthStencilStateCreateInfo depthSettled = makeDepth(true, true);
+  depthSettled.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+
   const VkFormat sceneFormat = OBS_SCENE_COLOR_FORMAT;
   VkPipelineRenderingCreateInfo pipelineRenderingCI = {
       .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
@@ -1329,7 +1351,7 @@ void createGraphicsPipelines(VulkanContext *ctx) {
           .pRasterizationState = &rast1,
           .pMultisampleState = &multisampling,
           .pColorBlendState = &blend,
-          .pDepthStencilState = &depth3D,
+          .pDepthStencilState = &depthSettled,
           .pDynamicState = &kDynamicState,
           .layout = ctx->pipelineLayout,
       },
@@ -1467,10 +1489,32 @@ void createGraphicsPipelines(VulkanContext *ctx) {
           .pDepthStencilState = &depthGlass,
           .pDynamicState = &kDynamicState,
           .layout = ctx->pipelineLayout,
+      },
+      /* 9: What hides what, before anything is shaded */
+      {
+          .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+          .pNext = &pipelineRenderingCI,
+          .stageCount = 2,
+          .pStages = ssShadowMesh,
+          .pViewportState = &kViewportState,
+          .pRasterizationState = &rast1,
+          .pMultisampleState = &multisampling,
+          .pColorBlendState = &blendNothing,
+          .pDepthStencilState = &depth3D,
+          .pDynamicState = &kDynamicState,
+          .layout = ctx->pipelineLayout,
       }};
 
   enum { PIPELINE_COUNT = sizeof(pci) / sizeof(pci[0]) };
-  _Static_assert(PIPELINE_COUNT == 9, "update the pipeline assignments below");
+  _Static_assert(PIPELINE_COUNT == 10, "update the pipeline assignments below");
+  /* Surfaces and the sky may be lit coarsely; depth and edges may not. */
+  const void *const coarse = obs_shading_rate_state(ctx, &pipelineRenderingCI);
+  for (int i = 0; i < PIPELINE_COUNT; ++i)
+    if (pci[i].pNext == &pipelineRenderingCI) {
+      pci[i].flags |= obs_shading_rate_flags(ctx);
+      if (i == 0 || i == 3)
+        pci[i].pNext = coarse;
+    }
   VkPipeline pipelines[PIPELINE_COUNT];
   if (vkCreateGraphicsPipelines(ctx->device, pipelineCache, PIPELINE_COUNT, pci,
                                 NULL, pipelines) != VK_SUCCESS) {
@@ -1494,6 +1538,8 @@ void createGraphicsPipelines(VulkanContext *ctx) {
   shadowPipeline = pipelines[4];
   shadowCoveragePipeline = pipelines[7];
   glassPipeline = pipelines[8];
+  prepassPipeline = pipelines[9];
+  depthPrepassOff = getenv("OBSIDIAN_NO_PREPASS") != NULL;
   graphicsPipelineWireframe = pipelines[5];
   obs_vk_name_object(ctx, VK_OBJECT_TYPE_PIPELINE,
                      (uint64_t)(uintptr_t)ctx->graphicsPipeline,
@@ -1530,6 +1576,7 @@ void createGraphicsPipelines(VulkanContext *ctx) {
 
   createSdfPipeline(ctx);
   obs_grass_pipeline_create(ctx);
+  obs_field_gpu_pipeline_create(ctx);
   obs_water_pipeline_create(ctx);
   obs_post_pipeline_create(ctx);
 }
@@ -1559,6 +1606,9 @@ static void destroy_sample_dependent_pipelines(VulkanContext *ctx) {
     vkDestroyPipeline(ctx->device, shadowPipeline, NULL);
   if (shadowCoveragePipeline)
     vkDestroyPipeline(ctx->device, shadowCoveragePipeline, NULL);
+  if (prepassPipeline)
+    vkDestroyPipeline(ctx->device, prepassPipeline, NULL);
+  prepassPipeline = VK_NULL_HANDLE;
   if (glassPipeline)
     vkDestroyPipeline(ctx->device, glassPipeline, NULL);
   glassPipeline = VK_NULL_HANDLE;
@@ -1568,6 +1618,7 @@ static void destroy_sample_dependent_pipelines(VulkanContext *ctx) {
     vkDestroyPipeline(ctx->device, sdfPipeline, NULL);
   sdfPipeline = VK_NULL_HANDLE;
   obs_grass_pipeline_destroy(ctx);
+  obs_field_gpu_pipeline_destroy(ctx);
   obs_water_pipeline_destroy(ctx);
   obs_post_pipeline_destroy(ctx);
   if (skyboxPipelineLayout)
@@ -1727,6 +1778,7 @@ void createSdfPipeline(VulkanContext *ctx) {
   VkGraphicsPipelineCreateInfo ci = {
       .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
       .pNext = &prci,
+      .flags = obs_shading_rate_flags(ctx),
       .stageCount = 2,
       .pStages = ss,
       .pVertexInputState = &vi,
@@ -1891,6 +1943,12 @@ static void update_cascade_matrices(VulkanContext *ctx) {
   lighting->shadowParams[3] = glm_clamp(shadowSettings.strength, 0.0f, 1.0f);
 }
 
+static void profile_stage(VulkanContext *ctx, VkCommandBuffer cmd,
+                          ObsGpuProfileStage stage, uint32_t endpoint);
+void obs_gpu_stage(VulkanContext *ctx, VkCommandBuffer cmd,
+                   ObsGpuProfileStage stage, uint32_t endpoint) {
+  profile_stage(ctx, cmd, stage, endpoint);
+}
 static void profile_stage(VulkanContext *ctx, VkCommandBuffer cmd,
                           ObsGpuProfileStage stage, uint32_t endpoint) {
   if (ctx->profileWorkCountersEnabled) {
@@ -2154,6 +2212,31 @@ static void record_selection(VulkanContext *ctx, ObsWindow *w,
   obs_post_selection_end(w, cmd);
 }
 
+/* Every solid mesh of the view that is set. Materials with holes are left out
+ * of the depth pass, which does not read textures. */
+static void draw_opaque(VulkanContext *ctx, VkCommandBuffer cmd, bool depth_only) {
+  if (!pfnCmdDrawMeshTasksEXT)
+    return;
+  for (uint32_t i = 0; i < scene->meshes.count; i++) {
+    const Mesh *m = &scene->meshes.items[i];
+    if (!m->visible || m->meshletCount == 0 || m->alpha_mode == 2 ||
+        m->transmissionFactor > 0.0f || m->wireframe ||
+        (depth_only && m->alpha_mode != 0) ||
+        m->megaBaseMeshlet == UINT32_MAX || m->megaBaseVertex == UINT32_MAX)
+      continue;
+    pushConstants.meshIndex = (int)i;
+    vkCmdPushConstants(
+        cmd, ctx->pipelineLayout,
+        VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT |
+            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+        0, sizeof(PushConstants), &pushConstants);
+    // Dispatch 1 task workgroup per 32 meshlets!
+    const uint32_t taskGroups = (m->meshletCount + 31) / 32;
+    obs_profile_count_mesh_tasks(ctx, taskGroups, 1, 1);
+    pfnCmdDrawMeshTasksEXT(cmd, taskGroups, 1, 1);
+  }
+}
+
 static void execute_main_pass(VkCommandBuffer cmd, void *user_data) {
   VulkanContext *ctx = (VulkanContext *)user_data;
   profile_stage(ctx, cmd, OBS_GPU_PROFILE_MAIN_FORWARD, 0);
@@ -2166,6 +2249,7 @@ static void execute_main_pass(VkCommandBuffer cmd, void *user_data) {
     CTX_LIGHTING(ctx)->cullCameraPos[2] = camera.position[2];
   }
   const uint32_t view_count = ctx->renderViewCount ? ctx->renderViewCount : 1;
+  obs_debug_view_prepare(ctx);
   CTX_LIGHTING(ctx)->freezeCulling = cullingFrozen ? 1 : 0;
   CTX_LIGHTING(ctx)->multiViewCullingDisabled = view_count > 1 ? 1 : 0;
   if (view_count > 1)
@@ -2213,30 +2297,21 @@ static void execute_main_pass(VkCommandBuffer cmd, void *user_data) {
     pushConstants.meshIndex = -1;
     fill_gpu_addresses(ctx);
 
-    if (scene->meshes.count > 0 && pfnCmdDrawMeshTasksEXT) {
-      for (uint32_t i = 0; i < scene->meshes.count; i++) {
-        Mesh *m = &scene->meshes.items[i];
-        if (!m->visible || m->meshletCount == 0 || m->alpha_mode == 2 ||
-            m->transmissionFactor > 0.0f || m->wireframe)
-          continue;
-        if (m->megaBaseMeshlet == UINT32_MAX)
-          continue;
-        if (m->megaBaseVertex == UINT32_MAX)
-          continue;
-
-        pushConstants.meshIndex = i;
-        vkCmdPushConstants(
-            cmd, ctx->pipelineLayout,
-            VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT |
-                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-            0, sizeof(PushConstants), &pushConstants);
-
-        // Dispatch 1 task workgroup per 32 meshlets!
-        uint32_t taskGroups = (m->meshletCount + 31) / 32;
-        obs_profile_count_mesh_tasks(ctx, taskGroups, 1, 1);
-        pfnCmdDrawMeshTasksEXT(cmd, taskGroups, 1, 1);
-      }
+    /* First what hides what: a material costs far more than its depth. */
+    if (prepassPipeline && !depthPrepassOff) {
+      if (!view)
+        profile_stage(ctx, cmd, OBS_GPU_PROFILE_DEPTH_PREPASS, 0);
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, prepassPipeline);
+      draw_opaque(ctx, cmd, true);
+      obs_field_gpu_draw(ctx, cmd, view, true);
+      if (!view)
+        profile_stage(ctx, cmd, OBS_GPU_PROFILE_DEPTH_PREPASS, 1);
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        ctx->graphicsPipeline);
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, /* the field has its own */
+                              ctx->pipelineLayout, 0, 4, gltfSets, 0, NULL);
     }
+    draw_opaque(ctx, cmd, false);
 
     // --- Immediate Mode / Legacy Primitives (Sphere, Cube, etc.) ---
     if (ctx->indirectDrawCount > 0) {
@@ -2267,6 +2342,11 @@ static void execute_main_pass(VkCommandBuffer cmd, void *user_data) {
                                sizeof(VkDrawIndexedIndirectCommand));
     }
 
+    if (!view)
+      profile_stage(ctx, cmd, OBS_GPU_PROFILE_FIELD, 0);
+    obs_field_gpu_draw(ctx, cmd, view, false);
+    if (!view)
+      profile_stage(ctx, cmd, OBS_GPU_PROFILE_FIELD, 1);
     obs_grass_draw(ctx, cmd, view);
 
     if (skyboxEnabled && iblSkyboxView != VK_NULL_HANDLE) {
@@ -2319,6 +2399,7 @@ static void execute_main_pass(VkCommandBuffer cmd, void *user_data) {
       line_renderer_draw(cmd);
     }
   }
+  obs_water_watch(ctx, cmd);
   profile_stage(ctx, cmd, OBS_GPU_PROFILE_MAIN_FORWARD, 1);
 }
 
@@ -3112,7 +3193,9 @@ static void bind_last_frame(VulkanContext *ctx, ObsWindow *w,
   VkImageView blurred;
   const uint32_t blurs = obs_post_blurred(w, last, &blurred);
   *levels = 0.0f;
-  if (!w->hzbValid[last] || !blurred || ctx->renderViewCount > 1)
+  const bool usable = w->hzbValid[last] && blurred && ctx->renderViewCount <= 1;
+  (void)obs_shading_rate_prepare(ctx, w, cmd, usable ? w->transmissionView[last] : VK_NULL_HANDLE);
+  if (!usable)
     return;
   *levels = 1.0f + (float)blurs;
   const VkDescriptorImageInfo images[2] = {
@@ -3298,6 +3381,9 @@ void recordCommandBuffer(VulkanContext *ctx, ObsWindow *w,
     VkDescriptorImageInfo hzb = {.sampler = hzbSampler,
                                  .imageView = w->hzbView[prevFrame],
                                  .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
+    obs_shading_rate_create(ctx);
+    if (w == ctx->primary)
+      obs_shading_rate_clock(ctx, cmd, false);
     bind_last_frame(ctx, w, cmd, prevFrame);
     VkWriteDescriptorSet writes[2] = {
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
@@ -3526,9 +3612,12 @@ void recordCommandBuffer(VulkanContext *ctx, ObsWindow *w,
                              scene_clear_color(ctx->clearColor));
     rg_pass_depth_attachment(mainPass, depthAttachment, true);
   }
+  rg_pass_shading_rate(mainPass, obs_shading_rate_attachment());
   rg_pass_execute(mainPass, execute_main_pass, ctx);
 
   // 5. Execute the Graph!
+  obs_field_gpu_update(ctx, cmd);
+  obs_water_ask(ctx, cmd);
   uint64_t cpu_render_graph_start = obs_frame_profile_command_scope_begin();
   if (!rg_execute_checked(ctx->renderGraph, cmd)) {
     /* Do not submit a partially rendered swapchain image after a graph
@@ -3640,6 +3729,7 @@ void recordCommandBuffer(VulkanContext *ctx, ObsWindow *w,
         .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
         .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
     VkRenderingInfo renderInfo = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+                                  .pNext = obs_shading_rate_attachment(),
                                   .renderArea = {{0, 0}, w->swapChainExtent},
                                   .layerCount = 1,
                                   .colorAttachmentCount = 1,
@@ -3950,6 +4040,8 @@ void recordCommandBuffer(VulkanContext *ctx, ObsWindow *w,
   }
 
   profile_stage(ctx, cmd, OBS_GPU_PROFILE_FRAME, 1);
+  if (w == ctx->primary)
+    obs_shading_rate_clock(ctx, cmd, true);
   if (vkEndCommandBuffer(cmd) != VK_SUCCESS) {
     fprintf(stderr, "Failed to record command buffer\n");
     exit(EXIT_FAILURE);
@@ -4504,9 +4596,15 @@ void cleanup(VulkanContext *ctx) {
   }
   obs_pick_shutdown(ctx);
   obs_grass_shutdown(ctx);
+  obs_field_gpu_shutdown(ctx);
+  obs_debug_view_shutdown(ctx);
   obs_water_shutdown(ctx);
   obs_post_shutdown(ctx);
+  obs_shading_rate_destroy(ctx);
   obs_sky_volume_shutdown(ctx);
+  if (prepassPipeline)
+    vkDestroyPipeline(ctx->device, prepassPipeline, NULL);
+  prepassPipeline = VK_NULL_HANDLE;
   if (glassPipeline)
     vkDestroyPipeline(ctx->device, glassPipeline, NULL);
   glassPipeline = VK_NULL_HANDLE;
@@ -5426,6 +5524,9 @@ static bool ensure_geometry_capacity(VulkanContext *ctx,
                                       counts->meshlet_triangles,
                                       &required[OBS_GEOM_MESHLET_TRIANGLE]))
     return false;
+  /* What moves lies behind, and needs its room as well. */
+  required[OBS_GEOM_VERTEX] += (VkDeviceSize)MAX_FRAMES_IN_FLIGHT *
+                               OBS_DYNAMIC_VERTEX_STRIDE(ctx) * sizeof(Vertex);
 
   uint64_t meshlet_total = 0;
   for (unsigned i = OBS_GEOM_MESHLET; i <= OBS_GEOM_MESHLET_TRIANGLE; i++) {
@@ -5635,6 +5736,15 @@ geometry_async_vk_start(void *user, uint64_t ticket,
       megaMeshletBuffer,       megaMeshletBoundsBuffer,   megaMeshletSkinBuffer,
       megaMeshletVertexBuffer, megaMeshletTriangleBuffer,
   };
+  /* Frames on their way still read and write moving vertices there. */
+  const VkMemoryBarrier settled = {
+      .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+      .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+      .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+  };
+  vkCmdPipelineBarrier(v->command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                       VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &settled, 0, NULL,
+                       0, NULL);
   for (unsigned i = 0; i < OBS_GEOM_POOL_COUNT; ++i) {
     const ObsGeometryCopy *copy = &batch->plan.copies[i];
     if (!copy->copy_bytes)
@@ -5764,9 +5874,19 @@ bool megaGeometryAsyncBeginCooked(VulkanContext *ctx, uint64_t scene_id,
       (void)obs_geometry_async_cancel_prepared(&s_geometry_async, issued);
     /* UNKNOWN still owns a recoverable ticket; true means the operation
      * was created, not that its fence is already known to have completed. */
-    return s_geometry_async.state == OBS_ASYNC_QUARANTINED;
+    if (s_geometry_async.state != OBS_ASYNC_QUARANTINED)
+      return false;
   }
+  s_async_vertices_before = ctx->megaVertexBufferOffset;
+  ctx->megaVertexBufferOffset += counts->vertices;
   return true;
+}
+
+/* Nothing came of it, so what moves can have its old place back. */
+static bool async_vertices_released(bool released) {
+  if (released && s_async_vk.ctx)
+    s_async_vk.ctx->megaVertexBufferOffset = s_async_vertices_before;
+  return released;
 }
 
 ObsAsyncState megaGeometryAsyncPoll(uint64_t ticket) {
@@ -5825,7 +5945,8 @@ bool megaGeometryAsyncCommit(VulkanContext *ctx, uint64_t ticket,
 }
 
 bool megaGeometryAsyncDiscardReady(uint64_t ticket) {
-  return obs_geometry_async_discard_ready(&s_geometry_async, ticket);
+  return async_vertices_released(
+      obs_geometry_async_discard_ready(&s_geometry_async, ticket));
 }
 
 /* Emergency path only: waits for a REAL device-idle proof and intentionally
@@ -5836,7 +5957,8 @@ bool megaGeometryAsyncRecoverDeviceIdle(VulkanContext *ctx, uint64_t ticket) {
     return false;
   if (vkDeviceWaitIdle(ctx->device) != VK_SUCCESS)
     return false;
-  return obs_geometry_async_retire_quiesced(&s_geometry_async, ticket, true);
+  return async_vertices_released(
+      obs_geometry_async_retire_quiesced(&s_geometry_async, ticket, true));
 }
 
 bool megaGeometryPreflight(VulkanContext *ctx,

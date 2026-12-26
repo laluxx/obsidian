@@ -71,6 +71,9 @@ void obs_spatial_set_volume(float level);
  * equal steps; it rises at once and falls slowly, for meters. */
 #define OBS_SPATIAL_BANDS 16
 void obs_spatial_bands(float levels[OBS_SPATIAL_BANDS]);
+/* What is heard itself, in mono: up to `most` samples since `cursor`, which moves
+ * on. Whoever comes too late has missed some. */
+uint32_t obs_spatial_heard(uint64_t *cursor, float *mono, uint32_t most);
 
 /* Adds interleaved stereo. The device callback uses this; tests may too. */
 void obs_spatial_render(float *stereo, uint32_t frames);

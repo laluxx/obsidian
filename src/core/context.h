@@ -155,6 +155,7 @@ typedef struct {
   uint32_t graphicsQueueFamily;
   VkQueue graphicsQueue;
   VkSampleCountFlagBits rasterizationSamples;
+  uint32_t firstSampleCount; /* asked for before there is a device; 0 for one */
   VkSampleCountFlags supportedSampleCounts;
   VkResolveModeFlagBits depthResolveMode;
 
@@ -308,6 +309,7 @@ typedef struct {
   VkImageView shadowView[MAX_FRAMES_IN_FLIGHT];
   VkSampler shadowSampler;
   bool depthClampEnabled;
+  bool shadingRateEnabled; /* light may be worked out once for several pixels */
   VkSampler shadowDepthSampler; /* non-comparison, for blocker search */
   /* Cascade tiles are cached independently per frame slot. */
   uint64_t shadowCacheKey[MAX_FRAMES_IN_FLIGHT][4];

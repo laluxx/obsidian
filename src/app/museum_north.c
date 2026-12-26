@@ -1,11 +1,13 @@
 /// museum_north — a room to listen in, and a stair up to the roof, where the day is
 #include "museum_north.h"
+#include "slow.h"
 #include "museum_ambience.h"
 #include "museum_build.h"
 #include "museum_kit.h"
 #include "museum_lights.h"
 #include "museum_panel.h"
 #include "museum_sound.h"
+#include "post.h"
 #include "scene.h"
 
 #include <math.h>
@@ -56,6 +58,9 @@ static struct {
   bool looks;
   float zoom, clock, gust;
   uint32_t random;
+  ObsWaves waves; /* what the loudspeakers did lately, and where it has got to */
+  ObsSlow slow;
+  uint64_t heard;
 } north = {.zoom = 1.0f};
 
 /// Building
@@ -278,6 +283,18 @@ static float get_echo(int unused) { (void)unused; return s_echo; }
 static void set_echo(int unused, float v) { (void)unused; s_echo = v; obs_spatial_set_reverb(2.0f * v); }
 
 static void press_place(int place) { obs_ambience_borrow((ObsAmbience)place); }
+/* What one sees of it is a matter of taste, so it outlives the room. */
+static float s_seen = 0.6f;
+static float get_seen(int unused) { (void)unused; return s_seen; }
+static void set_seen(int unused, float v) { (void)unused; s_seen = v; }
+static void say_seen(int unused, float v, char *line, size_t size) {
+  (void)unused;
+  if (v < 0.01f)
+    snprintf(line, size, "still air");
+  else
+    snprintf(line, size, "%.0f %%, a hundred times slower", (double)(v * 100.0f));
+}
+
 static bool lit_place(int place) { return obs_ambience_borrowed() == (ObsAmbience)place; }
 
 static void chime(int i, float force) {
@@ -297,7 +314,8 @@ void obs_north_panels(int hour) {
       DIAL("Steps", get_bus, set_bus, say_bus, OBS_BUS_STEPS), DIAL("Things", get_bus, set_bus, say_bus, OBS_BUS_THINGS),
       DIAL("Music", get_bus, set_bus, say_bus, OBS_BUS_MUSIC), DIAL("Weather", get_bus, set_bus, say_bus, OBS_BUS_WEATHER),
       DIAL("Animals", get_bus, set_bus, say_bus, OBS_BUS_LIFE), DIAL("Water", get_bus, set_bus, say_bus, OBS_BUS_WATER),
-      DIAL("The rooms", get_bus, set_bus, say_bus, OBS_BUS_ROOMS), DIAL("Echo", get_echo, set_echo, NULL, 0)};
+      DIAL("The rooms", get_bus, set_bus, say_bus, OBS_BUS_ROOMS), DIAL("Echo", get_echo, set_echo, NULL, 0),
+      DIAL("Visible", get_seen, set_seen, say_seen, 0)};
   obs_panel_scale(2.0f);
   (void)obs_panel_add(&(ObsPanelPlace){{-25.15f, 1.01f, -41.93f}, 90, 2.0f}, faders, sizeof(faders) / sizeof(faders[0]));
   const ObsPanelButton places[] = {
@@ -329,10 +347,12 @@ void obs_north_panels(int hour) {
 }
 
 void obs_north_clear(void) {
+  obs_post_set_waves(NULL);
   memset(&north, 0, sizeof(north));
   north.zoom = 1.0f;
 }
 float obs_north_zoom(void) { return north.zoom; }
+float obs_north_waves(void) { return north.waves.seen; }
 int obs_north_rung(void) { return north.rung; }
 
 /// Time
@@ -361,6 +381,32 @@ static void show_bars(float dt) {
     glm_rotate_x(m, GLM_PI_2f, m);
     obs_build_move(north.cones[i], m);
   }
+}
+
+/* What is really heard, at its true length and a hundredth of its speed: rings
+ * leave both loudspeakers, meet, and come back from the wall behind whoever listens. */
+static void shake_air(const float eye[3], float dt) {
+  ObsWaves *w = &north.waves;
+  float mono[1024];
+  for (uint32_t n; (n = obs_spatial_heard(&north.heard, mono, 1024)) > 0;)
+    obs_slow_hear(&north.slow, mono, n);
+  obs_slow_travel(&north.slow, 3.43f * dt, dt);
+  for (int i = 0; i < 4; ++i) {
+    const bool echo = i > 1;
+    const float z = -43.86f;
+    memcpy(w->at[i], (float[]){i % 2 ? -22.35f : -27.95f, 0.62f, echo ? 2.0f * SOUTH - z : z, echo ? 0.45f : 1.0f}, sizeof(w->at[i]));
+  }
+  memcpy(w->low, (float[]){SPLIT_E, 0.0f, NORTH}, sizeof(w->low));
+  memcpy(w->high, (float[]){EAST, TALL, SOUTH}, sizeof(w->high));
+  const float away = obs_outside(eye[0], eye[2], SPLIT_E, EAST, NORTH, SOUTH);
+  w->seen = eye[1] < TALL ? 1.6f * s_seen * obs_smooth(3.0f, 0.5f, away) : 0.0f;
+  if (w->seen > 0.0f) {
+    _Static_assert(OBS_WAVE_LINE == OBS_SLOW_LINE && OBS_WAVE_RAYS == OBS_SLOW_RAYS, "one is a copy of the other");
+    obs_slow_rays(&north.slow, w->ray);
+    memcpy(w->line, north.slow.line, sizeof(w->line));
+    w->part = north.slow.part;
+  }
+  obs_post_set_waves(w);
 }
 
 static void swing_chimes(float wind, float dt) {
@@ -396,10 +442,14 @@ void obs_north_update(const float eye[3], float wind, bool hold, float dt, ObsNo
   if (fabsf(north.zoom - 1.0f) < 0.002f)
     north.zoom = 1.0f;
   const float away = obs_outside(eye[0], eye[2], OUT_W, OUT_E, OBS_NORTH_END, SKY_WALL);
-  if (away > 12.0f || fabsf(eye[0]) > 200.0f)
+  if (away > 12.0f || fabsf(eye[0]) > 200.0f) {
+    north.waves.seen = 0.0f;
+    obs_post_set_waves(NULL);
     return;
+  }
   north.clock = fmodf(north.clock + dt, 3600.0f);
   show_bars(dt);
+  shake_air(eye, dt);
   swing_chimes(wind, dt);
   if (!light || away > 3.0f)
     return;

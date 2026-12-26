@@ -15,6 +15,7 @@ typedef enum {
   OBS_AMBIENCE_BATHS, OBS_AMBIENCE_DEEP, OBS_AMBIENCE_HAMMAM, OBS_AMBIENCE_ROOFLESS,
   OBS_AMBIENCE_TOWN, OBS_AMBIENCE_HILL,
   OBS_AMBIENCE_HARP, OBS_AMBIENCE_GATES, OBS_AMBIENCE_LAMPS, OBS_AMBIENCE_COLOR, OBS_AMBIENCE_SKYSPACE,
+  OBS_AMBIENCE_SOFT, OBS_AMBIENCE_UNDER, OBS_AMBIENCE_XRAY,
   OBS_AMBIENCE_SILENCE, OBS_AMBIENCE_COUNT
 } ObsAmbience;
 const char *obs_ambience_name(ObsAmbience place);
@@ -34,6 +35,8 @@ void obs_ambience_arrive(ObsWorld world);
 /* Lets one place sound like another for as long as one stays; COUNT for no. */
 void obs_ambience_borrow(ObsAmbience place);
 ObsAmbience obs_ambience_borrowed(void);
+/* Behind the picture it sounds the same everywhere. */
+void obs_ambience_behind(bool behind);
 ObsAmbience obs_ambience_here(void);
 int obs_ambience_calls(void); /* things that happened so far; for tests */
 void obs_ambience_clear(void);

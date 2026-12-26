@@ -1,4 +1,5 @@
 /// water — pools and seas: waves, light through them, and the view from below
+#include "shading_rate.h"
 #include "water.h"
 #include "fluid.h"
 #include "gpu_util.h"
@@ -14,6 +15,8 @@
 #include "water_fall.frag.spv.h"
 #include "water_fall.vert.spv.h"
 #include "water_shore.frag.spv.h"
+#include "water_box.frag.spv.h"
+#include "water_box.vert.spv.h"
 #include "water_spray.frag.spv.h"
 #include "water_spray.vert.spv.h"
 #include "water_under.frag.spv.h"
@@ -76,11 +79,11 @@ typedef struct {
 } Pool;
 
 bool waterEnabled = true;
-/* Which of the places nobody can see: pools, then falls, then tanks. */
-#define FALL_BIT (1u << OBS_WATER_POOLS)
-#define TANK_BIT (FALL_BIT << OBS_WATER_FALLS)
-_Static_assert(OBS_WATER_POOLS + OBS_WATER_FALLS + OBS_FLUID_TANKS == OBS_WATER_PLACES, "a bit for each");
-static uint32_t s_hidden;
+/* What may be hidden: pools, what they shine on, falls, tanks. A bit for each. */
+enum { SHINE = OBS_WATER_POOLS, FALLING = SHINE + OBS_WATER_POOLS, TANK = FALLING + OBS_WATER_FALLS, PLACES = TANK + OBS_FLUID_TANKS };
+_Static_assert(PLACES <= 32, "a bit for each");
+#define REACH 7.0f /* metres light goes off the water, as in water_shore.frag */
+#define PATIENCE 45 /* frames for which a tank nobody looks at still moves */
 
 static struct {
   Pool pools[OBS_WATER_POOLS];
@@ -99,7 +102,11 @@ static struct {
   VkDescriptorPool pool_of_sets;
   VkDescriptorSet set, sea_set;
   VkSampler smooth, exact, tiled;
-  VkPipeline surface, under, caustics, waves, falling, spray, shore;
+  VkPipeline surface, under, caustics, waves, falling, spray, shore, box;
+  VkQueryPool sight;
+  uint32_t asked[MAX_FRAMES_IN_FLIGHT], away[MAX_FRAMES_IN_FLIGHT], hidden; /* away: behind the eye, and not near it */
+  uint8_t unseen[OBS_FLUID_TANKS];
+  ObsWaterSight count;
   ObsGpuImage color, depth, wave, slope, caustic;
   VkImageView wave_store, slope_store, caustic_layer[BODIES];
   VkExtent2D size; /* of color and depth */
@@ -357,34 +364,6 @@ float obs_water_depth_at(const float p[3], int *pool) {
   return obs_water_sea_height(p[0], p[2]) - p[1];
 }
 
-void obs_water_set_hidden(uint32_t which) {
-  s_hidden = which;
-  obs_fluid_set_hidden(which / TANK_BIT);
-}
-
-int obs_water_places(ObsWaterPlace out[OBS_WATER_PLACES]) {
-  int n = 0;
-  for (int i = 0; i < OBS_WATER_POOLS; ++i) {
-    if (!s.pools[i].pool)
-      continue;
-    const ObsPoolDesc *d = obs_pool_desc(s.pools[i].pool);
-    out[n++] = (ObsWaterPlace){{d->min[0], d->level - 0.1f, d->min[1]}, {d->max[0], d->level + 0.5f, d->max[1]}, 1u << i};
-  }
-  for (int i = 0; i < OBS_WATER_FALLS; ++i) {
-    const ObsWaterFall *l = &s.falls[i];
-    if (l->litres > 0)
-      out[n++] = (ObsWaterPlace){{l->from[0] - 0.5f * l->width, l->floor, l->from[2] - 0.5f * l->width},
-                                 {l->from[0] + 0.5f * l->width, l->from[1], l->from[2] + 0.5f * l->width}, FALL_BIT << i};
-  }
-  for (int i = 0; i < OBS_FLUID_TANKS; ++i) {
-    const ObsFluidTank *t = obs_fluid_tank(i);
-    if (t)
-      out[n++] = (ObsWaterPlace){{t->at[0], t->at[1], t->at[2]},
-                                 {t->at[0] + OBS_FLUID_SIZE[0], t->at[1] + OBS_FLUID_SIZE[1], t->at[2] + OBS_FLUID_SIZE[2]}, TANK_BIT << i};
-  }
-  return n;
-}
-
 void obs_water_advance(float seconds) {
   s.step = fminf(fmaxf(seconds, 0.0f), 0.1f);
   s.time = fmodf(s.time + s.step, 7200.0f);
@@ -583,9 +562,9 @@ void obs_water_pipeline_create(VulkanContext *ctx) {
     return;
   }
   s.surface = pipeline(ctx, CODE(water_vert_spv), CODE(water_frag_spv),
-                       (ObsGpuPipelineDesc){.depth = true, .name = "Water surface"});
+                       (ObsGpuPipelineDesc){.depth = true, .coarse = true, .name = "Water surface"});
   s.falling = pipeline(ctx, CODE(water_fall_vert_spv), CODE(water_fall_frag_spv),
-                       (ObsGpuPipelineDesc){.depth = true, .name = "Falling water"});
+                       (ObsGpuPipelineDesc){.depth = true, .coarse = true, .name = "Falling water"});
   s.under = pipeline(ctx, post_vert_spv, post_vert_spv_len, CODE(water_under_frag_spv),
                      (ObsGpuPipelineDesc){.name = "Under water"});
   s.shore = pipeline(ctx, post_vert_spv, post_vert_spv_len, CODE(water_shore_frag_spv),
@@ -593,6 +572,8 @@ void obs_water_pipeline_create(VulkanContext *ctx) {
   s.spray = pipeline(ctx, CODE(water_spray_vert_spv), CODE(water_spray_frag_spv),
                      (ObsGpuPipelineDesc){.depth = true, .behind = true, .blend = true,
                                           .name = "Spray"});
+  s.box = pipeline(ctx, CODE(water_box_vert_spv), CODE(water_box_frag_spv),
+                   (ObsGpuPipelineDesc){.depth = true, .behind = true, .mute = true, .name = "Is it seen"});
   s.caustics = pipeline(ctx, CODE(water_caustic_vert_spv), CODE(water_caustic_frag_spv),
                         (ObsGpuPipelineDesc){.add = true, .color = VK_FORMAT_R16_SFLOAT,
                                              .samples = VK_SAMPLE_COUNT_1_BIT, .name = "Caustics"});
@@ -602,7 +583,7 @@ void obs_water_pipeline_create(VulkanContext *ctx) {
 
 void obs_water_pipeline_destroy(VulkanContext *ctx) {
   obs_fluid_pipeline_destroy(ctx);
-  VkPipeline *all[] = {&s.surface, &s.under, &s.caustics, &s.waves, &s.falling, &s.spray, &s.shore};
+  VkPipeline *all[] = {&s.surface, &s.under, &s.caustics, &s.waves, &s.falling, &s.spray, &s.shore, &s.box};
   for (size_t i = 0; i < sizeof(all) / sizeof(*all); ++i) {
     if (*all[i])
       vkDestroyPipeline(ctx->device, *all[i], NULL);
@@ -637,6 +618,8 @@ void obs_water_shutdown(VulkanContext *ctx) {
   for (int i = 0; i < 3; ++i)
     if (samplers[i])
       vkDestroySampler(ctx->device, samplers[i], NULL);
+  if (s.sight)
+    vkDestroyQueryPool(ctx->device, s.sight, NULL);
   if (s.pool_of_sets)
     vkDestroyDescriptorPool(ctx->device, s.pool_of_sets, NULL);
   if (s.layout)
@@ -841,22 +824,147 @@ static void grab(ObsWindow *w, VkCommandBuffer cmd, uint32_t f) {
                        NULL, 4, b);
 }
 
-static bool on_screen(const Body *b, mat4 vp) {
+/// What can be seen of it
+
+typedef struct { float low[3], high[3]; } Box;
+static bool box_of(int place, Box *b) {
+  if (place < FALLING) {
+    const Pool *p = &s.pools[place % SHINE];
+    if (!p->pool)
+      return false;
+    const ObsPoolDesc *d = obs_pool_desc(p->pool);
+    *b = (Box){{d->min[0] - 0.1f, d->level - 0.6f, d->min[1] - 0.1f}, {d->max[0] + 0.1f, d->level + 0.6f, d->max[1] + 0.1f}};
+    if (place >= SHINE) {
+      b->high[1] = d->level + REACH;
+      for (int a = 0; a < 2; ++a) {
+        b->low[2 * a] = fmaxf(d->min[a] - REACH, p->room[a]);
+        b->high[2 * a] = fminf(d->max[a] + REACH, p->room[2 + a]);
+      }
+    }
+    return true;
+  }
+  if (place < TANK) {
+    const ObsWaterFall *l = &s.falls[place - FALLING];
+    const float drop = fmaxf(l->from[1] - l->floor, 0.0f), t = sqrtf(2.0f * drop / 9.81f), wide = 0.5f * l->width + 0.2f;
+    if (!(l->litres > 0) || !(drop > 0))
+      return false;
+    *b = (Box){{l->from[0] + fminf(l->way[0] * t, 0.0f) - wide, l->floor - 0.1f, l->from[2] + fminf(l->way[1] * t, 0.0f) - wide},
+               {l->from[0] + fmaxf(l->way[0] * t, 0.0f) + wide, l->from[1] + 0.1f, l->from[2] + fmaxf(l->way[1] * t, 0.0f) + wide}};
+    return true;
+  }
+  const ObsFluidTank *t = obs_fluid_tank(place - TANK);
+  for (int a = 0; t && a < 3; ++a) {
+    b->low[a] = t->at[a] - 0.05f;
+    b->high[a] = t->at[a] + OBS_FLUID_SIZE[a] + 0.05f;
+  }
+  return t != NULL;
+}
+
+/* `part` becomes the part of the view it can cover: x, y, width, height, 0 to 1. */
+static bool on_screen(const Box *b, mat4 vp, float part[4]) {
   int out[5] = {0};
+  float low[2] = {1, 1}, high[2] = {-1, -1};
+  bool behind = false;
   for (int i = 0; i < 8; ++i) {
-    vec4 p = {i & 1 ? b->bounds[2] : b->bounds[0], b->shape[0] + (i & 2 ? 0.6f : -0.6f),
-              i & 4 ? b->bounds[3] : b->bounds[1], 1}, c;
+    vec4 p = {i & 1 ? b->high[0] : b->low[0], i & 2 ? b->high[1] : b->low[1], i & 4 ? b->high[2] : b->low[2], 1}, c;
     glm_mat4_mulv(vp, p, c);
     out[0] += c[0] > c[3];
     out[1] += c[0] < -c[3];
     out[2] += c[1] > c[3];
     out[3] += c[1] < -c[3];
     out[4] += c[3] < 0;
+    behind |= c[3] < 0.05f;
+    for (int a = 0; a < 2; ++a) {
+      low[a] = fminf(low[a], c[a] / fmaxf(c[3], 0.05f));
+      high[a] = fmaxf(high[a], c[a] / fmaxf(c[3], 0.05f));
+    }
   }
   for (int i = 0; i < 5; ++i)
     if (out[i] == 8)
       return false;
+  for (int a = 0; a < 2; ++a) {
+    const float from = behind ? 0.0f : 0.5f + 0.5f * fmaxf(low[a], -1.0f), to = behind ? 1.0f : 0.5f + 0.5f * fminf(high[a], 1.0f);
+    part[a] = from;
+    part[2 + a] = to - from;
+  }
   return true;
+}
+
+ObsWaterSight obs_water_sight(void) { return s.count; }
+
+void obs_water_ask(VulkanContext *ctx, VkCommandBuffer cmd) {
+  if (!s.sight && vkCreateQueryPool(ctx->device,
+                                    &(VkQueryPoolCreateInfo){.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+                                                             .queryType = VK_QUERY_TYPE_OCCLUSION,
+                                                             .queryCount = MAX_FRAMES_IN_FLIGHT * PLACES},
+                                    NULL, &s.sight) != VK_SUCCESS)
+    s.sight = VK_NULL_HANDLE;
+  if (!s.sight)
+    return;
+  /* This slot's last frame is done, and so its answers are there. */
+  const uint32_t f = ctx->currentFrame, first = f * PLACES;
+  s.hidden = 0;
+  for (uint32_t i = 0; i < PLACES; ++i) {
+    uint32_t samples = 1;
+    if (s.asked[f] >> i & 1 && vkGetQueryPoolResults(ctx->device, s.sight, first + i, 1, sizeof(samples), &samples, sizeof(samples), 0) == VK_SUCCESS && !samples)
+      s.hidden |= 1u << i;
+  }
+  s.count = (ObsWaterSight){(uint32_t)__builtin_popcount(s.asked[f]), (uint32_t)__builtin_popcount(s.hidden)};
+  s.asked[f] = 0;
+  vkCmdResetQueryPool(cmd, s.sight, first, PLACES);
+  /* A liquid that stops the moment one looks away would be caught at it. */
+  uint32_t still = 0;
+  for (int i = 0; i < OBS_FLUID_TANKS; ++i) {
+    s.unseen[i] = (s.hidden | s.away[f]) >> (TANK + i) & 1 ? (uint8_t)(s.unseen[i] < PATIENCE ? s.unseen[i] + 1 : PATIENCE) : 0;
+    still |= (uint32_t)(s.unseen[i] == PATIENCE) << i;
+  }
+  s.away[f] = 0;
+  obs_fluid_set_hidden(still);
+}
+
+void obs_water_watch(VulkanContext *ctx, VkCommandBuffer cmd) {
+  if (!s.sight || !s.box || !waterEnabled)
+    return;
+  const uint32_t f = ctx->currentFrame, views = ctx->renderViewCount ? ctx->renderViewCount : 1;
+  bool bound = false;
+  for (int i = 0; i < PLACES; ++i) {
+    Box b;
+    if (!box_of(i, &b))
+      continue;
+    bool any = false, within = false, near = false;
+    for (uint32_t v = 0; v < views; ++v) {
+      UniformBufferObject ubo;
+      memcpy(&ubo, ctx->uboMapped[f][v], sizeof(ubo));
+      float part[4];
+      any |= on_screen(&b, ubo.vp, part);
+      bool in = true; /* what is around the eye, or cut by the near plane, is seen */
+      for (int a = 0; a < 3; ++a)
+        in &= ubo.cameraPos[a] > b.low[a] - 0.4f && ubo.cameraPos[a] < b.high[a] + 0.4f;
+      within |= in;
+      near |= hypotf(ubo.cameraPos[0] - 0.5f * (b.low[0] + b.high[0]), ubo.cameraPos[2] - 0.5f * (b.low[2] + b.high[2])) < 3.0f;
+    }
+    if (!any && !near)
+      s.away[f] |= 1u << i;
+    if (!any || within)
+      continue;
+    if (!bound)
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.box);
+    bound = true;
+    s.asked[f] |= 1u << i;
+    vkCmdBeginQuery(cmd, s.sight, f * PLACES + (uint32_t)i, 0);
+    for (uint32_t v = 0; v < views; ++v) {
+      const ObsRenderView *at = ctx->renderViewCount ? &ctx->renderViews[v] : NULL;
+      if (at) {
+        vkCmdSetViewport(cmd, 0, 1, &(VkViewport){at->x, at->y, at->width, at->height, 0, 1});
+        vkCmdSetScissor(cmd, 0, 1, &(VkRect2D){{(int32_t)at->x, (int32_t)at->y}, {(uint32_t)ceilf(at->width), (uint32_t)ceilf(at->height)}});
+      }
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 1, &ctx->descriptorSets[f][v], 0, NULL);
+      const WaterPush push = {.from = {b.low[0], b.low[1], b.low[2]}, .way = {b.high[0], b.high[1], b.high[2]}};
+      vkCmdPushConstants(cmd, s.layout, STAGES, 0, sizeof(push), &push);
+      vkCmdDraw(cmd, 36, 1, 0, 0);
+    }
+    vkCmdEndQuery(cmd, s.sight, f * PLACES + (uint32_t)i);
+  }
 }
 
 typedef struct { VkCommandBuffer cmd; ObsWindow *w; uint32_t f; bool depth; } Pass;
@@ -883,6 +991,7 @@ static void begin(VulkanContext *ctx, const Pass *p) {
       .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
       .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
   vkCmdBeginRendering(p->cmd, &(VkRenderingInfo){.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+                                                 .pNext = p->depth ? obs_shading_rate_attachment() : NULL,
                                                  .renderArea = {{0, 0}, p->w->swapChainExtent},
                                                  .layerCount = 1,
                                                  .colorAttachmentCount = 1,
@@ -898,7 +1007,7 @@ static void record_falls(VulkanContext *ctx, VkCommandBuffer cmd, const float bo
   bool bound = false;
   for (int i = 0; i < OBS_WATER_FALLS; ++i) {
     const ObsWaterFall *l = &s.falls[i];
-    if (!(l->litres > 0) || !(l->from[1] > l->floor))
+    if (!(l->litres > 0) || !(l->from[1] > l->floor) || s.hidden >> (FALLING + i) & 1)
       continue;
     if (!bound)
       vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.falling);
@@ -944,7 +1053,9 @@ void obs_water_record(VulkanContext *ctx, ObsWindow *w, VkCommandBuffer cmd) {
       !prepare(ctx) || !fit(ctx, w->swapChainExtent))
     return;
   const uint32_t f = ctx->currentFrame, views = ctx->renderViewCount ? ctx->renderViewCount : 1;
-  uint32_t there = write_bodies(ctx), seen = 0;
+  const uint32_t there = write_bodies(ctx);
+  uint32_t seen = 0, lit = 0;
+  float part[OBS_MAX_RENDER_VIEWS][BODIES][4];
   const Body *bodies = s.bodies[f].mapped;
   int inside[OBS_MAX_RENDER_VIEWS];
   bool sunk = false;
@@ -959,29 +1070,47 @@ void obs_water_record(VulkanContext *ctx, ObsWindow *w, VkCommandBuffer cmd) {
       inside[v] = -1;
     sunk |= inside[v] >= 0;
     for (uint32_t i = 0; i < BODIES; ++i)
-      if (there >> i & 1 && (i == SEA_BODY || !(s_hidden >> i & 1)) && (i == SEA_BODY || on_screen(&bodies[i], ubo.vp)))
-        seen |= 1u << i;
+      if (there >> i & 1) {
+        Box b;
+        float all[4];
+        memcpy(part[v][i], (float[]){0, 0, 1, 1}, sizeof(part[v][i]));
+        if (i == SEA_BODY || (!(s.hidden >> i & 1) && box_of((int)i, &b) && on_screen(&b, ubo.vp, all)))
+          seen |= 1u << i;
+        if (i == SEA_BODY || (!(s.hidden >> (SHINE + i) & 1) && box_of(SHINE + (int)i, &b) && on_screen(&b, ubo.vp, part[v][i])))
+          lit |= 1u << i;
+      }
     if (inside[v] >= 0)
       seen |= 1u << inside[v];
   }
-  for (int i = 0; !seen && i < OBS_WATER_FALLS; ++i)
-    if (s.falls[i].litres > 0 && !(s_hidden & FALL_BIT << i)) /* it needs some body to go by */
-      seen = there & -there;
+  bool falls = false;
+  for (int i = 0; !falls && i < OBS_WATER_FALLS; ++i) {
+    Box b;
+    falls = !(s.hidden >> (FALLING + i) & 1) && box_of(FALLING + i, &b);
+  }
+  const uint32_t guide = seen ? seen : there; /* falls and drops need some body to go by */
   const bool tanks = obs_fluid_visible();
+  obs_gpu_stage(ctx, cmd, OBS_GPU_PROFILE_SIMULATION, 0);
   if (tanks) /* they borrow the copy of the scene, and need a body to go by */
     obs_fluid_simulate(ctx, cmd);
-  if (!seen && !tanks)
+  if (seen | lit)
+    record_waves(ctx, cmd);
+  obs_gpu_stage(ctx, cmd, OBS_GPU_PROFILE_SIMULATION, 1);
+  if (!(seen | lit) && !tanks && !falls)
     return;
 
-  record_waves(ctx, cmd);
-  record_caustics(ctx, cmd, seen);
+  obs_gpu_stage(ctx, cmd, OBS_GPU_PROFILE_CAUSTICS, 0);
+  if (seen | lit)
+    record_caustics(ctx, cmd, seen | lit);
+  obs_gpu_stage(ctx, cmd, OBS_GPU_PROFILE_CAUSTICS, 1);
   grab(w, cmd, f);
   enum { BESIDE, SURFACE, INSIDE };
   const VkPipeline with[] = {s.shore, s.surface, s.under};
-  for (int pass = s.shore ? BESIDE : SURFACE; pass < INSIDE + (int)sunk; ++pass) {
+  for (int pass = s.shore && lit ? BESIDE : SURFACE; pass < INSIDE + (int)sunk; ++pass) {
     if (pass == INSIDE)
       grab(w, cmd, f);
     const Pass to = {cmd, w, f, pass == SURFACE};
+    if (pass == BESIDE)
+      obs_gpu_stage(ctx, cmd, OBS_GPU_PROFILE_WATER_LIGHT, 0);
     begin(ctx, &to);
     for (uint32_t v = 0; v < views; ++v) {
       if (pass == INSIDE ? inside[v] < 0 : pass == BESIDE && inside[v] >= 0)
@@ -998,7 +1127,7 @@ void obs_water_record(VulkanContext *ctx, ObsWindow *w, VkCommandBuffer cmd) {
       vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 3, sets, 0, NULL);
       const float *eye = ((const UniformBufferObject *)ctx->uboMapped[f][v])->cameraPos;
       for (uint32_t i = 0; i < BODIES; ++i) {
-        if (!(seen >> i & 1) || (pass == INSIDE && inside[v] != (int)i))
+        if (!((pass == BESIDE ? lit : seen) >> i & 1) || (pass == INSIDE && inside[v] != (int)i))
           continue;
         int in = -1;
         const bool below = inside[v] == (int)i && obs_water_depth_at(eye, &in) > 0;
@@ -1007,6 +1136,13 @@ void obs_water_record(VulkanContext *ctx, ObsWindow *w, VkCommandBuffer cmd) {
                                 .viewport = {box[0], box[1], box[2], box[3]},
                                 .target = {(float)s.size.width, (float)s.size.height}};
         vkCmdPushConstants(cmd, s.layout, STAGES, 0, sizeof(push), &push);
+        /* Its light goes no further than so: the rest of the screen is spared. */
+        if (pass == BESIDE) {
+          const float *q = part[v][i];
+          vkCmdSetScissor(cmd, 0, 1,
+                          &(VkRect2D){{(int32_t)(box[0] + q[0] * box[2]), (int32_t)(box[1] + q[1] * box[3])},
+                                      {(uint32_t)ceilf(q[2] * box[2]) + 1, (uint32_t)ceilf(q[3] * box[3]) + 1}});
+        }
         const uint32_t quads = i == SEA_BODY ? SEA_QUADS
                                : (uint32_t)(bodies[i].grid[0] * bodies[i].grid[1]);
         obs_profile_count_draw(ctx, 1, pass == SURFACE ? quads * 6 : 3, 0);
@@ -1015,13 +1151,15 @@ void obs_water_record(VulkanContext *ctx, ObsWindow *w, VkCommandBuffer cmd) {
       if (pass == SURFACE) {
         if (tanks)
           obs_fluid_draw(ctx, cmd, sets, box, (float[]){(float)s.size.width, (float)s.size.height});
-        if (seen) {
-          record_falls(ctx, cmd, box, seen);
-          record_spray(ctx, cmd, box, seen);
+        if (guide) {
+          record_falls(ctx, cmd, box, guide);
+          record_spray(ctx, cmd, box, guide);
         }
       }
     }
     vkCmdEndRendering(cmd);
+    if (pass == BESIDE)
+      obs_gpu_stage(ctx, cmd, OBS_GPU_PROFILE_WATER_LIGHT, 1);
     if (pass == BESIDE)
       memory_barrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                      VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,

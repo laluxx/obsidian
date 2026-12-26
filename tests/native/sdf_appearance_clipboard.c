@@ -26,7 +26,7 @@ static uint32_t create(int type, float x) {
     vec4 color = {.25f, .5f, .75f, 1};
     int32_t idx = obs_sdf_add_checked(scene, "Clipboard", type, at, shape, color);
     assert(idx >= 0);
-    if (type == SDF_TYPE_TERRAIN) scene->sdfs[idx]._pad1 = 8;
+    if (type == SDF_TYPE_TERRAIN) scene->sdfs[idx].octaves = 8;
     return (uint32_t)idx;
 }
 void scene_bump_sdf_revision(Scene *s) { ++s->sdf_revision; }
@@ -117,7 +117,7 @@ static void preset_roundtrip(uint32_t source) {
     assert_appearance(target, &expected);
     assert(scene->sdfs[target].type == shape.type);
     assert(memcmp(shape.size, scene->sdfs[target].size, sizeof(shape.size)) == 0);
-    assert(scene->sdfs[target]._pad1 == shape._pad1);
+    assert(scene->sdfs[target].octaves == shape._pad1);
     assert(obs_sdf_sync_frame(0));
     assert(gpu[0][target].color[0] == (float)expected.rgba[0]);
     assert(obs_sdf_inspector_undo() == OBS_SDF_EDIT_OK);
@@ -213,7 +213,7 @@ int main(void) {
     assert(obs_sdf_appearance_paste(terrain) == OBS_SDF_EDIT_OK);
     assert_appearance(terrain, &source);
     assert(scene->sdfs[terrain].type == SDF_TYPE_TERRAIN &&
-           scene->sdfs[terrain]._pad1 == 8 &&
+           scene->sdfs[terrain].octaves == 8 &&
            scene->sdfs[terrain].size[0] == .5f);
 
     /* Paste onto an already matching appearance creates no undo entry. */

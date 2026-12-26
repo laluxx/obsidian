@@ -86,7 +86,9 @@ layout(set = 3, binding = 0) uniform LightingUBO {
     vec4       cullCameraPos;
     mat4       prev_vp;
     int        freezeCulling;
-    int        _pad2[3];
+    int        hzbValid;
+    int        multiViewCullingDisabled;
+    float      meshlets;
 } lighting;
 
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer MeshBuffer { MeshData meshes[]; };
@@ -137,6 +139,9 @@ struct TaskPayload {
 };
 taskPayloadSharedEXT TaskPayload payload;
 
+// The depth pass and the shaded one must land on the very same depth.
+out gl_MeshPerVertexEXT { invariant vec4 gl_Position; } gl_MeshVerticesEXT[];
+
 layout(location = 0) out vec3 outWorldPos[];
 layout(location = 1) out vec2 outTexCoord[];
 layout(location = 2) out vec4 outColor[];
@@ -150,6 +155,8 @@ void main() {
 
     MeshData m = pc.meshData.meshes[pc.meshIndex];
     uint globalMeshletIdx = m.meshletOffset + meshletIdx;
+    // Which cluster it is, above the index of the mesh, where a debug view asks.
+    int clusterName = pc.cascadeIndex < 0 && lighting.meshlets != 0.0 ? int((globalMeshletIdx & 0x7fffu) << 16) : 0;
     Meshlet ml = pc.meshletData.meshlets[globalMeshletIdx];
 
     SetMeshOutputsEXT(ml.vertex_count, ml.triangle_count);
@@ -225,7 +232,7 @@ void main() {
         outTexCoord[i] = inTexCoord;
         outColor[i] = inColor;
         outTBN[i] = mat3(T, B, N);
-        outMeshIndex[i] = pc.meshIndex;
+        outMeshIndex[i] = pc.meshIndex | clusterName;
     }
 
     // --- TRIANGLE EMISSION (126 Primitives = 378 indices, ~12 per thread) ---

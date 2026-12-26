@@ -7,6 +7,7 @@
 #include "vulkan_setup.h"
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /// State
@@ -332,7 +333,12 @@ void obs_fluid_shutdown(VulkanContext *ctx) {
 
 /// Every frame
 
-void obs_fluid_set_hidden(uint32_t which) { s.hidden = which; }
+void obs_fluid_set_hidden(uint32_t which) {
+  static int all = -1; /* OBSIDIAN_TANKS_AWAKE: to measure those one is not looking at */
+  if (all < 0)
+    all = getenv("OBSIDIAN_TANKS_AWAKE") != NULL;
+  s.hidden = all ? 0 : which;
+}
 bool obs_fluid_visible(void) {
   return s.count && ~s.hidden & ((1u << s.count) - 1) && s.near && s.draw && s.compute;
 }

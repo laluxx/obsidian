@@ -561,6 +561,8 @@ static void text_quit(void) {
     s_te->buf.mark_active = false;
   else if (s_te->quit)
     s_te->quit();
+  else if (s_te == &g_text_editor)
+    text_editor_close(); /* text and all; text_editor_again brings it back */
 }
 static void text_definition(void) {
   if (s_te->definition)
@@ -573,8 +575,29 @@ static void text_definition_back(void) {
 
 /// Open / close
 
+/* What was written and not saved is shown before it is let go of; asking for
+ * the other file once more, with nothing written since, opens it. */
+static bool keeps_unsaved(TextEditorState *te, const char *filepath) {
+  static char asked[sizeof te->buf.filepath];
+  static uint64_t asked_at;
+  if (!te->buf.modified || !te->buf.filepath[0])
+    return false;
+  if (strcmp(te->buf.filepath, filepath)) {
+    if (!strcmp(asked, filepath) && asked_at == te->changes)
+      return asked[0] = '\0', false;
+    snprintf(asked, sizeof asked, "%s", filepath);
+    asked_at = te->changes;
+    char text[160];
+    snprintf(text, sizeof text, "%s is not saved: C-x C-s, or open the other again", te->buf.filename);
+    message(MSG_WARNING, text);
+  }
+  return text_editor_again();
+}
+
 bool text_editor_open(const char *filepath) {
   TextEditorState *te = &g_text_editor;
+  if (keeps_unsaved(te, filepath))
+    return true;
 
   FILE *f = fopen(filepath, "rb");
   if (!f)
@@ -610,6 +633,21 @@ bool text_editor_open(const char *filepath) {
   te->text_h = p->size - TEXT_EDITOR_TITLE_H - TEXT_EDITOR_PAD_Y;
 
   text_area_focus(te);
+  return true;
+}
+
+/* The one that was closed last, as it was left. */
+bool text_editor_again(void) {
+  TextEditorState *te = &g_text_editor;
+  if (!te->visible) {
+    if (!te->buf.filepath[0])
+      return false;
+    te->visible = true;
+    editor.panels[PANEL_BOTTOM].title = "";
+    editor.panels[PANEL_BOTTOM].render_content = render_text_editor_panel;
+    text_area_focus(te);
+  }
+  editor_open_panel(PANEL_BOTTOM);
   return true;
 }
 

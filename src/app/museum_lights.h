@@ -26,6 +26,8 @@ void obs_light_move(int light, const float at[3]);
 float obs_light_level(int light);
 bool obs_light_on(int light);
 void obs_light_set(int light, bool on);
+/* While locked, a click does `instead` of switching it; NULL gives it back. */
+void obs_light_lock(int light, void (*instead)(int argument), int argument);
 int obs_light_count(void);
 
 /* What a click on this button would do to a light, or NULL when it is none. */

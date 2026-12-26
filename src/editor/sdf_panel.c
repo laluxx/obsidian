@@ -85,8 +85,9 @@ void render_sdf_inspector(float cx, float cy, float cw, float ch) {
   if (g_selected_sdf_index < 0 || g_selected_sdf_index >= (int)scene->sdf_count)
     return;
   SdfPrimitive *prim = &scene->sdfs[g_selected_sdf_index];
-  const bool journal_sphere = prim->type == SDF_TYPE_SPHERE;
-  const bool journal_box = prim->type == SDF_TYPE_BOX;
+  /* The journal knows balls and boxes that stand alone. */
+  const bool journal_sphere = !prim->world && prim->type == SDF_TYPE_SPHERE;
+  const bool journal_box = !prim->world && prim->type == SDF_TYPE_BOX;
   const bool journal_geometry = journal_sphere || journal_box;
   if (journal_geometry) {
     mat4 __attribute__((aligned(32))) model;
@@ -130,7 +131,27 @@ void render_sdf_inspector(float cx, float cy, float cw, float ch) {
     row -= lh + 6.0f;
     bool shape_changed = false;
     bool box_extents_changed = false;
-    if (prim->type == SDF_TYPE_SPHERE) {
+    if (prim->world && prim->type != SDF_TYPE_TERRAIN) {
+      /* What each number of its size is, by kind. */
+      static const struct { const char *name; float low, high; } PARTS[8][4] = {
+          [SDF_TYPE_SPHERE] = {{"Radius", 0.01f, 500.0f}},
+          [SDF_TYPE_BOX] = {{"Half width", 0.01f, 500.0f}, {"Half height", 0.01f, 500.0f}, {"Half depth", 0.01f, 500.0f}, {"Rounding", 0.0f, 50.0f}},
+          [SDF_TYPE_CAPSULE] = {{"Radius", 0.01f, 500.0f}, {"Half length", 0.0f, 500.0f}},
+          [SDF_TYPE_RING] = {{"Radius", 0.01f, 500.0f}, {"Thickness", 0.01f, 100.0f}},
+          [SDF_TYPE_CYLINDER] = {{"Radius", 0.01f, 500.0f}, {"Half height", 0.01f, 500.0f}, {"Rounding", 0.0f, 50.0f}},
+          [SDF_TYPE_LAND] = {{"Scale", 0.001f, 1.0f}, {"Height", 0.0f, 100.0f}, {"Lumps", 0.0f, 20.0f}},
+          [SDF_TYPE_THINGS] = {{"Radius", 0.1f, 500.0f}, {"Spacing", 0.3f, 20.0f}, {"Size", 0.05f, 10.0f}, {"Balls", 0.0f, 1.0f}}};
+      for (int i = 0; i < 4 && prim->type < 8 && PARTS[prim->type][i].name; ++i) {
+        if (i)
+          row -= lh + 6.0f;
+        shape_changed |= field_float(cx, row, col2, cw, PARTS[prim->type][i].name, &prim->size[i], 0.02f, true,
+                                     PARTS[prim->type][i].low, PARTS[prim->type][i].high, -1);
+      }
+      if (prim->type == SDF_TYPE_LAND) {
+        row -= lh + 6.0f;
+        shape_changed |= field_int(cx, row, col2, cw, "Octaves", &prim->octaves, 1, 12, -1);
+      }
+    } else if (prim->type == SDF_TYPE_SPHERE) {
       shape_changed |=
           field_float(cx, row, col2, cw, "Radius", &ed_sdf_panel_proxy.radius,
                       0.05f, true, 0.001f, 1000.0f, -1);
@@ -143,7 +164,7 @@ void render_sdf_inspector(float cx, float cy, float cw, float ch) {
                                    0.01f, true, 0.001f, 100.0f, -1);
       row -= lh + 6.0f;
       shape_changed |=
-          field_int(cx, row, col2, cw, "Octaves", &prim->_pad1, 1, 16, -1);
+          field_int(cx, row, col2, cw, "Octaves", &prim->octaves, 1, 16, -1);
       row -= lh + 6.0f;
       shape_changed |= field_float(cx, row, col2, cw, "Gain", &prim->size[1],
                                    0.01f, true, -2.0f, 2.0f, -1);
@@ -158,16 +179,16 @@ void render_sdf_inspector(float cx, float cy, float cw, float ch) {
     row -= lh + 6.0f;
 
     static const char *op_names[] = {"Union", "Smooth Union",
-                                     "Smooth Subtract"};
+                                     "Smooth Subtract", "Stain"};
     shape_changed |= field_dropdown(
         cx, row, col2, cw, "Operation",
         journal_sphere ? &ed_sdf_panel_proxy.operation : &prim->operation,
-        op_names, NULL, 3);
+        op_names, NULL, prim->world ? 4 : 3);
     row -= lh + 6.0f;
 
     const int operation =
         journal_sphere ? ed_sdf_panel_proxy.operation : prim->operation;
-    if (operation == 1 || operation == 2) {
+    if (operation != SDF_OP_UNION) {
       shape_changed |= field_float(
           cx, row, col2, cw, "Smoothness",
           journal_sphere ? &ed_sdf_panel_proxy.smoothness : &prim->smoothness,
@@ -196,8 +217,7 @@ void render_sdf_inspector(float cx, float cy, float cw, float ch) {
       if (journal_box && shape_changed)
         flushSdfSSBO();
     } else if (position_changed || shape_changed) {
-      glm_mat4_identity(transform);
-      glm_translate(transform, pos);
+      glm_vec3_copy(pos, transform[3]); /* it stays turned as it was */
       mat4 __attribute__((aligned(32))) inv_result;
       glm_mat4_inv(transform, inv_result);
       memcpy(prim->inverseTransform, &inv_result, sizeof(mat4));

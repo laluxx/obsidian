@@ -1,0 +1,46 @@
+#version 460
+/// Which bricks of a changed block hold a surface; 4 x 4 x 4 of them at a time
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+#include "field_common.glsl"
+layout(push_constant) uniform Push { Field field; } pc;
+#define field pc.field
+#include "field.glsl"
+shared bool empty_;
+shared float middle;
+
+/// Shader entry
+void main() {
+    ivec4 item = field.work.item[gl_WorkGroupID.x];
+    int   level = item.w;
+    float v = field.level[level].voxel.x, wide = 7.0 * v, half_ = 0.5 * wide * float(BLOCK);
+    vec3  low = vec3(item.xyz * BLOCK) * wide, center = low + half_;
+    float reach = 2.0 * wide; // what lies further away is only known to do so
+    if (gl_LocalInvocationIndex == 0u) {
+        gather(low - reach, low + 2.0 * half_ + reach, v);
+        memoryBarrierShared();
+    }
+    barrier();
+    ivec3 b = item.xyz * BLOCK + ivec3(gl_LocalInvocationID);
+    vec3  p = (vec3(b) + 0.5) * wide;
+    float d = near_count > 0u ? clamp(evalField(p, v).d, -reach, reach) : reach;
+    int   at = cellOf(level, b);
+    uint  old = field.cells.cell[at];
+    // Half the diagonal, and what the field may lie about.
+    if (abs(d) < 0.8661 * wide * 1.06 + 0.5 * v) {
+        if ((old & HAS_BRICK) != 0u) {
+            uint n = atomicAdd(field.fills.count, 1u);
+            field.fills.item[n] = ivec4(b, level | int(old & 0xffffffu) << 4);
+        } else {
+            uint n = atomicAdd(field.wants.count, 1u);
+            field.wants.item[n] = ivec4(b, level);
+        }
+        return;
+    }
+    if ((old & HAS_BRICK) != 0u) {
+        uint slot = old & 0xffffffu;
+        field.bricks.brick[slot].live = 0u;
+        field.spare.slot[atomicAdd(field.spare.top, 1)] = slot;
+    }
+    field.cells.cell[at] = packHalf2x16(vec2(d, 0.0)) & 0xffffu;
+}

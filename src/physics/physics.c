@@ -942,6 +942,15 @@ bool physics_body_get_position(void *candidate, float position[3]) {
     return true;
 }
 
+bool physics_body_get_rotation(void *candidate, float turn[4]) {
+    PhysicsScriptBody *body = script_body_lookup(candidate);
+    if (!physics_system || !body || !turn) return false;
+    JPH_Quat q = {0, 0, 0, 1};
+    JPH_BodyInterface_GetRotation(JPH_PhysicsSystem_GetBodyInterface(physics_system), body->id, &q);
+    memcpy(turn, &q, 4 * sizeof(float));
+    return true;
+}
+
 bool physics_body_set_position(void *candidate, const float position[3]) {
     PhysicsScriptBody *body = script_body_lookup(candidate);
     if (!physics_system || !body || !position ||
@@ -1091,6 +1100,43 @@ bool physics_raycast_body(const float origin[3], const float direction[3],
                                           position, surface, body_id);
 }
 
+typedef struct {
+    const uint32_t *own;
+    uint32_t own_count;
+    float nearest;
+} GroundSearch;
+
+static void nearest_ground(void *context, const JPH_RayCastResult *hit) {
+    GroundSearch *search = context;
+    if (hit->fraction >= search->nearest || hit->fraction <= 0.0f) return;
+    for (uint32_t i = 0; i < search->own_count; ++i)
+        if (search->own[i] == hit->bodyID) return;
+    search->nearest = hit->fraction;
+}
+
+bool physics_ground_below(const float from[3], float most, const uint32_t *own,
+                          uint32_t own_count, float *height) {
+    if (!physics_system || !isfinite(from[0] + from[1] + from[2]) || !(most > 0.0f))
+        return false;
+    const JPH_NarrowPhaseQuery *query =
+        JPH_PhysicsSystem_GetNarrowPhaseQuery(physics_system);
+    if (!query) return false;
+    const JPH_RVec3 start = {from[0], from[1], from[2]};
+    const JPH_Vec3 ray = {0.0f, -most, 0.0f};
+    const JPH_RayCastSettings settings = {
+        .backFaceModeTriangles = JPH_BackFaceMode_IgnoreBackFaces,
+        .backFaceModeConvex = JPH_BackFaceMode_IgnoreBackFaces,
+        .treatConvexAsSolid = false};
+    GroundSearch search = {own, own_count, INFINITY};
+    (void)JPH_NarrowPhaseQuery_CastRay3(query, &start, &ray, &settings,
+                                        JPH_CollisionCollectorType_AllHit,
+                                        nearest_ground, &search, NULL, NULL,
+                                        NULL, NULL);
+    if (!isfinite(search.nearest)) return false;
+    *height = from[1] - search.nearest * most;
+    return true;
+}
+
 bool physics_mesh_set_surface(Mesh *mesh, ObsSurface surface) {
     if (!physics_mesh_has_body(mesh)) return false;
     JPH_BodyInterface_SetUserData(
@@ -1198,4 +1244,19 @@ bool physics_static_mesh_create(const float (*vertices)[3],
     if (!shape) return false;
     const float origin[3] = {0}, identity[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     return add_static_shape(shape, origin, identity, surface) != 0;
+}
+
+void *physics_mesh_shape_create(const float (*vertices)[3], uint32_t vertex_count, const uint32_t *indices, uint32_t index_count) {
+    return physics_system && vertex_count && index_count >= 3 ? every_triangle(vertices, vertex_count, indices, index_count) : NULL;
+}
+void physics_mesh_shape_free(void *shape) {
+    if (shape) JPH_Shape_Destroy(shape);
+}
+uint32_t physics_static_shape_add(void *shape, ObsSurface surface) {
+    if (!physics_system || !shape) return 0;
+    return add_static_shape(shape, (float[3]){0}, (float[4]){0, 0, 0, 1}, surface);
+}
+void physics_static_shape_remove(uint32_t body) {
+    if (physics_system && body)
+        JPH_BodyInterface_RemoveAndDestroyBody(JPH_PhysicsSystem_GetBodyInterface(physics_system), body);
 }

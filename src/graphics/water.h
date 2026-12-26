@@ -83,12 +83,13 @@ bool obs_water_breaker(float x, float z, float *roll, float *deep);
 float obs_water_depth_at(const float point[3], int *pool);
 /* Once a frame; steps no pools, those belong to whoever opened them. */
 void obs_water_advance(float seconds);
-/* Where the wet things are: every pool, fall and tank. Whoever knows that walls
- * hide some of them may say so by their bits: they are not drawn then. */
-#define OBS_WATER_PLACES 15
-typedef struct { float low[3], high[3]; uint32_t bit; } ObsWaterPlace;
-int obs_water_places(ObsWaterPlace out[OBS_WATER_PLACES]);
-void obs_water_set_hidden(uint32_t which);
+/* Every pool, fall and tank, and the walls a pool throws light on, is asked for
+ * in the depth of each frame; what stood behind something is neither simulated
+ * nor drawn two frames on. `ask` before the scene is rendered, `watch` at its end. */
+void obs_water_ask(VulkanContext *ctx, VkCommandBuffer cmd);
+void obs_water_watch(VulkanContext *ctx, VkCommandBuffer cmd);
+typedef struct { uint32_t asked, hidden; } ObsWaterSight; /* of the last answer, counted */
+ObsWaterSight obs_water_sight(void);
 
 /// Renderer hooks
 

@@ -101,6 +101,7 @@ any machine. It holds cooked data only, so =assets/= is still needed.
 | Hold a knob, mouse   | Turn it to the left or right; the head stays still  |
 | Scroll over a knob   | Turn it in small steps; a click puts it back        |
 | Scroll               | Move the focus nearer or farther                    |
+| Ctrl + scroll        | Zoom, up to twelve times closer                     |
 | Right mouse + scroll | Open or close the lens                              |
 | 1 to 9, 0            | Go to one of nine places; back to the beginning     |
 | F                    | Autofocus, or depth of field off                    |
@@ -130,7 +131,9 @@ move it and scroll to turn it.
 
 A door in the study's north wall leads to the listening room. Seven faders set how
 loud steps, things, music, weather, animals, water and the rooms themselves are
-everywhere in the museum; the eighth is the echo. The buttons above them borrow the
+everywhere in the museum; the eighth is the echo. The last one sets how much of the sound one sees: in this room
+the air bends what is behind it where waves run through, at their true length but a
+hundred times slower, red for low, green for middle and blue for high. The buttons above them borrow the
 sound of another place for as long as one stays. The bars on the wall show what is
 heard, from low to high.
 
@@ -282,14 +285,11 @@ be played nothing moves, so pieces only fall apart on Play. Neither wall text no
 a break is written to =.scn= files.
 
 =z= and =C-z= undo the current scene edit. =M-d= snaps the pointer to the
-selected mesh center, and =C-c d= duplicates the selected mesh. =g= and =r= take whatever owns the pixel under the pointer, meshes and blobs alike, as it is drawn;
-=editor-reselect-grabbed-mesh-on-confirm=
-controls whether confirming a grab selects a different grabbed mesh, while
-cancellation restores the previous selection. With multiple hierarchy meshes
-selected, =g= also grabs the whole selection when the pointer misses every mesh
-by default. Set =editor-grab-multi-selection-bounds-mode= to true to use the
-projected selection bounds as the activation region instead. =G= moves what is selected, even
-when the pointer is on something else.
+selected mesh center, and =C-c d= duplicates the selected mesh. A click selects,
+=Shift= and a click add to the selection, or take out what is in it already; meshes, models and
+distance fields mix. =g= moves and =r= turns everything selected, wherever the pointer is. Only
+when nothing is selected do they take whatever owns the pixel under the pointer, as it is drawn.
+A click on nothing clears the selection. =G= moves the selection and never takes anything else.
 
 =C= gives everything selected a collider, or takes it away when any of it has one. Which one is
 decided in =monad/obsidian/editor.mon= by =fitting-collider=: box, ball, pill and drum are tried in

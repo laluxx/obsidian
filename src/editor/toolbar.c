@@ -1,7 +1,9 @@
 /// toolbar — modes and views as buttons above the scene, and live figures
 #include "toolbar.h"
+#include "panel_dock.h"
 #include "../monad/ui_api.h"
 #include "camera.h"
+#include "debug_view.h"
 #include "editor_internal.h"
 #include "gizmo.h"
 #include "scene_buffers.h"
@@ -20,26 +22,58 @@ void editor_figures_toggle(void) { s_figures = !s_figures; }
 bool editor_figures_shown(void) { return s_figures; }
 
 #define SIZE 28.0f
-#define GAP 13.0f
+#define PAD 4.0f
+#define GAP 8.0f
 #define MARGIN 10.0f
 #define PLAY_WIDTH 78.0f
+#define SEARCH_WIDTH 214.0f
+#define FOLDED 46.0f
+#define GROUPS 12
 
-typedef struct { float x, y, width; bool play; } Bar;
+/* A group of buttons that belong together: an entry without an icon starts
+ * it and names it. Where there is no room for all of them, the last ones fold
+ * into one button with a list; nothing ever goes away. */
+typedef struct { size_t first, count; const char *name; bool folded; float x, width; } Group;
+typedef struct { float x, y, width, search; bool play; int groups; Group group[GROUPS]; } Bar;
 
-/* Centred between the side panels, and gone when they leave no room. */
+static float group_width(const Group *g) { return g->folded ? FOLDED : (float)g->count * SIZE; }
 static bool bar_place(Bar *bar) {
-  bar->play = obs_play_mode_available();
-  float width = bar->play ? PLAY_WIDTH + GAP : 0.0f;
+  *bar = (Bar){.play = obs_play_mode_available()};
   const ObsTools *tools = obs_monad_ui_tools();
-  for (size_t i = 0; tools && i < tools->count; ++i)
-    width += tools->items[i].icon ? SIZE : GAP;
+  for (size_t i = 0; tools && i < tools->count; ++i) {
+    if (!tools->items[i].icon || !bar->groups) {
+      if (bar->groups == GROUPS)
+        break;
+      bar->group[bar->groups++] = (Group){.first = i + !tools->items[i].icon, .name = tools->items[i].icon ? "" : tools->items[i].tip};
+    }
+    if (tools->items[i].icon)
+      ++bar->group[bar->groups - 1].count;
+  }
   const float left = editor_panel_visible_extent(PANEL_LEFT);
-  const float right = (float)context.drawExtent.width -
-                      editor_panel_visible_extent(PANEL_RIGHT);
+  const float right = (float)context.drawExtent.width - editor_panel_visible_extent(PANEL_RIGHT);
+  const float room = right - left - 2.0f * MARGIN;
+  float width = bar->play ? PLAY_WIDTH + GAP + 2.0f * PAD : 0.0f;
+  for (int g = 0; g < bar->groups; ++g)
+    width += group_width(&bar->group[g]) + 2.0f * PAD + (g ? GAP : 0.0f);
+  for (int g = bar->groups; g-- > 0 && width > room;)
+    if (bar->group[g].count > 1) {
+      width -= group_width(&bar->group[g]);
+      bar->group[g].folded = true;
+      width += group_width(&bar->group[g]);
+    }
+  bar->search = bar->groups && room - width > SEARCH_WIDTH + GAP + 2.0f * PAD ? SEARCH_WIDTH : 0.0f;
+  if (bar->search > 0.0f)
+    width += bar->search + GAP + 2.0f * PAD;
   bar->x = roundf((left + right - width) / 2);
   bar->y = (float)context.drawExtent.height - MARGIN - SIZE;
   bar->width = width;
-  return width > 0.0f && right - left > width + 2 * MARGIN;
+  float x = bar->x + (bar->play ? PLAY_WIDTH + GAP + 2.0f * PAD : 0.0f);
+  for (int g = 0; g < bar->groups; ++g) {
+    bar->group[g].x = x + PAD;
+    bar->group[g].width = group_width(&bar->group[g]);
+    x += bar->group[g].width + 2.0f * PAD + GAP;
+  }
+  return width > 0.0f && width <= room + 1.0f;
 }
 
 /// Figures
@@ -104,8 +138,8 @@ static void draw_figures(Font *font, float x, float top) {
 
 bool editor_toolbar_contains(double x, double y) {
   Bar bar;
-  return bar_place(&bar) && x >= bar.x - 4 && x <= bar.x + bar.width + 4 &&
-         y >= bar.y - 4 && y <= bar.y + SIZE + 4;
+  return !panel_dock_shows(PANEL_DOCK_PICTURE) && bar_place(&bar) && x >= bar.x && x <= bar.x + bar.width && y <= bar.y + SIZE + PAD &&
+         y >= bar.y - PAD - (obs_debug_view_current() != OBS_DEBUG_NONE ? 36.0f : 0.0f);
 }
 
 /* Until the commands are there, keys do nothing: better said than wondered. */
@@ -122,9 +156,99 @@ static void draw_loading(const Bar *bar) {
   text(editor.font, label, x + 32.0f, ed_baseline(y, h), CT.text_dim);
 }
 
+static void capsule(float x, float y, float w) {
+  const float h = SIZE + 2.0f * PAD;
+  obs_scroll_surface(x, y - PAD, w, h, NULL);
+  ed_shadow(x, y - PAD, w, h, 10.0f);
+  ed_frame(x, y - PAD, w, h, 10.0f, ed_line_color(), ed_alpha(CT.bg, 0.96f));
+}
+
+static bool lit(const ObsTool *tool) { return *tool->state && obs_monad_ui_state(tool->state); }
+
+static void draw_group(Font *font, const ObsTools *tools, Group *g, float y) {
+  if (!tools || g->first + g->count > tools->count || !g->count)
+    return;
+  capsule(g->x - PAD, y, g->width + 2.0f * PAD);
+  const ObsTool *tool = &tools->items[g->first];
+  if (!g->folded) {
+    for (size_t i = 0; i < g->count; ++i)
+      if (ed_icon_button(tool[i].icon, g->x + (float)i * SIZE + 1, y + 1, SIZE - 2, lit(&tool[i]), tool[i].tip, tool[i].command))
+        (void)obs_monad_ui_command(tool[i].command);
+    return;
+  }
+  /* Folded: the one that is on stands for all of them. */
+  static const char owners[GROUPS];
+  const void *owner = &owners[g->first % GROUPS];
+  size_t shown = 0;
+  bool any = false;
+  for (size_t i = 0; i < g->count && !any; ++i)
+    if (lit(&tool[i])) {
+      shown = i;
+      any = true;
+    }
+  const bool over = ui_hovered(g->x, y, g->width, SIZE) && !ed_ui_active_id;
+  if (over || ed_popup_is_open(owner))
+    ed_box(g->x, y + 1, g->width, SIZE - 2, ED_RADIUS, ed_mix(CT.bg_deep, CT.border, 0.4f));
+  obs_icon_center(tool[shown].icon, g->x, y, SIZE, SIZE, any ? ed_mix(CT.accent, CT.text, 0.55f) : over ? CT.text : CT.text_dim);
+  obs_icon_center(OBS_ICON_CHEVRON_DOWN, g->x + SIZE - 5.0f, y, FOLDED - SIZE + 5.0f, SIZE, CT.text_dim);
+  if (over && !ed_popup_is_open(NULL))
+    ed_tooltip(*g->name ? g->name : "More", NULL, g->x + g->width * 0.5f, y - 10.0f);
+  if (over && ed_ui_mclicked) {
+    const char *labels[16];
+    ObsIcon icons[16];
+    const int n = g->count < 16 ? (int)g->count : 16;
+    float widest = 0.0f;
+    for (int i = 0; i < n; ++i) {
+      labels[i] = tool[i].tip;
+      icons[i] = tool[i].icon;
+      widest = fmaxf(widest, measure_text_width(font, labels[i], 1.0f));
+    }
+    ed_popup_open(owner, g->x - PAD, y - PAD, widest + 62.0f, SIZE + 2.0f * PAD, labels, icons, n, any ? (int)shown : -1);
+  }
+  int picked;
+  if (ed_popup_take(owner, &picked) && picked < (int)g->count)
+    (void)obs_monad_ui_command(tool[picked].command);
+}
+
+/* Whatever has no button has a name. */
+static void draw_search(Font *font, float x, float y, float w) {
+  capsule(x, y, w);
+  const bool over = ui_hovered(x, y - PAD, w, SIZE + 2.0f * PAD) && !ed_ui_active_id;
+  obs_icon_center(OBS_ICON_SEARCH, x + 4.0f, y, SIZE, SIZE, over ? CT.text : CT.text_dim);
+  (void)ed_text_fit("Do anything", x + 34.0f, ed_baseline(y, SIZE), w - 76.0f, over ? CT.text : CT.text_dim);
+  const char *key = ed_command_key("editor-show-commands-command");
+  if (key)
+    (void)ed_key_cap(key, x + w - 14.0f - measure_text_width(font, key, 1.0f) - 6.0f, ed_baseline(y, SIZE));
+  if (over && ed_ui_mclicked)
+    (void)obs_monad_ui_command("editor-show-commands-command");
+}
+
+/* While one looks behind the picture: what that is, and how to leave. */
+static void draw_view(Font *font, const Bar *bar) {
+  const ObsDebugViewInfo *view = obs_debug_view_info(obs_debug_view_current());
+  const float seen = obs_debug_view_presence();
+  if (!view || seen < 0.05f)
+    return;
+  char line[160];
+  ObsDebugTree tree;
+  obs_debug_view_tree(&tree);
+  if (view->key == 'T' && tree.nodes)
+    snprintf(line, sizeof(line), "%s:  %d boxes, %d deep", view->name, tree.nodes, tree.levels);
+  else
+    snprintf(line, sizeof(line), "%s:  %s", view->name, view->note);
+  const float w = fminf(measure_text_width(font, line, 1.0f) + 78.0f, bar->width), h = 28.0f;
+  const float x = roundf(bar->x + (bar->width - w) * 0.5f), y = bar->y - PAD - h - 8.0f;
+  ed_frame(x, y, w, h, h * 0.5f, ed_alpha(CT.accent, 0.6f * seen), ed_alpha(CT.bg, 0.92f * seen));
+  obs_icon_center(obs_icon_named(view->icon), x + 6.0f, y, h, h, ed_alpha(CT.accent, seen));
+  (void)ed_text_fit(line, x + 38.0f, ed_baseline(y, h), w - 74.0f, ed_alpha(CT.text, seen));
+  if (ed_icon_button(OBS_ICON_CLOSE, x + w - h, y + 3.0f, h - 6.0f, false, "Back to the picture", NULL))
+    obs_debug_view_show(OBS_DEBUG_NONE);
+}
+
 void editor_toolbar_render(Font *font) {
   s_times[s_time] = ed_ui_dt;
   s_time = (s_time + 1) % HISTORY;
+  obs_debug_view_follow(editor.inspector.selected_mesh_index);
   if (!font)
     return;
   const float top = (float)context.drawExtent.height - MARGIN;
@@ -136,38 +260,24 @@ void editor_toolbar_render(Font *font) {
   draw_loading(&bar);
   if (!fits)
     return;
-  obs_scroll_surface(bar.x - 5, bar.y - 5, bar.width + 10, SIZE + 10, NULL);
-  ed_shadow(bar.x - 5, bar.y - 5, bar.width + 10, SIZE + 10, 10.0f);
-  ed_frame(bar.x - 5, bar.y - 5, bar.width + 10, SIZE + 10, 10.0f,
-           ed_line_color(), ed_alpha(CT.bg, 0.96f));
   float x = bar.x;
   if (bar.play) {
-    const bool over = ui_hovered(x, bar.y, PLAY_WIDTH, SIZE) && !ed_ui_active_id;
-    ed_box(x, bar.y, PLAY_WIDTH, SIZE, ED_RADIUS,
-           over ? ed_mix(CT.success, CT.text, 0.2f) : CT.success);
-    obs_icon_draw(OBS_ICON_PLAY, x + 9.0f, bar.y + 5.0f, OBS_ICON_SIZE,
-                  CT.bg_deepest);
-    text(font, "Play", x + 32.0f, ed_baseline(bar.y, SIZE), CT.bg_deepest);
+    const float w = PLAY_WIDTH + 2.0f * PAD, h = SIZE + 2.0f * PAD, y = bar.y - PAD;
+    const bool over = ui_hovered(x, y, w, h) && !ed_ui_active_id;
+    ed_shadow(x, y, w, h, 10.0f);
+    ed_box(x, y, w, h, 10.0f, over ? ed_mix(CT.success, CT.text, 0.2f) : CT.success);
+    obs_icon_draw(OBS_ICON_PLAY, x + 9.0f + PAD, bar.y + 5.0f, OBS_ICON_SIZE, CT.bg_deepest);
+    text(font, "Play", x + 32.0f + PAD, ed_baseline(bar.y, SIZE), CT.bg_deepest);
     if (over)
-      ed_tooltip("Walk around in it, Esc comes back", NULL, x + PLAY_WIDTH * 0.5f,
-                 bar.y - 10.0f);
+      ed_tooltip("Walk around in it, Esc comes back", NULL, x + w * 0.5f, y - 6.0f);
     if (over && ed_ui_mclicked)
       obs_set_playing(true);
-    x += PLAY_WIDTH + GAP;
+    x += w + GAP;
   }
   const ObsTools *tools = obs_monad_ui_tools();
-  for (size_t i = 0; tools && i < tools->count; ++i) {
-    const ObsTool *tool = &tools->items[i];
-    if (!tool->icon) {
-      quad2D((vec2){x + floorf(GAP / 2), bar.y + 5}, (vec2){1, SIZE - 10},
-             ed_line_color());
-      x += GAP;
-      continue;
-    }
-    if (ed_icon_button(tool->icon, x + 1, bar.y + 1, SIZE - 2,
-                       *tool->state && obs_monad_ui_state(tool->state),
-                       tool->tip, tool->command))
-      (void)obs_monad_ui_command(tool->command);
-    x += SIZE;
-  }
+  for (int g = 0; g < bar.groups; ++g)
+    draw_group(font, tools, &bar.group[g], bar.y);
+  if (bar.search > 0.0f)
+    draw_search(font, bar.x + bar.width - bar.search - 2.0f * PAD, bar.y, bar.search + 2.0f * PAD);
+  draw_view(font, &bar);
 }

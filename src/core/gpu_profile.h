@@ -15,8 +15,13 @@ typedef enum ObsGpuProfileStage {
     OBS_GPU_PROFILE_SHADOW_CASCADE_2,
     OBS_GPU_PROFILE_SHADOW_CASCADE_3,
     OBS_GPU_PROFILE_MAIN_FORWARD,
+    OBS_GPU_PROFILE_DEPTH_PREPASS,
     OBS_GPU_PROFILE_TRANSMISSION_COPY,
     OBS_GPU_PROFILE_WATER,
+    OBS_GPU_PROFILE_SIMULATION,
+    OBS_GPU_PROFILE_CAUSTICS,
+    OBS_GPU_PROFILE_WATER_LIGHT,
+    OBS_GPU_PROFILE_FIELD,
     OBS_GPU_PROFILE_TRANSPARENT_WIREFRAME,
     OBS_GPU_PROFILE_POST,
     OBS_GPU_PROFILE_UI,
@@ -56,7 +61,12 @@ static inline const char *obs_gpu_profile_stage_name(ObsGpuProfileStage stage) {
     case OBS_GPU_PROFILE_SHADOW_CASCADE_3: return "shadow.cascade.3";
     case OBS_GPU_PROFILE_MAIN_FORWARD: return "main_forward";
     case OBS_GPU_PROFILE_TRANSMISSION_COPY: return "transmission_copy";
+    case OBS_GPU_PROFILE_DEPTH_PREPASS: return "depth_prepass";
     case OBS_GPU_PROFILE_WATER: return "water";
+    case OBS_GPU_PROFILE_SIMULATION: return "simulation";
+    case OBS_GPU_PROFILE_CAUSTICS: return "caustics";
+    case OBS_GPU_PROFILE_WATER_LIGHT: return "water_light";
+    case OBS_GPU_PROFILE_FIELD: return "field";
     case OBS_GPU_PROFILE_TRANSPARENT_WIREFRAME: return "transparent_wireframe";
     case OBS_GPU_PROFILE_POST: return "post";
     case OBS_GPU_PROFILE_UI: return "ui";
@@ -87,6 +97,11 @@ static inline int obs_gpu_profile_stage_parent(ObsGpuProfileStage stage) {
     if (stage >= OBS_GPU_PROFILE_SHADOW_CASCADE_0 &&
         stage <= OBS_GPU_PROFILE_SHADOW_CASCADE_3)
         return OBS_GPU_PROFILE_SHADOWS;
+    if (stage == OBS_GPU_PROFILE_DEPTH_PREPASS)
+        return OBS_GPU_PROFILE_MAIN_FORWARD;
+    if (stage == OBS_GPU_PROFILE_SIMULATION || stage == OBS_GPU_PROFILE_CAUSTICS ||
+        stage == OBS_GPU_PROFILE_WATER_LIGHT)
+        return OBS_GPU_PROFILE_WATER;
     if (stage >= OBS_GPU_PROFILE_HZB_MIP_0 &&
         stage <= OBS_GPU_PROFILE_HZB_MIP_15)
         return OBS_GPU_PROFILE_HZB;

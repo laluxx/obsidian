@@ -256,8 +256,31 @@ static void record(VulkanContext *ctx, VkCommandBuffer cmd, uint32_t x,
 
 /// Asking
 
+/* On a flat thing depth is even across the picture, so the plane through all
+ * of its pixels here is exact. */
+static void lean(const Texel *texels, const Texel *found, ObsPick *out) {
+  double n = 0, sx = 0, sy = 0, sz = 0, xx = 0, xy = 0, yy = 0, xz = 0, yz = 0;
+  for (uint32_t i = 0; i < SIDE * SIDE; ++i) {
+    if (texels[i].id != found->id)
+      continue;
+    const double x = i % SIDE, y = i / SIDE, z = (double)texels[i].depth - (double)found->depth;
+    n += 1; sx += x; sy += y; sz += z;
+    xx += x * x; xy += x * y; yy += y * y; xz += x * z; yz += y * z;
+  }
+  if (n < 6)
+    return;
+  xx -= sx * sx / n; xy -= sx * sy / n; yy -= sy * sy / n;
+  xz -= sx * sz / n; yz -= sy * sz / n;
+  const double all = xx * yy - xy * xy;
+  if (all < 1.0) /* a line of them has no plane */
+    return;
+  out->slope[0] = (float)((xz * yy - yz * xy) / all);
+  out->slope[1] = (float)((yz * xx - xz * xy) / all);
+  out->even = true;
+}
+
 bool obs_pick_at(VulkanContext *ctx, uint32_t x, uint32_t y, ObsPick *out) {
-  *out = (ObsPick){OBS_PICK_NOTHING, -1, 1.0f};
+  *out = (ObsPick){.index = -1, .depth = 1.0f};
   if (!scene || x >= ctx->drawExtent.width || y >= ctx->drawExtent.height)
     return true;
   uint32_t v = 0;
@@ -323,6 +346,8 @@ bool obs_pick_at(VulkanContext *ctx, uint32_t x, uint32_t y, ObsPick *out) {
   /* The scene may have lost it since that frame. */
   if (out->index >= (out->kind == OBS_PICK_SDF ? (int)scene->sdf_count
                                                : (int)scene->meshes.count))
-    *out = (ObsPick){OBS_PICK_NOTHING, -1, 1.0f};
+    *out = (ObsPick){.index = -1, .depth = 1.0f};
+  else
+    lean(texels, &found, out);
   return true;
 }

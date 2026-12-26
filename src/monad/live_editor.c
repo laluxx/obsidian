@@ -7,6 +7,8 @@
 #include "editor.h"
 #include "editor_frames.h"
 #include "gizmo.h"
+#include "moved.h"
+#include "model_drop.h"
 #include "input.h"
 #include "keychords.h"
 #include "physics.h"
@@ -39,7 +41,7 @@
 
 #define OBS_LIVE_MAP_CAP 16u
 #define OBS_LIVE_ACTION_CAP 128u
-#define OBS_LIVE_KEY_OP_CAP 128u
+#define OBS_LIVE_KEY_OP_MOST 4096u
 #define OBS_LIVE_NAME_CAP 96u
 #define OBS_LIVE_DOC_CAP 192u
 #define OBS_LIVE_SOURCE_LIMIT (16u * 1024u * 1024u)
@@ -69,8 +71,8 @@ typedef struct ObsLiveKeymap {
   uint64_t magic;
   bool owns_map;
   bool registered;
-  ObsLiveKeyOperation operations[OBS_LIVE_KEY_OP_CAP];
-  size_t operation_count;
+  ObsLiveKeyOperation *operations; /* only while a module is being read */
+  size_t operation_count, operation_room;
   KeyChordPreparedImage prepared;
   uint64_t transaction_id;
   bool module_owned;
@@ -1067,7 +1069,18 @@ static RuntimeValue *editor_scene_undo_value(void *context, int argc,
   (void)argv;
   if (argc != 0)
     return rt_value_bool(0);
-  if (editor_scene_delete_undo_available())
+  /* Whatever was done last is taken back first. */
+  double moved = -1.0;
+  const double deleted = editor_scene_delete_when();
+  double placed = -1.0;
+  if (model_drop_undo_available(&placed) && placed > deleted &&
+      placed > editor_mesh_edit_when() &&
+      (!editor_moved_undo_available(&moved) || placed > moved))
+    return rt_value_bool(model_drop_undo());
+  if (editor_moved_undo_available(&moved) && moved > deleted &&
+      moved > editor_mesh_edit_when())
+    return rt_value_bool(editor_moved_undo());
+  if (deleted > editor_mesh_edit_when())
     return rt_value_bool(editor_scene_delete_undo());
   const EditorMeshEditUndoResult mesh_status = editor_mesh_edit_undo();
   if (mesh_status == EDITOR_MESH_EDIT_UNDO_OK)
@@ -1079,6 +1092,13 @@ static RuntimeValue *editor_scene_undo_value(void *context, int argc,
     message(MSG_WARNING, status == OBS_SDF_EDIT_EMPTY ? "No scene edit to undo"
                                                       : "Scene undo refused");
   return rt_value_bool(status == OBS_SDF_EDIT_OK);
+}
+
+static RuntimeValue *editor_scene_redo_value(void *context, int argc,
+                                             RuntimeValue **argv) {
+  (void)context;
+  (void)argv;
+  return rt_value_bool(argc == 0 && (editor_moved_redo() || model_drop_redo()));
 }
 
 static RuntimeValue *editor_frame_scene_buffers_value(void *context, int argc,
@@ -1979,6 +1999,7 @@ static bool register_editor_commands_api(void) {
        (void *)editor_snap_cursor_selected_value},
       {"editor-other-mesh", (void *)editor_other_mesh_value},
       {"editor-scene-undo", (void *)editor_scene_undo_value},
+      {"editor-scene-redo", (void *)editor_scene_redo_value},
       {"editor-frame-scene-buffer-list",
        (void *)editor_frame_scene_buffers_value},
       {"editor-scene-buffer-find", (void *)editor_scene_find_value},
@@ -2899,8 +2920,17 @@ static RuntimeValue *register_live_command_value(void *context, int argc,
 static bool append_key_operation(ObsLiveKeymap *map, const char *notation,
                                  RuntimeValue *closure, const char *description,
                                  int action_type) {
-  if (map->operation_count == OBS_LIVE_KEY_OP_CAP)
-    return false;
+  if (map->operation_count == map->operation_room) {
+    const size_t room = map->operation_room ? 2 * map->operation_room : 64;
+    ObsLiveKeyOperation *grown =
+        room <= OBS_LIVE_KEY_OP_MOST
+            ? realloc(map->operations, room * sizeof(*grown))
+            : NULL;
+    if (!grown)
+      return false;
+    map->operations = grown;
+    map->operation_room = room;
+  }
   char name[OBS_LIVE_NAME_CAP];
   const char *closure_name = closure->data.closure_val->name;
   if (!closure_name || !*closure_name)
@@ -4121,7 +4151,7 @@ bool obs_monad_live_editor_text_pointer_transition(bool selecting, bool pressed,
 bool obs_monad_live_editor_gizmo_rotation_hover_priority(int current_part,
                                                          bool trackball_hit,
                                                          int *hovered_part) {
-  if (!hovered_part || current_part < -1 || current_part > 10 || !s_evaluator ||
+  if (!hovered_part || current_part < -1 || current_part >= GIZMO_PART_COUNT || !s_evaluator ||
       !obs_monad_on_owner_thread() || s_callback_depth >= 32)
     return false;
   RuntimeValue *policy = NULL;
@@ -4149,7 +4179,7 @@ bool obs_monad_live_editor_gizmo_rotation_hover_priority(int current_part,
   rt_value_free(arguments[1]);
   rt_value_free(policy);
   if (!called || !result || result->type != RT_INT ||
-      result->data.int_val < -1 || result->data.int_val > 10) {
+      result->data.int_val < -1 || result->data.int_val >= GIZMO_PART_COUNT) {
     if (result)
       rt_value_free(result);
     return false;
@@ -4164,8 +4194,8 @@ bool obs_monad_live_editor_gizmo_pointer_transition(int current_drag,
                                                     bool pressed, bool released,
                                                     bool active,
                                                     int *next_drag) {
-  if (!next_drag || current_drag < -1 || current_drag > 10 ||
-      hovered_part < -1 || hovered_part > 10 || !s_evaluator ||
+  if (!next_drag || current_drag < -1 || current_drag >= GIZMO_PART_COUNT ||
+      hovered_part < -1 || hovered_part >= GIZMO_PART_COUNT || !s_evaluator ||
       !obs_monad_on_owner_thread() || s_callback_depth >= 32)
     return false;
   RuntimeValue *policy = NULL;
@@ -4193,7 +4223,7 @@ bool obs_monad_live_editor_gizmo_pointer_transition(int current_drag,
   for (size_t i = 0; i < sizeof(arguments) / sizeof(arguments[0]); ++i)
     rt_value_free(arguments[i]);
   if (!called || !result || result->type != RT_INT ||
-      result->data.int_val < -1 || result->data.int_val > 10) {
+      result->data.int_val < -1 || result->data.int_val >= GIZMO_PART_COUNT) {
     if (result)
       rt_value_free(result);
     return false;
@@ -4205,7 +4235,7 @@ bool obs_monad_live_editor_gizmo_pointer_transition(int current_drag,
 
 bool obs_monad_live_editor_gizmo_press_action(int drag_part, bool bone_hovered,
                                               int *action) {
-  if (!action || drag_part < -1 || drag_part > 10 || !s_evaluator ||
+  if (!action || drag_part < -1 || drag_part >= GIZMO_PART_COUNT || !s_evaluator ||
       !obs_monad_on_owner_thread() || s_callback_depth >= 32)
     return false;
   RuntimeValue *policy = NULL;
@@ -5336,30 +5366,6 @@ bool obs_monad_live_editor_hierarchy_node_selection(
   return true;
 }
 
-bool obs_monad_live_editor_grab_selection_policy(bool *enabled) {
-  if (!enabled || !s_evaluator || !obs_monad_on_owner_thread())
-    return false;
-  RuntimeValue *value = NULL;
-  if (!monad_live_evaluator_binding_value(
-          s_evaluator, "editor-reselect-grabbed-mesh-on-confirm", &value) ||
-      !value || value->type != RT_BOOL)
-    return false;
-  *enabled = value->data.int_val != 0;
-  return true;
-}
-
-bool obs_monad_live_editor_grab_multi_selection_bounds_mode(bool *enabled) {
-  if (!enabled || !s_evaluator || !obs_monad_on_owner_thread())
-    return false;
-  RuntimeValue *value = NULL;
-  if (!monad_live_evaluator_binding_value(
-          s_evaluator, "editor-grab-multi-selection-bounds-mode", &value) ||
-      !value || value->type != RT_BOOL)
-    return false;
-  *enabled = value->data.int_val != 0;
-  return true;
-}
-
 bool obs_monad_live_editor_hierarchy_gltf_selection_transition(
     int selected_mesh_count, int mesh_count, bool group_selected,
     ObsMonadGltfSelectionTransition *transition) {
@@ -6361,10 +6367,11 @@ bool obs_monad_live_editor_open(ObsMonadRuntime *host, const char **error) {
 static void release_staged_operations(void) {
   for (size_t i = 0; i < OBS_LIVE_MAP_CAP; ++i) {
     ObsLiveKeymap *map = &s_maps[i];
-    for (size_t j = 0; j < map->operation_count; ++j) {
+    for (size_t j = 0; j < map->operation_count; ++j)
       monad_value_release(map->operations[j].image.procedure);
-      map->operations[j] = (ObsLiveKeyOperation){0};
-    }
+    free(map->operations);
+    map->operations = NULL;
+    map->operation_room = 0;
     map->operation_count = 0;
   }
 }
@@ -6375,11 +6382,21 @@ static bool prepare_keymap_images(void) {
     if (map->magic != OBS_KEYMAP_MAGIC || !map->map ||
         (!map->name && !map->module_owned))
       continue;
-    KeyImageOperation operations[OBS_LIVE_KEY_OP_CAP];
-    for (size_t j = 0; j < map->operation_count; ++j)
-      operations[j] = map->operations[j].image;
-    if (!keychord_prepare_monad_image(map->map, operations,
-                                      map->operation_count, &map->prepared)) {
+    KeyImageOperation *operations =
+        malloc((map->operation_count + 1) * sizeof(*operations));
+    for (size_t j = 0; operations && j < map->operation_count; ++j) {
+      const ObsLiveKeyOperation *from = &map->operations[j];
+      operations[j] = from->image;
+      operations[j].notation = from->notation; /* the table may have moved */
+      operations[j].command_name = from->command_name;
+      operations[j].description = from->description;
+    }
+    const bool prepared =
+        operations &&
+        keychord_prepare_monad_image(map->map, operations,
+                                     map->operation_count, &map->prepared);
+    free(operations);
+    if (!prepared) {
       for (size_t k = 0; k < OBS_LIVE_MAP_CAP; ++k)
         keychord_discard_prepared_image(&s_maps[k].prepared);
       return false;

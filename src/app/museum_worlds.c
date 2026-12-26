@@ -3,6 +3,7 @@
 #include "context.h"
 #include "gltf_loader.h"
 #include "museum_build.h"
+#include "museum_field.h"
 #include "museum_glow.h"
 #include "museum_hall.h"
 #include "museum_sound.h"
@@ -41,24 +42,27 @@ const ObsDaylight OBS_WORLD_DAY[OBS_WORLD_COUNT] = {
                         {0.96f, 0.68f, 0.74f}, {2.0f, 1.3f, 0.010f, 0.0050f}, 0.0f, 21.0f, 0.65f, 1.0f},
     /* Half an hour after sunset, as long as one stays. */
     [OBS_WORLD_GLOW] = {{-0.55f, -0.62f, -0.40f}, {0.45f, 0.55f, 1.0f, 0.0f}, {0.80f, 0.68f, 0.35f},
-                        {0.05f, 0.06f, 0.10f}, {1.5f, 0.6f, 0.012f, 0.0020f}, 0.0f, 18.0f, 0.45f}};
+                        {0.05f, 0.06f, 0.10f}, {1.5f, 0.6f, 0.012f, 0.0020f}, 0.0f, 18.0f, 0.45f},
+    /* A long afternoon under somebody else's planet. */
+    [OBS_WORLD_FIELD] = {{-0.58f, -0.50f, -0.36f}, {1.0f, 0.83f, 0.62f, 7.0f}, {0.0f, 0.0f, 0.0f},
+                         {0.66f, 0.78f, 0.86f}, {1.6f, 1.2f, 0.010f, 0.0034f}, 0.0f, 23.0f, 0.50f, 2.0f}};
 
 const ObsWorldLook OBS_WORLD_LOOK[OBS_WORLD_COUNT] = {
     [OBS_WORLD_MUSEUM] =
         {.post = {.curve = OBS_TONE_AGX, .auto_exposure = true, .saturation = 1.18f,
-                  .bloom = 0.055f, .vignette = 0.28f, .grain = 0.012f, .occlusion = 0.85f,
-                  .dark = {0.5f, 0.5f, 0.5f}, .bright = {0.5f, 0.5f, 0.5f}},
+                  .bloom = 0.055f, .vignette = 0.28f, .grain = 0.005f, .occlusion = 0.85f,
+                  .toning = 0.45f, .dark = {0.500f, 0.486f, 0.480f}, .bright = {0.535f, 0.507f, 0.462f}}, /* burnt sugar */
          .sun_width = 1.1f, .ambient = 1.0f, .gravity = 9.81f, .walk = 1.0f, .jump = 1.0f},
     /* As a tape somebody found: sickly tubes, soft whites, a little noise. */
     [OBS_WORLD_BATHS] =
         {.post = {.curve = OBS_TONE_AGX, .auto_exposure = true, .saturation = 1.02f,
-                  .bloom = 0.13f, .vignette = 0.46f, .grain = 0.045f, .occlusion = 1.0f,
+                  .bloom = 0.13f, .vignette = 0.46f, .grain = 0.007f, .occlusion = 1.0f,
                   .toning = 0.75f, .dark = {0.40f, 0.55f, 0.54f}, .bright = {0.52f, 0.515f, 0.46f}},
          .sun_width = 2.4f, .ambient = 1.0f, .gravity = 9.81f, .walk = 0.86f, .jump = 0.9f},
     /* A page of a picture book, where one weighs half. */
     [OBS_WORLD_TOWN] =
         {.post = {.curve = OBS_TONE_AGX, .auto_exposure = true, .saturation = 1.42f,
-                  .bloom = 0.15f, .vignette = 0.36f, .grain = 0.022f, .occlusion = 0.35f,
+                  .bloom = 0.15f, .vignette = 0.36f, .grain = 0.006f, .occlusion = 0.35f,
                   .paint = 0.9f, .toning = 0.8f, .dark = {0.50f, 0.42f, 0.66f},
                   .bright = {0.55f, 0.50f, 0.46f}},
          .sun_width = 0.5f, .ambient = 1.1f, .gravity = 4.6f, .wind = 0.45f, .walk = 1.12f,
@@ -66,9 +70,14 @@ const ObsWorldLook OBS_WORLD_LOOK[OBS_WORLD_COUNT] = {
     /* Eyes that have got used to the dark: nothing adapts, colours stay whole. */
     [OBS_WORLD_GLOW] =
         {.post = {.curve = OBS_TONE_AGX, .saturation = 1.45f, .bloom = 0.20f, .vignette = 0.30f,
-                  .grain = 0.010f, .occlusion = 0.6f, .toning = 0.35f, .dark = {0.47f, 0.48f, 0.58f},
+                  .grain = 0.005f, .occlusion = 0.6f, .toning = 0.35f, .dark = {0.47f, 0.48f, 0.58f},
                   .bright = {0.52f, 0.50f, 0.49f}},
-         .sun_width = 3.0f, .ambient = 1.0f, .gravity = 9.81f, .walk = 0.8f, .jump = 1.0f}};
+         .sun_width = 3.0f, .ambient = 1.0f, .gravity = 9.81f, .walk = 0.8f, .jump = 1.0f},
+    /* Clay in the sun: plain light, full colours, and one falls slowly. */
+    [OBS_WORLD_FIELD] =
+        {.post = {.curve = OBS_TONE_AGX, .auto_exposure = true, .saturation = 1.32f, .bloom = 0.09f, .vignette = 0.26f,
+                  .grain = 0.005f, .occlusion = 0.7f, .toning = 0.5f, .dark = {0.50f, 0.46f, 0.54f}, .bright = {0.55f, 0.51f, 0.45f}},
+         .sun_width = 1.4f, .ambient = 1.0f, .gravity = 6.6f, .walk = 1.15f, .jump = 1.6f}};
 
 typedef struct { float museum[3], there[3]; } Door; /* the open end's middle, south */
 #define BALLS 3
@@ -98,6 +107,8 @@ static struct {
 
 static float random01(void) { return obs_random01(&worlds.random); }
 ObsWorld obs_world_at(const float p[3]) {
+  if (p[0] < OBS_FIELD_WORLD_X + EDGE)
+    return OBS_WORLD_FIELD;
   return p[0] > OBS_GLOW_X - EDGE ? OBS_WORLD_GLOW : p[0] > EDGE ? OBS_WORLD_BATHS : p[0] < -EDGE ? OBS_WORLD_TOWN : OBS_WORLD_MUSEUM;
 }
 
@@ -152,7 +163,7 @@ static void build_runners(Passage *p, const float o[3], bool home) {
   }
 }
 
-static const float LEADS[OBS_WORLD_COUNT][3] = {{1.0f, 0.52f, 0.16f}, {0.06f, 0.85f, 0.75f}, {1.0f, 0.10f, 0.20f}, {0.20f, 0.14f, 1.0f}};
+static const float LEADS[OBS_WORLD_COUNT][3] = {{1.0f, 0.52f, 0.16f}, {0.06f, 0.85f, 0.75f}, {1.0f, 0.10f, 0.20f}, {0.20f, 0.14f, 1.0f}, {0.62f, 0.95f, 0.10f}};
 static void run_ahead(const float eye[3], float dt, ObsWorldLight light) {
   worlds.running = fmodf(worlds.running + dt, 60.0f);
   for (int w = OBS_WORLD_BATHS; w < OBS_WORLD_COUNT; ++w)
@@ -188,8 +199,8 @@ static void run_ahead(const float eye[3], float dt, ObsWorldLight light) {
 
 float obs_worlds_outside(float x, float z) {
   float best = 1.0e9f;
-  static const float at[3][2] = {{15.6f, 7.0f}, {18.0f, 7.0f}, {20.4f, 7.0f}};
-  for (int i = 0; i < 3; ++i) {
+  static const float at[4][2] = {{15.6f, 7.0f}, {18.0f, 7.0f}, {20.4f, 7.0f}, {22.8f, 7.0f}};
+  for (int i = 0; i < 4; ++i) {
     const float dx = fabsf(x - at[i][0]) - HALF - 0.3f;
     const float dz = fmaxf(z - at[i][1] - 0.6f, at[i][1] - LONG - 0.3f - z);
     best = fminf(best, dx > 0 && dz > 0 ? hypotf(dx, dz) : fmaxf(dx, dz));
@@ -780,6 +791,9 @@ void obs_worlds_build(float floor) {
   worlds.doors[OBS_WORLD_TOWN] =
       (Door){{20.4f, floor, 7.0f}, {TOWN_X - 15.0f, island(-15.0f, 32.0f) + 0.12f, 36.0f}};
   worlds.doors[OBS_WORLD_GLOW] = (Door){{18.0f, floor, 7.0f}, {OBS_GLOW_X, 0.0f, LONG}};
+  obs_field_world_build();
+  worlds.doors[OBS_WORLD_FIELD] = (Door){{22.8f, floor, 7.0f}, {OBS_FIELD_WORLD_X, obs_field_world_door(), LONG}};
+  static const float clay[3] = {0.66f, 0.62f, 0.56f};
   static const float shell[3] = {0.80f, 0.52f, 0.52f}, coal[3] = {0.10f, 0.10f, 0.12f};
   corridor(worlds.doors[OBS_WORLD_BATHS].museum, true, GLAZE, OBS_FINISH_MOSAIC);
   corridor(worlds.doors[OBS_WORLD_BATHS].there, false, GLAZE, OBS_FINISH_MOSAIC);
@@ -787,6 +801,8 @@ void obs_worlds_build(float floor) {
   corridor(worlds.doors[OBS_WORLD_TOWN].there, false, shell, OBS_FINISH_PLASTER);
   corridor(worlds.doors[OBS_WORLD_GLOW].museum, true, coal, OBS_FINISH_PLASTER);
   corridor(worlds.doors[OBS_WORLD_GLOW].there, false, coal, OBS_FINISH_PLASTER);
+  corridor(worlds.doors[OBS_WORLD_FIELD].museum, true, clay, OBS_FINISH_PLASTER);
+  corridor(worlds.doors[OBS_WORLD_FIELD].there, false, clay, OBS_FINISH_PLASTER);
   for (int w = OBS_WORLD_BATHS; w < OBS_WORLD_COUNT; ++w) {
     build_runners(&worlds.passages[w][0], worlds.doors[w].museum, true);
     build_runners(&worlds.passages[w][1], worlds.doors[w].there, false);
@@ -805,6 +821,7 @@ void obs_worlds_build(float floor) {
 
 void obs_worlds_clear(void) {
   obs_glow_clear();
+  obs_field_world_clear();
   free(worlds.heights);
   free(worlds.cover);
   memset(&worlds, 0, sizeof(worlds));
@@ -820,6 +837,10 @@ void obs_worlds_light_grid(ObsWorld world, float origin[3], float *cell, unsigne
     memcpy(origin, (float[]){OBS_GLOW_X - 27.0f, -0.9f, -53.0f}, 3 * sizeof(float));
     *cell = 0.5f;
     memcpy(size, (unsigned[]){102, 16, 109}, 3 * sizeof(unsigned));
+  } else if (world == OBS_WORLD_FIELD) { /* only the corridor; the rest is lit by its own distances */
+    memcpy(origin, (float[]){OBS_FIELD_WORLD_X - 3.0f, obs_field_world_door() - 1.0f, -2.0f}, 3 * sizeof(float));
+    *cell = 0.5f;
+    memcpy(size, (unsigned[]){13, 11, 20}, 3 * sizeof(unsigned));
   } else {
     memcpy(origin, (float[]){TOWN_X - 31.0f, 0.5f, -25.0f}, 3 * sizeof(float));
     *cell = 0.75f;

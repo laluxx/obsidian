@@ -45,6 +45,6 @@ void main() {
         color = closed(color, normalize(inUVW), min(-lighting.skyShade.w, 1.0));
     color *= 1.0 - lighting.skyShade.rgb;
     if (lighting.skyShade.w > 0.0)
-        color = mix(color, dreamSky(normalize(inUVW), normalize(-lighting.sun.direction.xyz), 1.0), lighting.skyShade.w);
+        color = mix(color, dreamSky(normalize(inUVW), normalize(-lighting.sun.direction.xyz), 1.0), dreamPart());
     outColor = vec4(encodeScene(color), 1.0);
 }

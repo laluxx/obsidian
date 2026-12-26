@@ -1,4 +1,4 @@
-/// museum_worlds — places the museum's three dark corridors lead to
+/// museum_worlds — places the museum's four dark corridors lead to
 #pragma once
 #include "grass.h"
 #include "mesh_links.h"
@@ -9,7 +9,7 @@
 /// Worlds
 
 /* They share one scene, further apart than one can see. */
-typedef enum { OBS_WORLD_MUSEUM, OBS_WORLD_BATHS, OBS_WORLD_TOWN, OBS_WORLD_GLOW, OBS_WORLD_COUNT } ObsWorld;
+typedef enum { OBS_WORLD_MUSEUM, OBS_WORLD_BATHS, OBS_WORLD_TOWN, OBS_WORLD_GLOW, OBS_WORLD_FIELD, OBS_WORLD_COUNT } ObsWorld;
 ObsWorld obs_world_at(const float point[3]);
 
 /* An hour of the day: what the sun, the sky and the air are like. */
@@ -19,7 +19,7 @@ typedef struct {
   float haze[3], look[4]; /* exposure, shafts, density of air and of haze */
   float night;
   float degrees, damp;    /* of the air; sound travels through it */
-  float painted;          /* 1 for a sky of its own, 0 for the museum's */
+  float painted;          /* 1 for the rose sky, 2 for the soft world's, 0 for the museum's */
 } ObsDaylight;
 extern const ObsDaylight OBS_WORLD_DAY[OBS_WORLD_COUNT]; /* the museum has its own */
 

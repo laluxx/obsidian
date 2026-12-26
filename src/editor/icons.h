@@ -54,6 +54,8 @@
   X(ROTATE, "rotate")                                                          \
   X(SCALE, "scale")                                                            \
   X(SNAP, "snap")                                                              \
+  X(GROUND, "ground")                                                          \
+  X(AXES, "axes")                                                              \
   X(OBJECT_MODE, "object-mode")                                                \
   X(EDIT_MODE, "edit-mode")                                                    \
   X(SUN, "sun")                                                                \
@@ -81,7 +83,18 @@
   X(MODEL, "model")                                                            \
   X(BLOB, "blob")                                                              \
   X(TERRAIN, "terrain")                                                        \
-  X(COLLIDER, "collider")
+  X(COLLIDER, "collider")                                                      \
+  X(VIEW_TREE, "view-tree")                                                    \
+  X(VIEW_NORMALS, "view-normals")                                              \
+  X(VIEW_GAUGE, "view-gauge")                                                  \
+  X(VIEW_BRICKS, "view-bricks")                                                \
+  X(VIEW_LEVELS, "view-levels")                                                \
+  X(VIEW_MARCH, "view-march")                                                  \
+  X(VIEW_REFRESH, "view-refresh")                                              \
+  X(VIEW_ISO, "view-iso")                                                      \
+  X(VIEW_XRAY, "view-xray")                                                    \
+  X(VIEW_ONCE, "view-once")                                                    \
+  X(LENS, "lens")
 
 typedef enum {
   OBS_ICON_NONE,

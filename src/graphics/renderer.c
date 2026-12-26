@@ -2968,6 +2968,16 @@ static void renderer2D_apply_clip(Vertex2D *vertices, size_t count) {
   }
 }
 
+uint32_t renderer2D_mark(void) { return vertexCount2D; }
+void renderer2D_bend(uint32_t mark, const float middle[2], const float half[2], float bend, float lean, float size) {
+  for (uint32_t i = mark; i < vertexCount2D; ++i) {
+    float *p = vertices2D[i].pos;
+    const float u = (p[0] - middle[0]) / half[0], v = (p[1] - middle[1]) / half[1];
+    p[0] = middle[0] + size * u * half[0];
+    p[1] = middle[1] + size * half[1] * (v * (1.0f + bend * u * u) + lean * u);
+  }
+}
+
 void renderer2D_set_clip_rect(float x, float y, float width, float height) {
   renderer2D_clip_rect[0] = x;
   renderer2D_clip_rect[1] = y;
@@ -3209,6 +3219,68 @@ void shaderQuad2D(vec2 position, vec2 size, int shaderId, vec4 customParams) {
   vertexCount2D += 6;
 }
 
+void fill2D(const vec2 *points, uint32_t count, Color color) {
+  if (count < 3 || !renderer2D_reserve(3 * (count - 2)))
+    return;
+  for (uint32_t i = 1; i + 1 < count; ++i) {
+    const uint32_t corner[3] = {0, i, i + 1};
+    Vertex2D shape[3];
+    for (int k = 0; k < 3; ++k)
+      shape[k] = (Vertex2D){.pos = {points[corner[k]][0], points[corner[k]][1]}, .color = color, .textureIndex = -1, .borderColor = color};
+    renderer2D_apply_clip(shape, 3);
+    memcpy(&vertices2D[vertexCount2D], shape, sizeof(shape));
+    vertexCount2D += 3;
+  }
+}
+
+/* Neighbours share their edge, so that nothing is drawn twice where they meet:
+ * that would show in what one can see through. */
+void stroke2D(const vec2 *points, uint32_t count, float width, const Color *colors) {
+  if (count < 2 || !renderer2D_reserve(6 * (count + 1)))
+    return;
+  const float half = 0.5f * width, reach = half + 1.0f;
+  const bool closed = count > 2 && glm_vec2_distance2((float *)points[0], (float *)points[count - 1]) < 1e-4f;
+  vec2 last[2];
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint32_t before = i ? i - 1 : closed ? count - 2 : 0, after = i + 1 < count ? i + 1 : closed ? 1 : i;
+    vec2 in = {points[i][0] - points[before][0], points[i][1] - points[before][1]}, out = {points[after][0] - points[i][0], points[after][1] - points[i][1]};
+    if (glm_vec2_norm2(in) < 1e-8f)
+      glm_vec2_copy(out, in);
+    if (glm_vec2_norm2(out) < 1e-8f)
+      glm_vec2_copy(in, out);
+    glm_vec2_normalize(in);
+    glm_vec2_normalize(out);
+    vec2 side = {-(in[1] + out[1]), in[0] + out[0]};
+    glm_vec2_normalize(side);
+    /* No longer than twice the width where it turns sharply. */
+    const float lean = fmaxf(side[0] * -in[1] + side[1] * in[0], 0.5f);
+    vec2 at = {points[i][0], points[i][1]};
+    if (!closed && (i == 0 || i + 1 == count)) /* room for the round end */
+      glm_vec2_muladds(i ? in : out, i ? reach : -reach, at);
+    vec2 edge[2] = {{at[0] + side[0] * reach / lean, at[1] + side[1] * reach / lean}, {at[0] - side[0] * reach / lean, at[1] - side[1] * reach / lean}};
+    if (i) {
+      /* texCoord: along this piece and across it, in pixels; the corners tell
+       * how long it is and which of its ends are the line's. */
+      const float length = glm_vec2_distance((float *)points[i - 1], (float *)points[i]);
+      const bool first = !closed && i == 1, final = !closed && i + 1 == count;
+      const float from = first ? -reach : 0.0f, to = length + (final ? reach : 0.0f);
+      const vec4 shape = {length, half, first ? 1.0f : 0.0f, final ? 1.0f : 0.0f};
+      const struct { float *at; float along, across; Color color; } corner[4] = {
+          {last[0], from, reach, colors[i - 1]}, {last[1], from, -reach, colors[i - 1]}, {edge[1], to, -reach, colors[i]}, {edge[0], to, reach, colors[i]}};
+      static const int order[6] = {0, 1, 2, 0, 2, 3};
+      Vertex2D quad[6];
+      for (int k = 0; k < 6; ++k)
+        quad[k] = (Vertex2D){.pos = {corner[order[k]].at[0], corner[order[k]].at[1]}, .color = corner[order[k]].color,
+                             .texCoord = {corner[order[k]].along, corner[order[k]].across}, .textureIndex = -5,
+                             .size = {length, width}, .cornerRadius = {shape[0], shape[1], shape[2], shape[3]}};
+      renderer2D_apply_clip(quad, 6);
+      memcpy(&vertices2D[vertexCount2D], quad, sizeof(quad));
+      vertexCount2D += 6;
+    }
+    memcpy(last, edge, sizeof(last));
+  }
+}
+
 void exQuad2D(vec2 position, vec2 size, vec4 radii, float borderThickness,
               Color borderColor, Color color) {
   if (!renderer2D_reserve(6))
@@ -3271,74 +3343,30 @@ void exQuad2D(vec2 position, vec2 size, vec4 radii, float borderThickness,
   vertexCount2D += 6;
 }
 
-void texture2D(vec2 position, vec2 size, Texture2D *texture, Color tint) {
-  if (!texture || !texture->loaded || !renderer2D_reserve(6)) {
-    if (!texture)
-      printf("texture2D: NULL texture\n");
-    else if (!texture->loaded)
-      printf("texture2D: texture not loaded\n");
+void texturePart2D(vec2 position, vec2 size, Texture2D *texture,
+                   const float part[4], float corner, Color tint) {
+  if (!texture || !texture->loaded || !renderer2D_reserve(6))
     return;
+  static const int corners[6][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 0}, {1, 1}, {0, 1}};
+  Vertex2D quad[6];
+  for (int i = 0; i < 6; ++i) {
+    const int *c = corners[i];
+    quad[i] = (Vertex2D){{position[0] + (float)c[0] * size[0], position[1] + (float)c[1] * size[1]},
+                         tint,
+                         {part[c[0] ? 2 : 0], part[c[1] ? 1 : 3]},
+                         (int32_t)texture->bindlessSlot,
+                         {size[0], size[1]},
+                         {corner, corner, corner, corner},
+                         0.0f,
+                         tint};
   }
-
-  float x = position[0], y = position[1];
-  float w = size[0], h = size[1];
-
-  if (!texture->loaded)
-    return;
-
-  int32_t slot = (int32_t)texture->bindlessSlot;
-  Vertex2D quad[6] = {{{x, y},
-                       tint,
-                       {0.0f, 1.0f},
-                       slot,
-                       {w, h},
-                       {0.0f, 0.0f, 0.0f, 0.0f},
-                       0.0f,
-                       tint},
-                      {{x + w, y},
-                       tint,
-                       {1.0f, 1.0f},
-                       slot,
-                       {w, h},
-                       {0.0f, 0.0f, 0.0f, 0.0f},
-                       0.0f,
-                       tint},
-                      {{x + w, y + h},
-                       tint,
-                       {1.0f, 0.0f},
-                       slot,
-                       {w, h},
-                       {0.0f, 0.0f, 0.0f, 0.0f},
-                       0.0f,
-                       tint},
-                      {{x, y},
-                       tint,
-                       {0.0f, 1.0f},
-                       slot,
-                       {w, h},
-                       {0.0f, 0.0f, 0.0f, 0.0f},
-                       0.0f,
-                       tint},
-                      {{x + w, y + h},
-                       tint,
-                       {1.0f, 0.0f},
-                       slot,
-                       {w, h},
-                       {0.0f, 0.0f, 0.0f, 0.0f},
-                       0.0f,
-                       tint},
-                      {{x, y + h},
-                       tint,
-                       {0.0f, 0.0f},
-                       slot,
-                       {w, h},
-                       {0.0f, 0.0f, 0.0f, 0.0f},
-                       0.0f,
-                       tint}};
-
   renderer2D_apply_clip(quad, 6);
   memcpy(&vertices2D[vertexCount2D], quad, sizeof(quad));
   vertexCount2D += 6;
+}
+
+void texture2D(vec2 position, vec2 size, Texture2D *texture, Color tint) {
+  texturePart2D(position, size, texture, (const float[4]){0.0f, 0.0f, 1.0f, 1.0f}, 0.0f, tint);
 }
 
 void circle2D(vec2 center, float radius, Color color) {

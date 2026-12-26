@@ -13,6 +13,7 @@ typedef struct {
   uint64_t expected_mesh_revision;
   uint64_t expected_tree_revision;
   int selected_mesh_index;
+  double when;
   Mesh deleted_mesh;
   SceneTree *tree_before;
 } EditorSceneDeleteUndoEntry;
@@ -65,6 +66,7 @@ static void editor_scene_delete_history_push(EditorSceneDeleteUndoEntry entry) {
     if (s_scene_delete_undo_cursor)
       --s_scene_delete_undo_cursor;
   }
+  entry.when = glfwGetTime();
   s_scene_delete_undo[s_scene_delete_undo_count++] = entry;
   s_scene_delete_undo_cursor = s_scene_delete_undo_count;
 }
@@ -82,6 +84,8 @@ bool editor_scene_delete_undo_available(void) {
   editor_scene_delete_history_clear();
   return false;
 }
+
+double editor_scene_delete_when(void) { return editor_scene_delete_undo_available() ? s_scene_delete_undo[s_scene_delete_undo_cursor - 1].when : -1.0; }
 
 bool editor_scene_delete_undo(void) {
   if (!editor_scene_delete_undo_available() || !scene)

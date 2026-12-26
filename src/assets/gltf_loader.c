@@ -2612,6 +2612,18 @@ bool load_gltf(const char *filepath, Scene *scene) {
               "[OMDL] invalid or unprepared hierarchy: animation disabled\n");
     }
   }
+  /* The pose it rests in. Whatever moves a model as a whole goes through these,
+   * and one without animations never has them written later. */
+  if (osg && osg->topology_order && osg->nodes && osg->local_transforms &&
+      osg->world_transforms)
+    for (uint32_t i = 0; i < osg->node_count; ++i) {
+      const uint32_t n = osg->topology_order[i];
+      const int32_t parent = osg->nodes[n].parent;
+      glm_mat4_copy(osg->nodes[n].base_matrix, osg->local_transforms[n]);
+      glm_mat4_mul(parent >= 0 ? osg->world_transforms[parent]
+                               : instance->instance_transform,
+                   osg->local_transforms[n], osg->world_transforms[n]);
+    }
   // Kept only in memory, NOT serialized to an .omdl node cache.
   // Failed allocation leaves native animation working but rejects edits.
   if (osg && osg->node_count && !osg->script_translations)

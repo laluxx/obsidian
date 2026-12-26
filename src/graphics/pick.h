@@ -8,6 +8,8 @@ typedef struct {
   ObsPickKind kind;
   int index;   /* among the scene's meshes or blobs */
   float depth; /* as in the depth buffer */
+  bool even;      /* `slope` is known: enough of the same thing is around */
+  float slope[2]; /* how depth changes a pixel to the right, and one down */
 } ObsPick;
 
 /* Draws the scene once more as the last frame saw it, but only around that

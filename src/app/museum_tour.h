@@ -40,6 +40,8 @@ void obs_tour_update(const float feet[3], const float eye[3], float dt, ObsTourL
 float obs_tour_darkness(void);
 
 bool obs_tour_found(int number);
+/* How bright the lamp of a place is, 0..1: dark until it is found. */
+float obs_tour_lamp(int number);
 int obs_tour_count(void); /* of those found */
 
 /* What to announce just now; false for nothing. */

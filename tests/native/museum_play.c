@@ -3,10 +3,12 @@
 #include "camera.h"
 #include "chess.h"
 #include "context.h"
+#include "field_gpu.h"
 #include "museum.h"
 #include "museum_ambience.h"
 #include "museum_bench.h"
 #include "museum_chess.h"
+#include "museum_field.h"
 #include "museum_fox.h"
 #include "museum_glow.h"
 #include "museum_hall.h"
@@ -18,12 +20,19 @@
 #include "museum_sound.h"
 #include "museum_storm.h"
 #include "museum_suite.h"
+#include "museum_tour.h"
 #include "museum_worlds.h"
 #include "physics.h"
 #include "renderer.h"
 #include "scene.h"
 #include "spatial.h"
 #include "vulkan_setup.h"
+#include "museum_sight.h"
+#include "water.h"
+#include "glass.h"
+#include "debug_view.h"
+#include "sdf_world.h"
+#include "world_shape.h"
 #include "window.h"
 
 #include <math.h>
@@ -88,6 +97,33 @@ static void loud(const char *where) {
   s_loudest = 0.0f;
 }
 static void press(const char *label) { obs_museum_press(button(label)); }
+
+/// Nine lamps
+
+static void lamps(void) {
+  float brightest = 0.0f;
+  for (int i = 1; i <= OBS_TOUR_PLACES; ++i)
+    brightest = fmaxf(brightest, obs_tour_lamp(i));
+  expect(brightest == 0.0f, "every lamp of the tour starts dark", brightest);
+  const float globe[3] = {18.0f - 1.16f, -0.60f + 1.27f, 10.4f}; /* the fourth */
+  stand(18.0f - 1.16f, -0.58f, 9.2f, 90.0f, 0.0f);
+  look_at(globe);
+  click();
+  run(60);
+  expect(obs_tour_lamp(4) == 0.0f, "and stays dark when clicked", obs_tour_lamp(4));
+  step((ObsMuseumInput){.place = 4});
+  run(120);
+  expect(obs_tour_found(4) && obs_tour_lamp(4) > 0.9f, "going to its place lights it", obs_tour_lamp(4));
+  expect(obs_tour_count() == 1 && obs_tour_lamp(5) == 0.0f, "and no other", obs_tour_count());
+  stand(18.0f - 1.16f, -0.58f, 9.2f, 90.0f, 0.0f);
+  look_at(globe);
+  click();
+  run(60);
+  expect(obs_tour_lamp(4) < 0.05f, "from then on it has a switch", obs_tour_lamp(4));
+  click();
+  run(60);
+  expect(obs_tour_lamp(4) > 0.9f, "that works both ways", obs_tour_lamp(4));
+}
 
 /// Chess
 
@@ -334,6 +370,8 @@ static void north(void) {
   expect(camera.position[2] < -39.4f, "a door leads out of the study", camera.position[2]);
   run(60);
   expect(obs_ambience_here() == OBS_AMBIENCE_LISTENING, "the listening room sounds like itself", obs_ambience_here());
+  run(30);
+  expect(obs_north_waves() > 0.3f, "sound is seen in it", obs_north_waves());
   press("The deep");
   run(5);
   expect(obs_ambience_borrowed() == OBS_AMBIENCE_DEEP, "or like somewhere else", obs_ambience_borrowed());
@@ -351,12 +389,23 @@ static void north(void) {
   run(60);
   expect(obs_museum_sound_bus(OBS_BUS_WEATHER) > 0.5f, "and springs open", obs_museum_sound_bus(OBS_BUS_WEATHER));
 
+  const float eye = camera.position[1], open = camera.fov;
+  step((ObsMuseumInput){.zoom = 6.0f});
+  run(60);
+  const float near = tanf(0.0087266f * open) / tanf(0.0087266f * camera.fov);
+  expect(near > 2.4f && near < 2.8f, "Ctrl and the wheel bring things nearer", near);
+  expect(fabsf(camera.position[1] - eye) < 0.02f, "standing as tall as before", camera.position[1] - eye);
+  step((ObsMuseumInput){.zoom = -40.0f});
+  run(90);
+  expect(fabsf(camera.fov - open) < 0.05f, "and let them go", camera.fov - open);
+
   stand(-29.9f, 0.02f, -44.7f, 90.0f, 0.0f);
   walk(260, false);
   expect(camera.position[1] > OBS_NORTH_ROOF + 1.2f, "the stair goes up to the roof", camera.position[1]);
   stand(-29.0f, OBS_NORTH_ROOF + 0.02f, -36.0f, 0.0f, 0.0f);
   run(60);
   expect(obs_ambience_here() == OBS_AMBIENCE_TERRACE, "it sounds like a roof", obs_ambience_here());
+  expect(obs_north_waves() == 0.0f, "and its air stands still", obs_north_waves());
   const int rung = obs_north_rung();
   press("Gale");
   run(900);
@@ -510,7 +559,264 @@ static void arrival(void) {
 }
 
 /* All of them, or those named on the command line. */
+/// Everything in its place
+
+/* What a room moves is built where the world begins. None of it may stay there. */
+static void in_place(void) {
+  int heap = 0;
+  for (size_t i = 0; i < scene->meshes.count; ++i) {
+    Mesh *m = &scene->meshes.items[i];
+    vec3 box[2] = {{m->aabbMin[0], m->aabbMin[1], m->aabbMin[2]}, {m->aabbMax[0], m->aabbMax[1], m->aabbMax[2]}};
+    glm_aabb_transform(box, m->model, box);
+    const bool moved = m->model[3][0] != 0.0f || m->model[3][1] != 0.0f || m->model[3][2] != 0.0f;
+    bool here = !moved && m->visible;
+    for (int k = 0; k < 3; ++k)
+      here = here && fabsf(box[0][k] + box[1][k]) < 0.2f && box[1][k] - box[0][k] < 3.0f;
+    if (here)
+      printf("  left behind: mesh %zu %s\n", i, m->name ? m->name : "");
+    heap += here;
+  }
+  expect(heap == 0, "nothing lies in a heap where the world begins", heap);
+}
+
+/// The soft world
+
+static float feet_y(void) { return camera.position[1]; }
+static void draw_it(void *unused) { (void)unused; obs_museum_draw(); }
+static float mass_at(float x, float y, float z) {
+  ObsFieldAt at;
+  obs_field_at(obs_field_world_field(), (float[]){x, y, z}, 4.0f, &at);
+  return at.d;
+}
+
+/* On whatever is up there. */
+static void stand_on(float x, float z, float yaw, float pitch) {
+  float t = 0, n[3];
+  ObsFieldAt at;
+  const float up = obs_field_world_door() + 45.0f;
+  (void)obs_field_ray(obs_field_world_field(), (float[]){x, up, z}, (float[]){0, -1, 0}, 90.0f, false, &t, n, &at);
+  stand(x, up - t + 0.3f, z, yaw, pitch);
+  run(60);
+}
+static void soft_world(void) {
+  /* In by the last gate, on foot. */
+  stand(22.8f, -0.58f, 8.0f, -90.0f, 0.0f);
+  walk(150, false);
+  expect(obs_world_at(camera.position) == OBS_WORLD_FIELD, "the last gate leads to the soft world", camera.position[0]);
+  walk(170, false);
+  run(60);
+  const float door = obs_field_world_door();
+  expect(camera.position[2] < -1.0f, "one walks out of the corridor", camera.position[2]);
+  expect(feet_y() > door + 0.4f && feet_y() < door + 2.4f, "and stands on the terrace", feet_y() - door);
+  expect(obs_field_world_pieces() > 20, "there is ground for bodies", obs_field_world_pieces());
+
+  /* What is thrown stays, sticks and carries. */
+  const int before = obs_field_world_edits();
+  stand_on(-1392.0f, -16.0f, -90.0f, -35.0f);
+  obs_field_world_hold(OBS_HAND_CLAY);
+  click();
+  run(120);
+  expect(obs_field_world_edits() == before + 1, "a ball of clay sticks", obs_field_world_edits() - before);
+  const ObsEdit *ball = NULL;
+  for (uint32_t i = 1024; !ball && i < 3800; ++i)
+    ball = obs_field_get(obs_field_world_field(), i);
+  float at[3] = {0};
+  if (ball)
+    obs_edit_where(ball, at);
+  expect(mass_at(at[0], at[1], at[2]) < 0.0f, "where it hit there is more world now", mass_at(at[0], at[1], at[2]));
+
+  /* Under one's own feet: down, and down again. */
+  stand_on(-1392.0f, -16.0f, -90.0f, -88.0f);
+  const float high = feet_y();
+  for (int i = 0; i < 260; ++i)
+    step((ObsMuseumInput){.dig = true});
+  run(60);
+  const float deep = feet_y();
+  expect(high - deep > 3.0f && high - deep < 60.0f, "one can dig oneself in", high - deep);
+  const int dug = obs_field_world_edits();
+  if (obs_headless_render_frame(draw_it, NULL) && obs_headless_render_frame(draw_it, NULL)) {
+    ObsFieldGpuFaults f;
+    expect(obs_field_gpu_check(&context, &f) && !f.foreign && !f.astray && !f.missing, "every brick is where it belongs", f.foreign + f.astray + f.missing);
+  }
+  for (int i = 0; i < 600; ++i)
+    step((ObsMuseumInput){.rewind = true});
+  expect(obs_field_world_edits() == before && dug > before + 5, "and take all of it back", obs_field_world_edits() - before);
+  run(60);
+
+  /* The tunnel opens, and closes behind. */
+  stand_on(-1392.0f, -16.0f, -90.0f, -20.0f);
+  obs_field_world_hold(OBS_HAND_TUNNEL);
+  float p[3];
+  for (int k = 0; k < 3; ++k)
+    p[k] = camera.position[k] + 14.0f * camera.front[k];
+  const float solid = mass_at(p[0], p[1], p[2]);
+  click();
+  run(90);
+  const float open = mass_at(p[0], p[1], p[2]);
+  expect(solid < 0.0f && open > 0.5f, "a tunnel opens through the hill", open);
+  run(840);
+  expect(fabsf(mass_at(p[0], p[1], p[2]) - solid) < 0.01f, "and is gone again", mass_at(p[0], p[1], p[2]));
+
+  /* Whoever is in one is neither shut in the stone nor let fall through it. */
+  stand_on(-1392.0f, -16.0f, -90.0f, -20.0f);
+  run(30);
+  float least = INFINITY, lowest = INFINITY;
+  const float high_up = camera.position[1];
+  for (int shot = 0; shot < 6; ++shot) { /* one after the other, deeper each time, while running */
+    click();
+    for (int i = 0; i < 150; ++i) {
+      step((ObsMuseumInput){.move = {0, 1}, .sprint = true});
+      least = fminf(least, mass_at(camera.position[0], camera.position[1] - 0.6f, camera.position[2]));
+      lowest = fminf(lowest, camera.position[1]);
+    }
+  }
+  expect(least > 0.05f, "running through one tunnel after another one stays out of the stone", least);
+  expect(lowest > high_up - 90.0f, "and does not fall out of the world", high_up - lowest);
+  run(60 * 20);
+  expect(mass_at(camera.position[0], camera.position[1] - 0.6f, camera.position[2]) > 0.05f, "nor does it close on whoever waits in it", mass_at(camera.position[0], camera.position[1] - 0.6f, camera.position[2]));
+
+  /* Cubes fall, rest and grow in. */
+  obs_field_world_hold(OBS_HAND_CUBE);
+  click();
+  run(60 * 15);
+  expect(obs_field_world_edits() == before + 1, "a cube becomes part of the ground", obs_field_world_edits() - before);
+  step((ObsMuseumInput){.rewind = true});
+  run(5);
+
+  /* The editor finds them where they are seen: a shape set down, and a hollow in the hill. */
+  stand_on(-1392.0f, -16.0f, -90.0f, 0.0f);
+  run(3);
+  if (obs_headless_render_frame(draw_it, NULL)) {
+    const float in[3] = {camera.position[0], camera.position[1] + 8.0f, camera.position[2]};
+    const int32_t ring = obs_sdf_world_add("Test ring", SDF_TYPE_RING, SDF_OP_SMOOTH_UNION, in, NULL, (float[]){1.2f, 0.3f, 0, 0}, (float[]){1, 0, 0}, 0.2f, 0.5f);
+    run(3);
+    float far = 0;
+    int found = obs_world_shape_under((float[]){in[0] + 1.2f, in[1] + 5.0f, in[2]}, (float[]){0, -1, 0}, 50.0f, &far);
+    expect(ring >= 0 && found == ring && fabsf(far - 4.7f) < 0.05f, "a ray finds the shape it meets", far);
+    found = obs_world_shape_under((float[]){in[0], in[1] + 5.0f, in[2]}, (float[]){0, -1, 0}, 50.0f, &far);
+    expect(found >= 0 && found != ring, "and through its middle what lies below", found);
+    float out[4], half[3];
+    obs_world_shape_stretch(SDF_TYPE_RING, scene->sdfs[ring].size, (float[]){2, 1, 1}, out);
+    expect(out[0] == 2.4f && out[1] == 0.3f, "a ring pulled wide keeps its thickness", out[0]);
+    memcpy(scene->sdfs[ring].size, out, sizeof(out));
+    expect(obs_world_shape_extent(&scene->sdfs[ring], half) && fabsf(half[0] - 2.7f) < 1e-4f, "and fills more", half[0]);
+    run(3);
+    found = obs_world_shape_under((float[]){in[0] + 2.4f, in[1] + 5.0f, in[2]}, (float[]){0, -1, 0}, 50.0f, &far);
+    expect(found == ring, "where it is now", found);
+    int hall = 0;
+    while (hall < (int)scene->sdf_count && !(scene->sdfs[hall].world && scene->sdfs[hall].operation == SDF_OP_SMOOTH_SUBTRACT && scene->sdfs[hall].type == SDF_TYPE_SPHERE && scene->sdfs[hall].size[0] > 6.0f))
+      ++hall;
+    float where[3];
+    if (hall < (int)scene->sdf_count) {
+      const ObsEdit e = *obs_field_get(obs_field_world_field(), (uint32_t)hall);
+      obs_edit_where(&e, where);
+      int walls = 0;
+      for (int i = 0; i < 24; ++i) {
+        const float a = 0.2618f * (float)i;
+        walls += obs_world_shape_under(where, (float[]){cosf(a), 0, sinf(a)}, 20.0f, &far) == hall;
+      }
+      expect(walls > 4, "a wall belongs to what cut it", walls);
+    }
+    scene->sdfs[ring].world = 0;
+    scene->sdfs[ring].size[0] = 0.001f;
+    run(3);
+  }
+
+  /* The scene's own shapes are the world. */
+  for (uint32_t i = 0; i < scene->sdf_count; ++i)
+    if (scene->sdfs[i].world && scene->sdfs[i].type == SDF_TYPE_BOX && scene->sdfs[i].color[2] > 0.6f && scene->sdfs[i].color[1] < 0.2f) {
+      float where[3];
+      const ObsEdit e = *obs_field_get(obs_field_world_field(), i);
+      obs_edit_where(&e, where);
+      const float was = scene->sdfs[i].size[0];
+      const float inside = mass_at(where[0], where[1] + 2.0f, where[2]);
+      scene->sdfs[i].size[0] = scene->sdfs[i].size[1] = scene->sdfs[i].size[2] = 0.4f;
+      run(3);
+      expect(inside < 0.0f && mass_at(where[0], where[1] + 2.0f, where[2]) > 0.0f, "what the editor changes, changes there", inside);
+      scene->sdfs[i].size[0] = scene->sdfs[i].size[1] = scene->sdfs[i].size[2] = was;
+      run(3);
+      break;
+    }
+  stand(-1400.0f, door + 1.0f, -3.0f, 90.0f, 0.0f);
+  run(30);
+  walk(260, false);
+  expect(obs_world_at(camera.position) == OBS_WORLD_MUSEUM, "and the corridor leads home", camera.position[0]);
+}
+
+/// Behind the picture
+
+static void sight(void) {
+  stand(0.5f, 1.0f, -4.0f, -90.0f, 0.0f);
+  run(30);
+  const float at[2] = {camera.position[0], camera.position[2]}, yaw = camera.yaw;
+  const int heard = obs_sight_answers();
+  for (int v = OBS_DEBUG_NONE + 1; v < OBS_DEBUG_COUNT; ++v) {
+    step((ObsMuseumInput){.view = obs_debug_view_info((ObsDebugView)v)->key});
+    expect(obs_debug_view_current() == (ObsDebugView)v, obs_debug_view_info((ObsDebugView)v)->name, v);
+    run(20);
+  }
+  run(120);
+  expect(obs_debug_view_presence() > 0.95f, "the last one comes in whole", obs_debug_view_presence());
+  expect(obs_sight_answers() > heard, "and can be heard", obs_sight_answers() - heard);
+  step((ObsMuseumInput){.view = obs_debug_view_info(obs_debug_view_current())->key});
+  run(240);
+  expect(obs_debug_view_current() == OBS_DEBUG_NONE && obs_debug_view_presence() < 0.02f, "the same key leaves", obs_debug_view_presence());
+  expect(hypotf(camera.position[0] - at[0], camera.position[2] - at[1]) < 0.02f && fabsf(camera.yaw - yaw) < 0.01f, "nobody has moved", 0);
+  step((ObsMuseumInput){.view = '?'});
+  expect(obs_debug_view_current() == OBS_DEBUG_NONE, "other keys mean nothing", 0);
+
+  /* The glass is taken by its name, follows, stays, and is closed. */
+  expect(!obs_glass_shown() && !obs_glass_contains(80, 45), "no glass until it is asked for", 0);
+  obs_glass_open(0);
+  run(90);
+  float low[2] = {1e6f, 1e6f}, high[2] = {-1e6f, -1e6f};
+  const int w = (int)context.drawExtent.width, h = (int)context.drawExtent.height;
+#define SPAN() do { low[0] = low[1] = 1e6f; high[0] = high[1] = -1e6f; \
+    for (int y = -h; y < 2 * h; y += 2) for (int x = -w; x < 2 * w; x += 2) if (obs_glass_contains(x, y)) { \
+      low[0] = fminf(low[0], (float)x); high[0] = fmaxf(high[0], (float)x); low[1] = fminf(low[1], (float)y); high[1] = fmaxf(high[1], (float)y); } } while (0)
+  SPAN();
+  expect(high[0] > low[0] && high[1] > low[1], "it is somewhere", high[0] - low[0]);
+  const float was = low[0], grip[2] = {low[0] + 16.0f, high[1] - 14.0f};
+  step((ObsMuseumInput){.glass = {grip[0], grip[1], false, true}});
+  for (int i = 0; i < 60; ++i)
+    step((ObsMuseumInput){.glass = {grip[0] - (float)i, grip[1], true, true}});
+  step((ObsMuseumInput){.glass = {grip[0] - 60.0f, grip[1], false, true}});
+  run(90);
+  SPAN();
+  expect(was - low[0] > 20.0f, "it goes where it is dragged, up to the edge", was - low[0]);
+  const float rest = low[0];
+  run(60);
+  SPAN();
+  expect(fabsf(low[0] - rest) <= 2.0f, "and stays there", low[0] - rest);
+  expect(obs_glass_page_count() >= 6, "the museum has its map on it", obs_glass_page_count());
+  for (int page = 0; page < obs_glass_page_count(); ++page) {
+    obs_glass_open(page);
+    run(4);
+    expect(obs_headless_render_frame(draw_it, NULL), "every page can be drawn", page);
+  }
+  obs_glass_toggle();
+  run(90);
+  expect(!obs_glass_shown() && !obs_glass_contains(0.5 * (low[0] + high[0]), 0.5 * (low[1] + high[1])), "closed, it is in nobody's way", 0);
+#undef SPAN
+
+  /* What is behind walls is not worked on, and comes back when it is seen. */
+  stand(0.5f, 1.0f, -4.0f, -90.0f, 0.0f);
+  run(5);
+  for (int i = 0; i < 6; ++i)
+    (void)obs_headless_render_frame(draw_it, NULL);
+  const ObsWaterSight walls = obs_water_sight();
+  expect(walls.asked > 0 && walls.hidden > 0, "water behind walls is left alone", walls.hidden);
+  int pool = 0;
+  while (pool < 8 && !obs_water_look(pool))
+    ++pool;
+  expect(pool < 8, "there is a pool", pool);
+}
+
 static const struct { const char *name; void (*play)(void); } PARTS[] = {
+    {"in place", in_place}, /* before anybody has been anywhere */
+    {"lamps", lamps}, /* first: the others go places */
+    {"soft world", soft_world},
+    {"sight", sight},
     {"chess", chess},
     {"bench", bench},
     {"fox", fox},

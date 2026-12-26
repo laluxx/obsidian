@@ -1,10 +1,14 @@
 /// gpu_util — small Vulkan helpers for self-contained render features
 #pragma once
 #include "context.h"
+#include "gpu_profile.h"
 
 /// Public interface
 
 /* All helpers report failure instead of exiting; outputs stay VK_NULL_HANDLE. */
+/* Times what is recorded between endpoint 0 and 1. */
+void obs_gpu_stage(VulkanContext *ctx, VkCommandBuffer cmd, ObsGpuProfileStage stage, uint32_t endpoint);
+
 typedef struct {
   VkBuffer buffer;
   VkDeviceMemory memory;
@@ -59,8 +63,11 @@ typedef struct {
   VkPipelineLayout layout;
   bool depth; /* false renders colour only, without a depth attachment */
   bool behind; /* with depth: hidden by what is nearer, but hides nothing */
+  bool mute;   /* depth only: the colour stays as it is */
+  bool again;  /* what is as near as the depth so far still counts */
   bool blend; /* source alpha over destination */
   bool add;   /* source plus destination */
+  bool coarse; /* may be lit once for several pixels */
   bool lines; /* triangles as their edges */
   VkFormat color;                /* 0 is the scene format */
   VkSampleCountFlagBits samples; /* 0 is the scene sample count */

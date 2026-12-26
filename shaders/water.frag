@@ -97,12 +97,10 @@ float fresnel(float c, float eta) { // unpolarised, exact; eta = n through / n f
 
 // Follows a ray through what the screen shows. a = 1 when it met something.
 vec4 screenTrace(vec3 from, vec3 dir, float reach) {
-    // From below every ripple turns the ray; there the noise would only sparkle.
-    float noise = pc.below > 0.5 ? 0.5 : shadowNoise(gl_FragCoord.xy);
     float before = 0.0;
     const int STEPS = 36;
     for (int i = 0; i < STEPS; i++) {
-        float a = (float(i) + 0.35 + noise * 0.65) / float(STEPS);
+        float a = (float(i) + 0.68) / float(STEPS);
         float t = reach * a * a;
         vec3  s = project(from + dir * t);
         if (s.z < 0.05 || !insideView(s.xy)) return vec4(0.0);
@@ -131,7 +129,7 @@ vec3 skyIn(vec3 p, vec3 dir, float rough) {
     SkyAmbient sky = skyAmbient(p, vec3(0.0, 1.0, 0.0), vec3(0.0, 1.0, 0.0), dir);
     vec3 seen = e * lighting.ambientIntensity * (1.0 - lighting.skyShade.rgb);
     if (lighting.skyShade.w > 0.0)
-        seen = mix(seen, dreamSky(dir, toSun(), rough < 0.08 ? 1.0 : 0.0), lighting.skyShade.w);
+        seen = mix(seen, dreamSky(dir, toSun(), rough < 0.08 ? 1.0 : 0.0), dreamPart());
     return seen * sky.specular + sky.bounce * (1.0 - sky.specular) * lighting.ambientIntensity * (1.0 - lighting.skyShade.rgb);
 }
 
@@ -285,18 +283,24 @@ void main() {
                        cloudy(inFlat * 4.3 - pc.time * vec2(0.21, 0.17)) * 0.6;
         float cloud = 1.0 - exp(-(1.9 * air + 0.55 * min(foam, 1.0)) * billow * billow * (SEA ? 0.8 : 1.5));
         vec3  within = sky * 0.75 + sun * 0.22 * max(L.y, 0.0) + lamps * 0.8;
-        light = mix(light, (pc.body.scatter.rgb * 2.4 + vec3(0.26, 0.34, 0.35)) * within, cloud * (1.0 - 0.7 * F) * 0.9);
+        vec3  hue = huesOf(through), bare = light;
+        float grey = dot(pc.body.scatter.rgb, vec3(0.33)) * 2.4 + 0.30;
+        light = mix(light, (pc.body.scatter.rgb * 1.6 + hue * grey) * within, cloud * (1.0 - 0.7 * F) * 0.8);
         // On top it floats as bubbles do: thick rafts are white, thin ones a veil.
         float thick = foamCarried(inFlat, foam, away);
         if (thick > 0.001) {
             vec2  lean = normalize(L.xz + vec2(1e-3, 0.0)) * (0.012 + 0.002 * away);
             float next = foamCarried(inFlat + lean, foam, away);
             float slant = clamp((thick - next) / length(lean) * 0.05, -0.8, 0.8); // towards the sun or away
-            float hide = 1.0 - exp(-thick * 9.0);
+            // Many walls scatter all colours alike; one or two still show the water.
+            float walls = 1.0 - exp(-thick * 3.2), hide = 1.0 - exp(-thick * 6.0);
+            vec3  tint = mix(hue * 0.72, mix(hue, vec3(1.0), 0.62) * 0.86, walls);
             float open_ = mix(0.62, 1.12, smoothstep(0.05, 0.70, thick)); // pits see less sky
             vec3  lit = (sky * 1.25 + lamps * 1.6) * open_ * (1.0 + 0.25 * slant) +
                         sun * 0.318 * clamp(0.25 + 0.75 * max(dot(up, L), 0.0) + 0.55 * slant, 0.0, 1.2);
-            light = mix(light, vec3(0.90, 0.93, 0.95) * lit, hide * (below ? 0.35 : 0.93));
+            // Wet films mirror the room, and let through what glows beneath.
+            vec3  raft = tint * lit + bare * 0.30 * (1.0 - walls) + mirrored * F * 0.6 + glint * 0.12;
+            light = mix(light, raft, hide * (below ? 0.35 : mix(0.55, 0.88, walls)));
         }
     }
     // Where it touches something it climbs a little, and catches the sky.

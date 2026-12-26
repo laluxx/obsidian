@@ -3,6 +3,7 @@
 #include "editor_frames.h"
 #include "gltf_async.h"
 #include "gltf_loader.h"
+#include "model_drop.h"
 #include "obj.h"
 #include "repl_panel.h"
 
@@ -147,12 +148,14 @@ void editor_async_gltf_poll(void) {
       }
     }
     if (status == OBS_GLTF_ASYNC_PUBLISHED) {
+      load->ticket = 0; /* whoever waited for it may ask for the next one */
       ObsSceneBuffer *preview_buffer = obs_scene_buffer_for_scene(load->target);
       const bool is_preview =
           preview_buffer && obs_scene_buffer_asset_state(preview_buffer) ==
                                 OBS_SCENE_ASSET_LOADING;
       const bool is_duplicate = ed_pending_duplicate.active &&
                                 ed_pending_duplicate.target == load->target;
+      bool placed = false;
       if (load->target->gltf_instance_count > 0) {
         GLTFInstance *instance =
             &load->target
@@ -160,9 +163,11 @@ void editor_async_gltf_poll(void) {
         free(instance->source_path);
         instance->source_path =
             load->source_path ? strdup(load->source_path) : NULL;
-        if (!is_preview && !is_duplicate && scene == load->target &&
-            instance->mesh_count > 0)
-          inspector_select_mesh((int)instance->mesh_start_index);
+        const int first = instance->mesh_count > 0 ? (int)instance->mesh_start_index : -1;
+        placed = !is_preview && !is_duplicate && model_drop_arrived(load->target, first);
+        if (!placed && !is_preview && !is_duplicate && scene == load->target &&
+            first >= 0)
+          (void)hierarchy_select_gltf(instance);
         if (is_preview && instance->mesh_count > 0)
           obs_scene_buffer_store_selection(
               preview_buffer, (int)instance->mesh_start_index, -1, -1);
@@ -176,10 +181,9 @@ void editor_async_gltf_poll(void) {
           message(MSG_SUCCESS, "Duplicate ready; position and confirm");
         else
           message(MSG_ERROR, "Could not duplicate selected glTF object");
-      } else {
-        message(MSG_SUCCESS, "glTF loaded asynchronously");
+      } else if (!placed) {
+        message(MSG_SUCCESS, "Model loaded");
       }
-      load->ticket = 0;
     } else if (status == OBS_GLTF_ASYNC_NEEDS_COOK) {
       ObsSceneBuffer *preview_buffer = obs_scene_buffer_for_scene(load->target);
       if (preview_buffer && obs_scene_buffer_asset_state(preview_buffer) ==
@@ -198,6 +202,7 @@ void editor_async_gltf_poll(void) {
               : obs_gltf_plan_error_name(load->owner.source_plan_error);
       (void)obs_repl_panel_show_diagnostic(load->source_path, reason);
       load->ticket = 0;
+      (void)model_drop_arrived(load->target, -1);
     } else if (status == OBS_GLTF_ASYNC_FAILED ||
                status == OBS_GLTF_ASYNC_CANCELLED ||
                status == OBS_GLTF_ASYNC_QUARANTINED) {
@@ -209,7 +214,8 @@ void editor_async_gltf_poll(void) {
       if (ed_pending_duplicate.active &&
           ed_pending_duplicate.target == load->target)
         editor_duplicate_snapshot_clear(&ed_pending_duplicate);
-      message(MSG_ERROR, "Asynchronous glTF load failed");
+      message(MSG_ERROR, "That model could not be loaded");
+      load->ticket = 0;
       if (status != OBS_GLTF_ASYNC_CANCELLED) {
         const char *reason =
             load->owner.source_plan_error == OBS_GLTF_PLAN_OK
@@ -218,7 +224,7 @@ void editor_async_gltf_poll(void) {
                 : obs_gltf_plan_error_name(load->owner.source_plan_error);
         (void)obs_repl_panel_show_diagnostic(load->source_path, reason);
       }
-      load->ticket = 0;
+      (void)model_drop_arrived(load->target, -1);
     }
   }
 }
@@ -234,20 +240,24 @@ void editor_async_obj_poll(void) {
       continue;
     }
     ObsSceneBuffer *buffer = obs_scene_buffer_for_scene(load->target);
+    Scene *target = load->target;
+    bool preview = false;
     if (status == OBS_OBJ_ASYNC_PUBLISHED) {
       if (buffer &&
           obs_scene_buffer_asset_state(buffer) == OBS_SCENE_ASSET_LOADING) {
+        preview = true;
         obs_scene_buffer_set_asset_state(buffer, OBS_SCENE_ASSET_READY);
         obs_scene_buffer_store_selection(buffer, mesh_index, -1, -1);
         if (scene == load->target)
           inspector_select_mesh(mesh_index);
       }
-      message(MSG_SUCCESS, "OBJ loaded asynchronously");
+
     } else {
       if (buffer &&
           obs_scene_buffer_asset_state(buffer) == OBS_SCENE_ASSET_LOADING)
         obs_scene_buffer_set_asset_state(buffer, OBS_SCENE_ASSET_FAILED);
-      message(MSG_ERROR, "Asynchronous OBJ load failed");
+      mesh_index = -1;
+      message(MSG_ERROR, "That model could not be loaded");
       (void)obs_repl_panel_show_diagnostic(
           obs_scene_buffer_path(buffer),
           "OBJ staging or publication failed; the scene was not updated.");
@@ -255,5 +265,12 @@ void editor_async_obj_poll(void) {
     *link = load->next;
     obs_obj_async_destroy(load->owner);
     free(load);
+    /* Last: the next one may be asked for in there, at the head of the list. */
+    if (!preview && !model_drop_arrived(target, mesh_index) && mesh_index >= 0) {
+      if (scene == target)
+        inspector_select_mesh(mesh_index);
+      message(MSG_SUCCESS, "Model loaded");
+    }
+    return; /* the list may have changed; the others are asked in the next frame */
   }
 }

@@ -1,0 +1,4 @@
+#version 460
+/// What is occupied in a brick, for the fragments to march through
+#extension GL_GOOGLE_include_directive : require
+#include "field_box.glsl"

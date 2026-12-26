@@ -50,7 +50,7 @@ typedef struct {
     vec4 size, color;
     vec3 emissive;
     float metallic, roughness, emissiveStrength, smoothness;
-    int type, operation, _pad1;
+    int type, operation, octaves, world;
 } SdfPrimitive;
 typedef struct { int32_t sdf_index; } SceneNode;
 typedef struct {

@@ -541,7 +541,17 @@ static bool sane(const float *x) {
 static struct { float a1, a2, b, y1, y2, x1, x2, level; } s_bands[OBS_SPATIAL_BANDS];
 static uint32_t s_heard[OBS_SPATIAL_BANDS]; /* atomic, as bits of a float */
 
+#define TAP 16384u
+static float s_tap[TAP]; /* one writer; readers stay well behind it */
+static uint64_t s_tapped;
+
 static void measure(const float *stereo) {
+    const uint64_t at = __atomic_load_n(&s_tapped, __ATOMIC_RELAXED);
+    for (uint32_t k = 0; k < BLOCK; ++k) {
+        const float x = 0.5f * (stereo[2 * k] + stereo[2 * k + 1]);
+        __atomic_store(&s_tap[(at + k) % TAP], &x, __ATOMIC_RELAXED);
+    }
+    __atomic_store_n(&s_tapped, at + BLOCK, __ATOMIC_RELEASE);
     if (s_bands[0].b == 0.0f)
         for (int i = 0; i < OBS_SPATIAL_BANDS; ++i) {
             const float hz = 40.0f * powf(300.0f, (float)i / (OBS_SPATIAL_BANDS - 1));
@@ -571,6 +581,16 @@ void obs_spatial_bands(float levels[OBS_SPATIAL_BANDS]) {
         union { uint32_t u; float f; } v = {__atomic_load_n(&s_heard[i], __ATOMIC_RELAXED)};
         levels[i] = v.f;
     }
+}
+
+uint32_t obs_spatial_heard(uint64_t *cursor, float *mono, uint32_t most) {
+    const uint64_t end = __atomic_load_n(&s_tapped, __ATOMIC_ACQUIRE);
+    if (*cursor > end || end - *cursor > TAP / 2)
+        *cursor = end > TAP / 2 ? end - TAP / 2 : 0;
+    uint32_t n = 0;
+    for (; n < most && *cursor < end; ++n, ++*cursor)
+        __atomic_load(&s_tap[*cursor % TAP], &mono[n], __ATOMIC_RELAXED);
+    return n;
 }
 
 static void render_block(float *stereo) {

@@ -1,4 +1,5 @@
 /// gpu_util — small Vulkan helpers for self-contained render features
+#include "shading_rate.h"
 #include "gpu_util.h"
 #include "post.h"
 #include "vulkan_setup.h"
@@ -39,6 +40,7 @@ static bool create_buffer(VulkanContext *ctx, VkDeviceSize size, bool host,
       .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+               VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
                VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT};
   if (vkCreateBuffer(ctx->device, &info, NULL, &out->buffer) != VK_SUCCESS)
     return false;
@@ -317,7 +319,7 @@ VkPipeline obs_gpu_pipeline_create(VulkanContext *ctx,
       .dstColorBlendFactor = desc->add ? VK_BLEND_FACTOR_ONE
                                        : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
       .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
-      .colorWriteMask = 0xF};
+      .colorWriteMask = desc->mute ? 0 : 0xF};
   const VkPipelineColorBlendStateCreateInfo blend = {
       .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
       .attachmentCount = 1,
@@ -326,7 +328,7 @@ VkPipeline obs_gpu_pipeline_create(VulkanContext *ctx,
       .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
       .depthTestEnable = desc->depth,
       .depthWriteEnable = desc->depth && !desc->behind,
-      .depthCompareOp = VK_COMPARE_OP_LESS};
+      .depthCompareOp = desc->again ? VK_COMPARE_OP_LESS_OR_EQUAL : VK_COMPARE_OP_LESS};
   const VkDynamicState states[] = {VK_DYNAMIC_STATE_VIEWPORT,
                                    VK_DYNAMIC_STATE_SCISSOR};
   const VkPipelineDynamicStateCreateInfo dynamic = {
@@ -342,7 +344,8 @@ VkPipeline obs_gpu_pipeline_create(VulkanContext *ctx,
           desc->depth ? ctx->primary->depthFormat : VK_FORMAT_UNDEFINED};
   const VkGraphicsPipelineCreateInfo info = {
       .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
-      .pNext = &rendering,
+      .pNext = desc->coarse ? obs_shading_rate_state(ctx, &rendering) : &rendering,
+      .flags = desc->depth ? obs_shading_rate_flags(ctx) : 0,
       .stageCount = desc->stage_count,
       .pStages = desc->stages,
       .pVertexInputState = &vertices,

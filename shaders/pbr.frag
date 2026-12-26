@@ -129,7 +129,7 @@ layout(location = 0) out vec4 outColor;
 /// Main
 /// Shader entry
 void main() {
-    MeshData m = pc.meshData.meshes[inMeshIndex];
+    MeshData m = pc.meshData.meshes[inMeshIndex & 0xffff];
 
     if (m.isVisible == 0) {
         discard;
@@ -146,7 +146,7 @@ void main() {
     if (m.alphaMode == 1 && baseColor.a < m.alphaCutoff) discard;
 #ifdef OBS_PICK
     if (m.alphaMode == 2 && baseColor.a < 0.02) discard;
-    outPick = uvec2(uint(inMeshIndex + 1) | (m.isWireframe != 0 ? 0x40000000u : 0u),
+    outPick = uvec2(uint((inMeshIndex & 0xffff) + 1) | (m.isWireframe != 0 ? 0x40000000u : 0u),
                     floatBitsToUint(gl_FragCoord.z));
     return;
 #endif
@@ -254,6 +254,16 @@ void main() {
     s.attenuationColor    = vec3(m.attenuationColorR, m.attenuationColorG, m.attenuationColorB);
     s.attenuationDistance = m.attenuationDistance;
 
+    if (lighting.meshlets != 0.0) { // looking behind it: every cluster as a piece of its own
+        float metres = distance(s.position, ubo.cameraPos.xyz);
+        if (lighting.meshlets > 0.0 ? metres < lighting.meshlets : metres > -lighting.meshlets) {
+            uint  h = uint(inMeshIndex) * 2654435761u + uint(inMeshIndex >> 16) * 40503u;
+            vec3  c = 0.55 + 0.45 * cos(6.2832 * (float(h >> 16) / 65536.0 + vec3(0.0, 0.33, 0.67)));
+            float lit = 0.35 + 0.65 * clamp(dot(N, normalize(vec3(0.4, 0.8, 0.3))), 0.0, 1.0);
+            outColor = vec4(encodeDisplay(c * lit), m.alphaMode == 0 || m.alphaMode == 1 ? 1.0 : 0.5);
+            return;
+        }
+    }
     vec3 color = encodeScene(shadeSurface(s));
 
     // ── Alpha ─────────────────────────────────────────────────────────────────

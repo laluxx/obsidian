@@ -762,7 +762,7 @@ static bool scene_buffer_load_scn(ObsSceneBuffer *buffer, const char *path) {
             primitive.type >= SDF_TYPE_SPHERE &&
             primitive.type <= SDF_TYPE_TERRAIN &&
             primitive.operation >= SDF_OP_UNION &&
-            primitive.operation <= SDF_OP_SMOOTH_SUBTRACT;
+            primitive.operation <= (primitive.world ? SDF_OP_STAIN : SDF_OP_SMOOTH_SUBTRACT);
     if (!valid)
       break;
     name[name_length] = '\0';

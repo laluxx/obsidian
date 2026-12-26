@@ -124,6 +124,7 @@ void text_editor_cleanup(void);
  */
 bool text_editor_open(const char *filepath);
 void text_editor_close(void);
+bool text_editor_again(void); /* what was closed last; false for nothing */
 
 /// Per-frame
 

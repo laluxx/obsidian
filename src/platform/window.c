@@ -287,6 +287,7 @@ void obs_set_playing(bool playing) {
     return;
   if (playing && s_editor_enabled) { /* nothing half done stays behind */
     (void)editor_transform_finish(false);
+    gizmo_cancel();
     (void)editor_cancel_sdf_property_gesture();
     vertico_quit();
     add_menu_close();
@@ -1453,11 +1454,12 @@ void beginFrame() {
   if (obs_editor_enabled()) {
     profile_start = s_frame_profile_enabled ? obs_profile_now_ns() : 0;
     editor_update();
+    /* Under the panels, which are drawn after it. */
+    gizmo_render(editor.inspector.selected_mesh_index);
     /* glTF/OBJ preview frames are still editor frames: their panels, modeline,
      * transient UI and global editor commands remain usable. */
     editor_render();
     add_menu_render();
-    gizmo_render(editor.inspector.selected_mesh_index);
     wall_text_render();
     if (s_frame_profile_enabled)
       s_last_frame_profile.editor_ns = obs_profile_now_ns() - profile_start;
@@ -1624,10 +1626,19 @@ void process_editor_movement(Camera *cam, float deltaTime) {
     glm_vec3_lerp(zoom_start_pos, zoom_target_pos, ease_t, cam->position);
   }
 
-  if (!getMouseButton(MOUSE_BUTTON_RIGHT))
+  /* Touched once while flying, Ctrl makes this flight a fast one. */
+  static bool fast;
+  static float pace = 1.0f;
+  if (!getMouseButton(MOUSE_BUTTON_RIGHT)) {
+    fast = false;
+    pace = 1.0f;
     return;
+  }
+  fast |= isKeyDown(KEY_LEFT_CONTROL) || isKeyDown(KEY_RIGHT_CONTROL);
+  pace += ((fast ? 5.0f : 1.0f) - pace) * (1.0f - expf(-9.0f * deltaTime));
 
-  float speed = 5.0f * deltaTime;
+  /* 3 is what the setting starts with. */
+  const float speed = 5.0f / 3.0f * cam->movement_speed * pace * deltaTime;
 
   vec3 forward, right;
 

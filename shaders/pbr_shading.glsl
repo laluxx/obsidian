@@ -102,7 +102,7 @@ vec3 skyDiffuse(vec3 n) {
     vec3 e = texture(irradianceMap, vec3(n.x, -n.y, n.z)).rgb; // Y flipped as Vulkan wants it
 #ifdef DREAM_WORLD
     if (lighting.skyShade.w > 0.0)
-        e = mix(e, dreamGlow(n, normalize(-lighting.sun.direction.xyz)), lighting.skyShade.w);
+        e = mix(e, dreamGlow(n, normalize(-lighting.sun.direction.xyz)), dreamPart());
 #endif
     return e;
 }
@@ -111,8 +111,8 @@ vec3 skyAlong(vec3 r, float roughness) {
 #ifdef DREAM_WORLD
     if (lighting.skyShade.w > 0.0) {
         vec3 L = normalize(-lighting.sun.direction.xyz);
-        vec3 d = roughness < 0.45 ? mix(dreamSky(r, L, 0.0), dreamGlow(r, L), max(roughness / 0.45, r.y < 0.0 ? 1.0 : 0.0)) : dreamGlow(r, L);
-        e = mix(e, d, lighting.skyShade.w);
+        vec3 d = roughness < 0.45 ? mix(dreamSky(r, L, 0.0), dreamGlow(r, L), max(roughness / 0.45, 1.0 - smoothstep(0.0, 0.15, r.y))) : dreamGlow(r, L);
+        e = mix(e, d, dreamPart());
     }
 #endif
     return e;
@@ -290,6 +290,9 @@ vec3 shadeSurface(Surface s) {
         vec3 sunL = normalize(-lighting.sun.direction.xyz);
         if (lighting.shadowsEnabled != 0)
             vis = shadowVisibility(s.position, s.Ng, sunL);
+#ifdef ALSO_SHADED // by what no shadow map knows; asked of the surface, as its grain would flicker
+        if (vis > 0.0 && dot(s.Ng, sunL) > 0.0) vis *= ALSO_SHADED(s.position, s.Ng, sunL);
+#endif
 
         vec3 sunColor = lighting.sun.color.rgb * lighting.sun.color.w;
 #if SHADOW_CASCADES > 1
@@ -426,8 +429,8 @@ vec3 shadeSurface(Surface s) {
     {
         localLinear = diffuseLight + specularLight;
 #ifdef DREAM_WORLD
-        if (lighting.skyShade.w > 0.0)
-            localLinear = mix(localLinear, brushed(s, V, vis, localLinear), lighting.skyShade.w);
+        if (lighting.skyShade.w > 0.0 && !softWorld())
+            localLinear = mix(localLinear, brushed(s, V, vis, localLinear), dreamPart());
 #endif
         localLinear += emissive;
     }

@@ -35,7 +35,7 @@
 #define DEEP 0.46f
 /* The house around the corridors, which open at z = 7. */
 #define HOUSE_WEST 13.1f
-#define HOUSE_EAST 22.9f
+#define HOUSE_EAST 25.3f
 #define HOUSE_NORTH 0.2f
 #define HOUSE_SOUTH 6.75f
 #define HOUSE_TALL 3.5f
@@ -76,7 +76,8 @@ typedef struct { size_t mesh; float at[3]; float shown; } Piece;
 static struct {
   bool built, found[OBS_TOUR_PLACES];
   int lamps[OBS_TOUR_PLACES], posts[OBS_TOUR_PLACES]; /* switches; buttons */
-  size_t globes[OBS_TOUR_PLACES];
+  size_t globes[OBS_TOUR_PLACES], numbers[OBS_TOUR_PLACES];
+  float lit[OBS_TOUR_PLACES]; /* as the globes and numbers show it */
   int sconces[SCONCES];
   float washes[SCONCES][3]; /* where their light comes from */
   size_t bars[SCONCES];
@@ -99,6 +100,7 @@ const ObsTourPlace *obs_tour_place(int number) {
   return number >= 1 && number <= OBS_TOUR_PLACES ? &PLACES[number - 1] : NULL;
 }
 bool obs_tour_found(int number) { return obs_tour_place(number) && tour.found[number - 1]; }
+float obs_tour_lamp(int number) { return obs_tour_place(number) ? obs_light_level(tour.lamps[number - 1]) : 0.0f; }
 int obs_tour_count(void) {
   int n = 0;
   for (int i = 0; i < OBS_TOUR_PLACES; ++i)
@@ -172,7 +174,7 @@ static void build_basin(void) {
 
 /* One roof over both corridors, so that they are a house and not two sheds. */
 static void build_house(void) {
-  static const float gates[3] = {15.6f, 18.0f, 20.4f}, half = 1.06f, tall = 2.66f;
+  static const float gates[4] = {15.6f, 18.0f, 20.4f, 22.8f}, half = 1.06f, tall = 2.66f;
   const float s = HOUSE_SOUTH, f = s + 0.34f;
 #define WALL(x0, y0, z0, x1, y1, z1) (void)block(x0, y0, z0, x1, y1, z1, PLASTER, 0.9f, OBS_FINISH_PLASTER, OBS_SURFACE_STONE)
   /* Solid up to the corridors: a hollow would be a dark one, and the light on
@@ -180,28 +182,30 @@ static void build_house(void) {
   WALL(HOUSE_WEST, -0.5f, HOUSE_NORTH, gates[0] - half, HOUSE_TALL, s);
   WALL(gates[0] + half, -0.5f, HOUSE_NORTH, gates[1] - half, HOUSE_TALL, s);
   WALL(gates[1] + half, -0.5f, HOUSE_NORTH, gates[2] - half, HOUSE_TALL, s);
-  WALL(gates[2] + half, -0.5f, HOUSE_NORTH, HOUSE_EAST, HOUSE_TALL, s);
+  WALL(gates[2] + half, -0.5f, HOUSE_NORTH, gates[3] - half, HOUSE_TALL, s);
+  WALL(gates[3] + half, -0.5f, HOUSE_NORTH, HOUSE_EAST, HOUSE_TALL, s);
   WALL(HOUSE_WEST, -0.5f, HOUSE_NORTH - 0.3f, HOUSE_EAST, HOUSE_TALL, HOUSE_NORTH);
   WALL(HOUSE_WEST, -0.5f, s, gates[0] - half, HOUSE_TALL, f);
   WALL(gates[0] + half, -0.5f, s, gates[1] - half, HOUSE_TALL, f);
   WALL(gates[1] + half, -0.5f, s, gates[2] - half, HOUSE_TALL, f);
-  WALL(gates[2] + half, -0.5f, s, HOUSE_EAST, HOUSE_TALL, f);
-  for (int i = 0; i < 3; ++i)
+  WALL(gates[2] + half, -0.5f, s, gates[3] - half, HOUSE_TALL, f);
+  WALL(gates[3] + half, -0.5f, s, HOUSE_EAST, HOUSE_TALL, f);
+  for (int i = 0; i < 4; ++i)
     WALL(gates[i] - half, tall, s, gates[i] + half, HOUSE_TALL, f);
   /* The slab reaches over whoever stands in front, on a row of timber. */
   WALL(HOUSE_WEST - 0.5f, HOUSE_TALL, HOUSE_NORTH - 0.7f, HOUSE_EAST + 0.5f, HOUSE_TALL + 0.28f, 9.5f);
 #undef WALL
   for (int side = -1; side <= 1; side += 2)
     for (int i = 0; i < 4; ++i) {
-      const float x = 18.0f + (float)side * (5.0f - 0.42f * (float)i);
+      const float x = 19.2f + (float)side * (6.2f - 0.42f * (float)i);
       (void)block(x - 0.05f, 0.0f, 9.05f, x + 0.05f, HOUSE_TALL, 9.33f, TIMBER, 0.6f, OBS_FINISH_WOOD,
                   OBS_SURFACE_WOOD);
     }
   for (float x = HOUSE_WEST - 0.2f; x < HOUSE_EAST + 0.3f; x += 0.7f)
     (void)trim(x, HOUSE_TALL - 0.16f, f + 0.02f, x + 0.07f, HOUSE_TALL, 9.42f, TIMBER, 0.6f, OBS_FINISH_WOOD);
   /* A band around each gate in the colour of what is behind it. */
-  static const float tint[3][3] = {{0.33f, 0.60f, 0.57f}, {0.95f, 0.66f, 0.30f}, {0.80f, 0.30f, 0.38f}};
-  for (int i = 0; i < 3; ++i) {
+  static const float tint[4][3] = {{0.33f, 0.60f, 0.57f}, {0.95f, 0.66f, 0.30f}, {0.80f, 0.30f, 0.38f}, {0.52f, 0.72f, 0.20f}};
+  for (int i = 0; i < 4; ++i) {
     const float x = gates[i], o = f + 0.012f;
     const size_t band[3] = {trim(x - half - 0.12f, 0, f, x - half, tall + 0.12f, o, tint[i], 0.3f, OBS_FINISH_PLAIN),
                             trim(x + half, 0, f, x + half + 0.12f, tall + 0.12f, o, tint[i], 0.3f, OBS_FINISH_PLAIN),
@@ -232,6 +236,25 @@ const char *obs_tour_hint(const ObsPanelButton *b) {
 
 static float post_x(int i) { return 18.0f + 1.16f * (float)(i - 4); }
 
+/* Smoked glass while it is dark, milk with a flame in it afterwards; the number
+ * below takes the light of its lamp. */
+static void show_post(int i, float level) {
+  tour.lit[i] = level;
+  if (tour.globes[i] < scene->meshes.count) {
+    Mesh *m = &scene->meshes.items[tour.globes[i]];
+    static const float smoke[3] = {0.045f, 0.045f, 0.055f}, milk[3] = {0.93f, 0.90f, 0.84f};
+    for (int a = 0; a < 3; ++a)
+      m->baseColorFactor[a] = smoke[a] + (milk[a] - smoke[a]) * level;
+    m->roughnessFactor = 0.12f + 0.23f * level;
+    markMeshDirty(&context, (uint32_t)tour.globes[i]);
+  }
+  if (tour.numbers[i] < scene->meshes.count) {
+    Mesh *m = &scene->meshes.items[tour.numbers[i]];
+    m->emissiveStrength = 0.12f + 2.6f * level;
+    markMeshDirty(&context, (uint32_t)tour.numbers[i]);
+  }
+}
+
 static void build_posts(void) {
   static float ball[17][2];
   for (int k = 0; k < 17; ++k) {
@@ -254,8 +277,15 @@ static void build_posts(void) {
       glm_mat4_copy(m->model, m->local_transform);
       glow(tour.globes[i], (float[]){1.0f, 0.70f, 0.36f}, 7.0f);
     }
+    /* Dark, and nobody's to switch, until its place is found. */
     tour.lamps[i] = obs_light_add(OBS_LIGHT_BULB, at, 0.16f, tour.globes[i]);
     obs_light_set(tour.lamps[i], false);
+    obs_light_lock(tour.lamps[i], press_post, i);
+    /* Clear of the post, whose sides stand out by half a centimetre. */
+    mat4 face;
+    glm_translate_make(face, (vec3){x, tour.ground + 0.80f, POST_Z + 0.12f + 0.012f});
+    tour.numbers[i] = obs_build_text((const char[]){(char)('1' + i), 0}, face, 0.17f, (float[]){1.0f, 0.74f, 0.40f}, 0.12f);
+    show_post(i, 0.0f);
     tour.posts[i] = obs_panel_count();
     (void)obs_panel_add_target((float[]){x, tour.ground + 0.80f, POST_Z + 0.12f}, 0.17f,
                                &(ObsPanelButton){PLACES[i].name, press_post, lit_post, i});
@@ -343,7 +373,8 @@ void obs_tour_line(void) {
    * what flows, north through music, stars and books, and back to where the
    * other way through the halls ends: the workshop. */
   static const float way[][5] = {
-      {18.0f, 10.0f, 18.0f, 7.9f, 1},    {15.6f, 7.9f, 20.4f, 7.9f, 1},  {15.6f, 7.9f, 15.6f, 6.62f, 1},
+      {18.0f, 10.0f, 18.0f, 7.9f, 1},    {15.6f, 7.9f, 22.8f, 7.9f, 1},  {15.6f, 7.9f, 15.6f, 6.62f, 1},
+      {22.8f, 7.9f, 22.8f, 6.62f, 1},
       {20.4f, 7.9f, 20.4f, 6.62f, 1},     {18.0f, 7.9f, 18.0f, 6.62f, 1},
       {15.6f, 7.9f, 0.5f, 7.9f, 1},   {0.5f, 7.9f, 0.5f, 3.9f, 1},
       {0.5f, 2.4f, 0.5f, 0.2f, 0},       {0.5f, 0.2f, -19.4f, 0.2f, 0},  {-10.2f, 0.2f, -10.2f, 4.4f, 0},
@@ -390,6 +421,7 @@ static void find(int i) {
   static const float notes[OBS_TOUR_PLACES] = {261.6f, 293.7f, 329.6f, 392.0f, 440.0f, 523.3f, 587.3f, 659.3f, 784.0f};
   tour.found[i] = true;
   const int count = obs_tour_count();
+  obs_light_lock(tour.lamps[i], NULL, 0);
   obs_light_set(tour.lamps[i], true);
   obs_museum_sound_swell(notes[count - 1]);
   tour.banner = i + 1;
@@ -469,6 +501,11 @@ void obs_tour_update(const float feet[3], const float eye[3], float dt, ObsTourL
         hypotf(feet[0] - at[0], feet[2] - at[2]) < PLACES[i].reach)
       find(i);
   }
+  for (int i = 0; i < OBS_TOUR_PLACES; ++i) {
+    const float level = obs_light_level(tour.lamps[i]);
+    if (fabsf(level - tour.lit[i]) > 0.004f)
+      show_post(i, level);
+  }
   if (tour.since_all < 0.0f && obs_tour_count() == OBS_TOUR_PLACES)
     tour.since_all = 0.0f;
   run_line(feet, dt);
@@ -488,18 +525,13 @@ void obs_tour_draw(Font *font) {
   if (!tour.built || !font)
     return;
   const float metre = (float)font->height / (float)font->ascent;
-  for (int i = 0; i < OBS_TOUR_PLACES; ++i) {
-    const char number[2] = {(char)('1' + i), 0};
-    const Color ink = tour.found[i] ? (Color){1.0f, 0.74f, 0.36f, 1.0f} : (Color){0.86f, 0.83f, 0.77f, 1.0f};
-    text3D(font, number, (vec3){post_x(i) - 0.045f, tour.ground + 0.72f, POST_Z + 0.125f}, 0.17f * metre, ink);
-  }
   const Color ink = {0.10f, 0.10f, 0.11f, 1.0f};
   text3D(font, "elsewhere", (vec3){17.0f, tour.ground + 2.95f, HOUSE_SOUTH + 0.352f}, 0.40f * metre, ink);
 }
 
 void obs_tour_link(ObsMeshLinks *links) {
   for (int i = 0; i < OBS_TOUR_PLACES; ++i)
-    (void)obs_mesh_links_add(links, scene, &tour.globes[i]);
+    (void)(obs_mesh_links_add(links, scene, &tour.globes[i]) && obs_mesh_links_add(links, scene, &tour.numbers[i]));
   for (int i = 0; i < SCONCES; ++i)
     (void)obs_mesh_links_add(links, scene, &tour.bars[i]);
   for (int i = 0; i < tour.pieces; ++i)

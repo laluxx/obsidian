@@ -513,6 +513,8 @@ static void dispatch_monad_command_with_text(monad_value_t *procedure,
                          : "";
   monad_status_t status = MONAD_OK;
   for (size_t i = 0; spec[i] && status == MONAD_OK; ++i) {
+    if (spec[i] == '\n')
+      continue;
     monad_value_t *value = NULL;
     if (spec[i] == 'p') {
       int64_t prefix =
@@ -547,6 +549,9 @@ static void dispatch_monad_command_with_text(monad_value_t *procedure,
                                          &value, &error);
       }
       ++text_index;
+      /* The rest of the line is the prompt, not more codes. */
+      while (spec[i + 1] && spec[i + 1] != '\n')
+        ++i;
     } else if (spec[i] == 'r') {
       if (!g_text_editor.buf.mark_active) {
         status = MONAD_ERROR_INVALID_ARGUMENT;
@@ -590,8 +595,9 @@ static void dispatch_monad_command_with_text(monad_value_t *procedure,
   --s_command_depth;
   (void)obs_monad_code_leave(&lease);
   if (status != MONAD_OK)
-    fprintf(stderr, "Obsidian Monad command: %s\n",
-            error.message ? error.message : "invocation failed");
+    fprintf(stderr, "Obsidian Monad command %s: %s\n",
+            command_name ? command_name : "",
+            error.message ? error.message : "an argument is missing");
 }
 
 static void dispatch_monad_command(monad_value_t *procedure,

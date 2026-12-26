@@ -12,6 +12,7 @@
 #include "editor_frames.h"
 #include "font.h"
 #include "game_shelf.h"
+#include "debug_view.h"
 #include "museum.h"
 #include "gizmo.h"
 #include "keychords.h"
@@ -1853,10 +1854,20 @@ static bool headless_editor_transform_contract(void) {
     goto cleanup;
   }
   keychord_invoke_binding(grab);
+  if (!editor_transform_active() || !editor_is_grabbing_mesh((int)mesh_index) ||
+      editor_is_grabbing_mesh(cursor_mesh)) {
+    fprintf(stderr, "g did not keep to what is selected\n");
+    ok = false;
+    goto cleanup;
+  }
+  editor_transform_finish(false);
+  inspector_deselect();
+  editor_mouse_move(hover_x, hover_y);
+  keychord_invoke_binding(grab);
   if (!editor_transform_active() || !editor_is_grabbing_mesh(cursor_mesh) ||
-      editor.inspector.selected_mesh_index != (int)mesh_index) {
+      editor.inspector.selected_mesh_index != -1) {
     fprintf(stderr,
-            "Default g did not grab the hovered mesh without selecting it\n");
+            "g did not grab the hovered mesh without selecting it\n");
     ok = false;
     goto cleanup;
   }
@@ -3586,7 +3597,9 @@ static int run_headless_raw(const char *path, const char *eval_source,
           {"global", "2", "editor-edit-edge-select-command", "edge selection"},
           {"global", "3", "editor-edit-face-select-command", "face selection"},
           {"global", "C-c s", "editor-toggle-skybox-command", "skybox toggle"},
-          {"global", "T", "editor-toggle-ibl-command", "IBL toggle"},
+          {"global", "C-c i", "editor-toggle-ibl-command", "IBL toggle"},
+          {"global", "T", "debug-tree-command", "tree of boxes"},
+          {"global", "`", "editor-toggle-glass-command", "glass"},
           {"global", "t", "write-on-wall-command", "write on a wall"},
           {"global", "l", "editor-toggle-shadows-command", "shadow toggle"},
           {"global", "C-t", "editor-toggle-culling-freeze-command",
@@ -3774,7 +3787,7 @@ static int run_headless_raw(const char *path, const char *eval_source,
         const char *label;
       } const render_toggles[] = {
           {"C-c s", &skyboxEnabled, "skybox"},
-          {"T", &iblLightingEnabled, "IBL"},
+          {"C-c i", &iblLightingEnabled, "IBL"},
           {"l", &shadowsEnabled, "shadows"},
           {"C-t", &cullingFrozen, "culling freeze"},
       };
@@ -3827,8 +3840,9 @@ static int run_headless_raw(const char *path, const char *eval_source,
           ready = false;
         }
         if (ready) {
-          keychord_invoke_binding(next);
-          if (add_menu_selection_index() != 1) {
+          for (int32_t i = 1; i < count; ++i)
+            keychord_invoke_binding(next);
+          if (add_menu_selection_index() != count - 1) {
             fprintf(stderr,
                     "Monad Add Menu next exceeded the last candidate\n");
             ready = false;
@@ -4436,6 +4450,8 @@ static bool app_frame(void *data) {
       } else {
         obs_museum_edit_update(delta_time);
       }
+    } else if (!loop->museum && (!frame || obs_editor_frame_is_primary(frame))) {
+      obs_debug_view_step(delta_time);
     }
 
     // 3D GEOMETRY
@@ -4721,6 +4737,7 @@ int main(int argc, char **argv) {
   if (!benchmark_enabled) /* measurements start with everything loaded */
     obs_defer_editor_boot();
   uint64_t init_start = benchmark_enabled ? obs_engine_bench_now_ns() : 0;
+  context.firstSampleCount = 4; /* `render-set-antialiasing` changes it */
   initWindow(museum_mode ? 1600 : WIDTH, museum_mode ? 900 : HEIGHT,
              museum_mode       ? "Obsidian Museum"
              : game_shelf_mode ? "Obsidian Game Shelf"

@@ -153,8 +153,8 @@ for x, way in ((433, -1), (847, 1)):
 for x, a, b, c in [(xs[0], "The baths", "Tiled rooms, half under water,", "and nobody there"), (xs[1], "The museum", "Eight halls, a court and a meadow;", "everything has a button"),
                    (xs[2], "The rose town", "An island with a sky, a sea", "and a grass of its own")]:
     body += [text(x + 4, 384, a, "h"), text(x + 4, 414, b), text(x + 4, 440, c)]
-# after dark: a black hall with lamps over still water, as wide as the other three
-wide, lamps = xs[2] + W - xs[0], []
+# after dark: a black hall with lamps over still water
+wide, lamps = (xs[2] + W - xs[0] - 28) / 2, []
 for row in range(9):
     far = 1.0 / (1.0 + .42 * (8 - row))
     for i in range(-14, 15):
@@ -168,10 +168,50 @@ mid = wide / 2
 dark = (f'<rect width="{wide}" height="220" fill="#08080a"/>' + "".join(lamps) + f'<path d="M{mid - 10} 116h20L{mid + 86} 220H{mid - 86}z" fill="#141210"/>'
         f'<path d="M{mid - 10} 116L{mid - 86} 220M{mid + 10} 116L{mid + 86} 220" stroke="#e2a65c" stroke-width="2"/><circle cx="{mid}" cy="98" r="17" fill="#08080a" stroke="#ffe3b8" stroke-width="2.5"/>')
 body.append(f'  <g transform="translate({xs[0]} 476)"><clipPath id="f3"><rect width="{wide}" height="220" rx="14"/></clipPath><g clip-path="url(#f3)">{dark}</g></g>')
-body += [text(xs[0] + 4, 740, "After dark", "h"), text(xs[0] + 4, 770, "Beams that are strings, gates of colour, two hundred lamps over black water, and a piece of sky")]
-page("worlds", 1280, 804, "Four worlds, three corridors", "The museum in the middle; dark corridors lead to the flooded baths, to the rose town on its island, and to a hall of lamps over black water.",
+# the soft world: one distance field, drawn as the contour of the same smooth minimum the engine uses
+def melt(a, b, k):
+    h = max(k - abs(a - b), 0) / k
+    return min(a, b) - h * h * k / 4
+def soft(x, y):
+    d = 158 + 9 * math.sin(x * .021) + 4 * math.sin(x * .057 + 1) - y         # land
+    d = melt(d, abs(math.hypot(x - 190, y - 150) - 62) - 9, 26)               # a ring
+    d = melt(d, abs(math.hypot(x - 318, y - 158) - 40) - 7, 22)
+    for i in range(7):                                                        # a stalk and its fruit
+        d = melt(d, math.hypot(x - 455 - 7 * math.sin(i * .9), y - 150 + 14 * i) - 13 + i * .8, 16)
+    d = melt(d, math.hypot(x - 460, y - 46) - 19, 10)
+    d = melt(d, math.hypot(x - 90, y - 78) - 22, 14)                          # something thrown
+    return max(d, 26 - math.hypot(x - 386, y - 172))                          # something dug
+def contour(level, step=4):
+    parts = []
+    N = lambda a, b, p, q: (p[0] + (q[0] - p[0]) * (level - a) / (b - a), p[1] + (q[1] - p[1]) * (level - a) / (b - a))
+    grid = {(i, j): -soft(i * step, j * step) for i in range(int(wide / step) + 2) for j in range(int(220 / step) + 2)}
+    for (i, j), a in grid.items():
+        if (i + 1, j + 1) not in grid:
+            continue
+        c = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+        cut = [N(grid[c[k]], grid[c[(k + 1) % 4]], [v * step for v in c[k]], [v * step for v in c[(k + 1) % 4]])
+               for k in range(4) if (grid[c[k]] < level) != (grid[c[(k + 1) % 4]] < level)]
+        for k in range(0, len(cut) - 1, 2):
+            parts.append(f"M{cut[k][0]:.1f} {cut[k][1]:.1f}L{cut[k + 1][0]:.1f} {cut[k + 1][1]:.1f}")
+    return "".join(parts)
+fill = []
+for y in range(0, 220, 4):                                                    # filled in runs, coloured by height
+    x = 0
+    while x < wide:
+        if soft(x, y + 2) < 0:
+            a = x
+            while x < wide and soft(x, y + 2) < 0: x += 2
+            fill.append(f"M{a} {y}h{x - a}v4.4h-{x - a}z")
+        x += 2
+body.append(f'  <g transform="translate({xs[0] + wide + 28} 476)"><clipPath id="f4"><rect width="{wide}" height="220" rx="14"/></clipPath><g clip-path="url(#f4)">'
+            f'<rect width="{wide}" height="220" fill="url(#noon)"/><circle cx="392" cy="70" r="58" fill="#e6b9a4" opacity=".55"/><path d="M340 58q60 -20 108 6M336 78q60 14 112 2" stroke="#b9788a" stroke-width="5" fill="none" opacity=".4"/>'
+            f'<path d="{"".join(fill)}" fill="url(#clay)"/>' + "".join(f'<path d="{contour(q)}" fill="none" stroke="#fff3dc" stroke-width="{w}" opacity="{o}"/>' for q, w, o in ((0, 2.6, .95), (9, 1.2, .5), (18, 1.2, .34), (27, 1.2, .22))) + '</g></g>')
+right = xs[0] + wide + 28
+body += [text(xs[0] + 4, 740, "After dark", "h"), text(xs[0] + 4, 770, "Beams that are strings, and two hundred lamps"),
+         text(right + 4, 740, "The soft world", "h"), text(right + 4, 770, "One shape, all of it: what you throw becomes ground")]
+page("worlds", 1280, 804, "Five worlds, four corridors", "The museum in the middle; dark corridors lead to the flooded baths, to the rose town on its island, to a hall of lamps over black water, and to a world made of one soft shape.",
      "\n".join(body), ".gol { animation: l 2.4s ease-in-out infinite; } .gor { animation: r 2.4s ease-in-out infinite; } @keyframes l { 50% { transform: translateX(-4px) } } @keyframes r { 50% { transform: translateX(4px) } }",
-     '<linearGradient id="dusk" x2="0" y2="1"><stop offset="0" stop-color="#6f76b0"/><stop offset=".42" stop-color="#b987ae"/><stop offset=".72" stop-color="#eeb09b"/></linearGradient>')
+     '<linearGradient id="noon" x2="0" y2="1"><stop offset="0" stop-color="#4d6a83"/><stop offset="1" stop-color="#d9a98a"/></linearGradient><linearGradient id="clay" gradientUnits="userSpaceOnUse" x1="0" y1="30" x2="0" y2="215"><stop offset="0" stop-color="#e8b23c"/><stop offset=".45" stop-color="#d9566f"/><stop offset=".75" stop-color="#c87a3c"/><stop offset="1" stop-color="#7d4522"/></linearGradient><linearGradient id="dusk" x2="0" y2="1"><stop offset="0" stop-color="#6f76b0"/><stop offset=".42" stop-color="#b987ae"/><stop offset=".72" stop-color="#eeb09b"/></linearGradient>')
 
 # ---- water, cut open
 H, LEVEL, FLOOR, L, R = 600, 212, 472, 40, 846

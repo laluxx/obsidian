@@ -92,7 +92,7 @@ void main() {
     vec3  R = reflect(-V, N);
     SkyAmbient a = skyAmbient(inPos, N, N, R);
     vec3  seen = textureLod(prefilterMap, vec3(R.x, -R.y, R.z), 0.15 * most).rgb;
-    if (lighting.skyShade.w > 0.0) seen = mix(seen, dreamSky(R, L, 0.0), lighting.skyShade.w);
+    if (lighting.skyShade.w > 0.0) seen = mix(seen, dreamSky(R, L, 0.0), dreamPart());
     vec3  mirrored = (seen * a.specular +
                       a.bounce * (1.0 - a.specular)) * lighting.ambientIntensity * (1.0 - lighting.skyShade.rgb);
     vec3  light = mix(behind * vec3(0.90, 0.95, 0.95), mirrored, F);
@@ -105,7 +105,7 @@ void main() {
     float front = abs(dot(N, L)), through = 0.35 + 0.65 * pow(max(dot(-V, L), 0.0), 3.0);
     float pit = mix(0.50, 1.15, smoothstep(0.15, 0.62, s.y)); // between ropes it is darker
     vec3  lamps = lampLight(inPos);
-    vec3  white = vec3(0.88, 0.94, 0.96) * pit *
+    vec3  white = mix(huesOf(behind), vec3(1.0), 0.45) * 0.90 * pit *
                   (sky * 1.10 + a.bounce * 0.55 + lamps * 1.6 + sun * mix(through, front, 0.6) * 0.32);
     light = mix(light, white, air);
     float glint = pow(max(dot(N, normalize(V + L)), 0.0), 180.0) * 12.0;

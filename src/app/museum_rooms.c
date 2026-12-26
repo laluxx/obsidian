@@ -28,6 +28,8 @@ static const ObsRoom ROOMS[] = {
     {"Colour, and nothing else", "Red and green make yellow. Nobody believes it at first", 1373.5f, 1388.7f, -47.6f, -34.8f, -0.5f, 5.5f, OBS_AMBIENCE_COLOR},
     {"A piece of sky", "Sit down and look up. The walls change; the sky only seems to", 1411.3f, 1423.0f, -46.6f, -35.8f, -0.5f, 5.5f, OBS_AMBIENCE_SKYSPACE},
     {"Two hundred lamps", "They breathe. Stand still, and so will you", 1388.6f, 1411.4f, -52.4f, -30.4f, -1.0f, 6.0f, OBS_AMBIENCE_LAMPS},
+    {"The hall under the hill", "It was dark in here until the stones began to grow", -1431.0f, -1400.0f, -38.0f, -10.0f, -45.0f, -6.0f, OBS_AMBIENCE_UNDER},
+    {"The soft world", "One shape, all of it. Whatever you throw becomes the world", -1700.0f, -1060.0f, -300.0f, -0.2f, -200.0f, 200.0f, OBS_AMBIENCE_SOFT},
     {"The rose hill", "Take a lantern. Let it go", 669.0f - 1400.0f, 677.0f - 1400.0f, -25.0f, -17.0f, 6.0f, 13.0f, OBS_AMBIENCE_HILL},
     {"The rose town", "One weighs half as much here. Nobody has said why", -760.0f, -640.0f, -60.0f, 60.0f, -5.0f, 60.0f, OBS_AMBIENCE_TOWN},
 };

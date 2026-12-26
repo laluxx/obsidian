@@ -1,0 +1,16 @@
+#version 460
+/// Asks the shapes at given points, to be compared with what the CPU says
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 1) in;
+#include "field_common.glsl"
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer Points { vec4 p[]; };
+layout(push_constant) uniform Push { Field field; Points points; } pc;
+#define field pc.field
+#include "field.glsl"
+void main() {
+    vec4 p = pc.points.p[2u * gl_GlobalInvocationID.x];
+    gather(p.xyz - 1.0, p.xyz + 1.0, 0.0);
+    At at = evalField(p.xyz, p.w);
+    pc.points.p[2u * gl_GlobalInvocationID.x] = vec4(at.color, at.d);
+    pc.points.p[2u * gl_GlobalInvocationID.x + 1u] = vec4(at.glow, at.rough);
+}

@@ -1202,6 +1202,27 @@ $(TEST_BUILD)/spray: tests/native/spray.c src/physics/spray.c src/physics/spray.
 	$(CC) $(TEST_NATIVE_CFLAGS) -Isrc/physics tests/native/spray.c src/physics/spray.c src/physics/surf.c -lm -o $@
 test-native: test-spray
 
+.PHONY: test-slow
+test-slow: $(TEST_BUILD)/slow
+	@$(TEST_BUILD)/slow
+$(TEST_BUILD)/slow: tests/native/slow.c src/audio/slow.c src/audio/slow.h
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(TEST_NATIVE_CFLAGS) -Isrc/audio tests/native/slow.c src/audio/slow.c -lm -o $@
+test-native: test-slow
+
+.PHONY: test-look test-cue
+test-look: $(TEST_BUILD)/look
+	@$(TEST_BUILD)/look $(TEST_BUILD)
+$(TEST_BUILD)/look: tests/native/look.c src/graphics/look.c src/graphics/look.h
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(TEST_NATIVE_CFLAGS) -Wno-missing-field-initializers -D_GNU_SOURCE -Isrc/graphics tests/native/look.c src/graphics/look.c -lm -o $@
+test-cue: $(TEST_BUILD)/cue
+	@$(TEST_BUILD)/cue
+$(TEST_BUILD)/cue: tests/native/cue.c src/audio/cue.c src/audio/cue.h
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(TEST_NATIVE_CFLAGS) -D_GNU_SOURCE $(INCLUDES) tests/native/cue.c src/audio/cue.c -lm -o $@
+test-native: test-look test-cue
+
 .PHONY: test-fluid
 test-fluid: $(TEST_BUILD)/fluid
 	$<
@@ -1257,6 +1278,13 @@ $(TEST_BUILD)/museum-tour: tests/native/museum_tour.c $(LIB_OBJECTS) $(JOLTC_STA
 	@mkdir -p $(TEST_BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) $< $(LIB_OBJECTS) -o $@ $(LDFLAGS)
 
+.PHONY: test-headless-field
+test-headless-field: $(TEST_BUILD)/field-world
+	$<
+$(TEST_BUILD)/field-world: tests/native/field_world.c $(LIB_OBJECTS) $(JOLTC_STATIC)
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) $< $(LIB_OBJECTS) -o $@ $(LDFLAGS)
+
 .PHONY: test-headless-museum-play
 test-headless-museum-play: $(TEST_BUILD)/museum-play
 	$<
@@ -1268,6 +1296,34 @@ $(TEST_BUILD)/museum-play: tests/native/museum_play.c $(LIB_OBJECTS) $(JOLTC_STA
 test-headless-collider: $(TEST_BUILD)/collider-toggle
 	env -u OBSIDIAN_MONAD_BOOT $<
 $(TEST_BUILD)/collider-toggle: tests/native/collider_toggle.c $(LIB_OBJECTS) $(JOLTC_STATIC)
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) $< $(LIB_OBJECTS) -o $@ $(LDFLAGS)
+
+.PHONY: test-headless-gizmo
+test-headless-gizmo: $(TEST_BUILD)/gizmo
+	env -u OBSIDIAN_MONAD_BOOT $<
+$(TEST_BUILD)/gizmo: tests/native/gizmo.c $(LIB_OBJECTS) $(JOLTC_STATIC)
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) $< $(LIB_OBJECTS) -o $@ $(LDFLAGS)
+
+.PHONY: test-headless-model-drop
+test-headless-model-drop: $(TEST_BUILD)/model-drop
+	env -u OBSIDIAN_MONAD_BOOT $<
+$(TEST_BUILD)/model-drop: tests/native/model_drop.c $(LIB_OBJECTS) $(JOLTC_STATIC)
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) $< $(LIB_OBJECTS) -o $@ $(LDFLAGS)
+
+.PHONY: test-headless-panel-dock
+test-headless-panel-dock: $(TEST_BUILD)/panel-dock
+	env -u OBSIDIAN_MONAD_BOOT -u OBSIDIAN_LAYOUT $<
+$(TEST_BUILD)/panel-dock: tests/native/panel_dock.c $(LIB_OBJECTS) $(JOLTC_STATIC)
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) $(INCLUDES) $< $(LIB_OBJECTS) -o $@ $(LDFLAGS)
+
+.PHONY: test-headless-select-many
+test-headless-select-many: $(TEST_BUILD)/select-many
+	env -u OBSIDIAN_MONAD_BOOT $<
+$(TEST_BUILD)/select-many: tests/native/select_many.c $(LIB_OBJECTS) $(JOLTC_STATIC)
 	@mkdir -p $(TEST_BUILD)
 	$(CC) $(CFLAGS) $(INCLUDES) $< $(LIB_OBJECTS) -o $@ $(LDFLAGS)
 

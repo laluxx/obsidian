@@ -44,6 +44,7 @@ void *physics_body_create(int shape, const float position[3],
 bool physics_body_destroy(void *body);
 bool physics_body_get_position(void *body, float position[3]);
 bool physics_body_set_position(void *body, const float position[3]);
+bool physics_body_get_rotation(void *body, float turn[4]); /* xyzw */
 bool physics_body_get_velocity(void *body, float velocity[3]);
 bool physics_body_set_velocity(void *body, const float velocity[3]);
 bool physics_body_apply(void *body, int operation, const float vector[3]);
@@ -63,6 +64,9 @@ bool physics_raycast_surface(const float origin[3], const float direction[3],
 bool physics_raycast_body(const float origin[3], const float direction[3],
                           float max_distance, uint32_t *body_id,
                           ObsSurface *surface);
+/* The highest thing below a point that is none of `own`, and how high it is. */
+bool physics_ground_below(const float from[3], float most, const uint32_t *own,
+                          uint32_t own_count, float *height);
 /* What a dynamic mesh is made of, for feet and falling things. */
 bool physics_mesh_set_surface(Mesh *mesh, ObsSurface surface);
 bool physics_point_overlap_count(const float point[3], uint64_t *count);
@@ -112,6 +116,12 @@ bool physics_static_box_create(const float center[3],
 /* The same box, but fixed to a mesh: it follows edits and is deleted with it. */
 bool physics_mesh_attach_box(Mesh *mesh, const float half_extent[3],
                              ObsSurface surface);
+/* The same in two halves: a shape may be made on any thread; standing it up and
+ * taking it away again belong to the thread that steps. 0 for none. */
+void *physics_mesh_shape_create(const float (*vertices)[3], uint32_t vertex_count, const uint32_t *indices, uint32_t index_count);
+void physics_mesh_shape_free(void *shape);
+uint32_t physics_static_shape_add(void *shape, ObsSurface surface); /* takes the shape */
+void physics_static_shape_remove(uint32_t body);
 bool physics_static_mesh_create(const float (*vertices)[3],
                                 uint32_t vertex_count, const uint32_t *indices,
                                 uint32_t index_count, ObsSurface surface);

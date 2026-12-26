@@ -1,0 +1,5 @@
+#version 460
+/// The same bricks as boxes of wire
+#extension GL_GOOGLE_include_directive : require
+#define WIRES
+#include "field_box.glsl"

@@ -1,4 +1,5 @@
 /// add_menu — editor subsystem
+#include "world_shape.h"
 #include "widgets.h"
 #include "add_menu.h"
 #include "buffer.h"
@@ -153,10 +154,18 @@ static void action_sdf_cube() {
 static void action_sdf_terrain() {
   sdfs_add(scene, "SDF Terrain", SDF_TYPE_TERRAIN, (vec3){0, -1.0f, 0},
            (vec4){0.2f, 0.5f, 2.0f, 3.0f}, (vec4){0.6f, 0.6f, 0.6f, 1.0f});
-  scene->sdfs[scene->sdf_count - 1]._pad1 =
+  scene->sdfs[scene->sdf_count - 1].octaves =
       8; // Default to 8 octaves for high detail
   scene->sdfs[scene->sdf_count - 1].roughness = 0.85f; // Rough lunar surface
 }
+
+static void action_world_ball(void) { (void)obs_world_shape_add(SDF_TYPE_SPHERE, SDF_OP_SMOOTH_UNION); }
+static void action_world_box(void) { (void)obs_world_shape_add(SDF_TYPE_BOX, SDF_OP_SMOOTH_UNION); }
+static void action_world_pill(void) { (void)obs_world_shape_add(SDF_TYPE_CAPSULE, SDF_OP_SMOOTH_UNION); }
+static void action_world_ring(void) { (void)obs_world_shape_add(SDF_TYPE_RING, SDF_OP_SMOOTH_UNION); }
+static void action_world_drum(void) { (void)obs_world_shape_add(SDF_TYPE_CYLINDER, SDF_OP_SMOOTH_UNION); }
+static void action_world_cut(void) { (void)obs_world_shape_add(SDF_TYPE_SPHERE, SDF_OP_SMOOTH_SUBTRACT); }
+static void action_world_stain(void) { (void)obs_world_shape_add(SDF_TYPE_SPHERE, SDF_OP_STAIN); }
 
 static void action_add_material(void) {
   int mi = editor.inspector.selected_mesh_index;
@@ -349,6 +358,16 @@ static MenuItem sdf_children[] = {
     {"Cube", -1, false, NULL, 0, action_sdf_cube},
     {"Terrain", -1, false, NULL, 0, action_sdf_terrain}};
 
+/* These melt into the soft world. */
+static MenuItem world_children[] = {
+    {"Ball", -1, false, NULL, 0, action_world_ball},
+    {"Box", -1, false, NULL, 0, action_world_box},
+    {"Pill", -1, false, NULL, 0, action_world_pill},
+    {"Ring", -1, false, NULL, 0, action_world_ring},
+    {"Drum", -1, false, NULL, 0, action_world_drum},
+    {"Hollow", -1, false, NULL, 0, action_world_cut},
+    {"Stain", -1, false, NULL, 0, action_world_stain}};
+
 static MenuItem root_children[] = {
     {"Mesh", -1, true, mesh_children, sizeof(mesh_children) / sizeof(MenuItem),
      NULL},
@@ -356,7 +375,9 @@ static MenuItem root_children[] = {
      sizeof(collider_children) / sizeof(MenuItem), NULL},
     {"SDF", -1, true, sdf_children, sizeof(sdf_children) / sizeof(MenuItem),
      NULL},
-    {"Material", -1, false, NULL, 0, NULL}};
+    {"Material", -1, false, NULL, 0, NULL},
+    {"Melting", -1, true, world_children, sizeof(world_children) / sizeof(MenuItem),
+     NULL}};
 
 static MenuItem root_menu = {
     "Add", -1, true, root_children, sizeof(root_children) / sizeof(MenuItem),
@@ -586,6 +607,7 @@ void add_menu_init(void) {
   // Assign icons to the structure
   root_children[0].icon = OBS_ICON_CUBE;
   root_children[1].icon = OBS_ICON_COLLIDER;
+  root_children[4].icon = OBS_ICON_BLOB;
   root_children[2].icon = OBS_ICON_BLOB; // Reusing uvsphere icon for SDF for now
 
   sdf_children[2].icon = OBS_ICON_TERRAIN;

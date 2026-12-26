@@ -35,7 +35,7 @@ vec3 skyLight(vec3 p) { // what a level surface receives from above
     vec3 up = vec3(0.0, 1.0, 0.0);
     vec3 e = lighting.iblEnabled != 0 ? textureLod(irradianceMap, vec3(0.0, -1.0, 0.0), 0.0).rgb : vec3(1.0);
     SkyAmbient sky = skyAmbient(p, up, up, up);
-    if (lighting.skyShade.w > 0.0) e = mix(e, dreamGlow(up, toSun()), lighting.skyShade.w);
+    if (lighting.skyShade.w > 0.0) e = mix(e, dreamGlow(up, toSun()), dreamPart());
     return (e * sky.diffuse + sky.bounce * (1.0 - sky.diffuse)) * lighting.ambientIntensity *
            (1.0 - lighting.skyShade.rgb);
 }
@@ -54,5 +54,13 @@ vec3 lampLight(vec3 p) { // of all the lamps, on something that scatters every w
         sum += lighting.pointLights[i].color.rgb * lighting.pointLights[i].color.w * fall * fall / (d2 + 0.25);
     }
     return sum * 0.12;
+}
+// The colour of a place, without its brightness: what the water gives back, and
+// what stands behind it. White things that float there are never whiter than it.
+vec3 huesOf(vec3 behind) {
+    vec3  own = pc.body.scatter.rgb, far = behind + 1e-4;
+    own /= max(own.r, max(own.g, max(own.b, 1e-4)));
+    far /= max(far.r, max(far.g, far.b));
+    return mix(own, far, 0.5);
 }
 vec3 extinction() { return pc.body.absorb.rgb + pc.body.scatter.w; }

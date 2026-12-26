@@ -151,6 +151,9 @@ typedef enum {
 } EditorMeshEditUndoResult;
 EditorMeshEditUndoResult editor_mesh_edit_undo(void);
 bool editor_scene_delete_undo_available(void);
+/* When the one that would be undone now was made; -1 for none. */
+double editor_scene_delete_when(void);
+double editor_mesh_edit_when(void);
 bool editor_scene_delete_undo(void);
 
 /// Geometry Menu
@@ -187,6 +190,7 @@ void editor_mouse_button(int button, int action, int mods);
 /* Framebuffer pixels from the top left. False leaves the wheel to the scene. */
 bool editor_scroll(double x, double y, double x_offset, double y_offset);
 bool editor_async_gltf_request(const char *path);
+bool editor_file_drag_key(int key, int action);
 bool editor_async_gltf_shutdown_quiesced(void);
 bool editor_async_obj_request(const char *path);
 bool editor_async_obj_shutdown_quiesced(void);
@@ -241,6 +245,7 @@ void inspector_select_mesh(int index);
 void inspector_show_collider(void);
 void inspector_show_material(void);
 void inspector_deselect(void);
+void editor_select_sdf(int index); /* it alone */
 
 /* Monad-facing transform vocabulary. The editor owns the active transaction;
  * language commands select its mode/axis, snap distance, and commit policy. */
@@ -257,6 +262,7 @@ bool editor_transform_active(void);
 
 void hierarchy_select(int index);
 bool hierarchy_select_additive_mesh(int index);
+bool hierarchy_select_gltf(const GLTFInstance *instance); /* all of it, as one */
 bool hierarchy_select_additive_sdf(int index);
 
 /// File Manager API

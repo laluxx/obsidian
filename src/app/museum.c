@@ -1,10 +1,14 @@
 /// museum — walkable showcase of the engine's features
+#include "look_cards.h"
+#include "shading_rate.h"
 #include "museum.h"
 #include "museum_bench.h"
 #include "museum_build.h"
 #include "museum_chess.h"
 #include "museum_fluids.h"
 #include "museum_fox.h"
+#include "museum_field.h"
+#include "field.h"
 #include "museum_glow.h"
 #include "museum_hall.h"
 #include "museum_water.h"
@@ -18,6 +22,7 @@
 #include "museum_nave.h"
 #include "museum_north.h"
 #include "museum_rooms.h"
+#include "museum_sight.h"
 #include "museum_storm.h"
 #include "fluid.h"
 #include "museum_rain.h"
@@ -51,6 +56,8 @@
 /* The pavilion runs north (-z) from its entrance at z = 2, open to the east,
  * where a timber deck steps down to the meadow. A second wing lies west, and
  * two rooms, for objects and for the workshop, close it off to the north. */
+#define ZOOM_MOST 12.0f
+#define ZOOM_STEP 0.16f /* of a power of e, for one click of the wheel */
 #define HALL_WEST -8.0f
 #define HALL_EAST 8.0f
 #define HALL_SOUTH 2.0f
@@ -123,7 +130,7 @@ typedef enum {
   /* The suite along the west */
   KEYS, PLANETS, CHESS,
   /* Elsewhere */
-  BATHS, TOWN, AFTER_DARK,
+  BATHS, TOWN, AFTER_DARK, SOFT,
   EXHIBIT_COUNT
 } ExhibitId;
 
@@ -254,6 +261,8 @@ static const Exhibit EXHIBITS[EXHIBIT_COUNT] = {
               NULL, 0, 0, 90},
     [TOWN] = {"The rose town", "Another sky, another meadow. Model by Eh, CC BY-NC", 20.4f, 7.0f, 0, 0,
               NULL, 0, 0, 90},
+    [SOFT] = {"The soft world", "All of it is one shape. Throw something and it is a part of it", 22.8f, 7.0f, 0, 0,
+              NULL, 0, 0, 90},
 };
 
 typedef struct { float position[3]; float reach; } Spot;
@@ -297,6 +306,7 @@ static struct {
   float focus; /* dioptres, which is how lenses and eyes move evenly */
   FocusMode focus_mode;
   float focus_wanted, focus_shown;
+  float zoom, zoom_wanted, zoom_shown; /* as powers of e: 0 is what the eye sees by itself */
   ObsAutofocus lens_motor;
   float aperture, restless; /* as wanted; how fast the picture is moving */
   int hovered;
@@ -320,6 +330,9 @@ static struct {
   size_t chart[21], glows[GLOWS], lamps[LAMPS], lab, orbit_ball, lantern_mesh;
   int chart_palette, lab_color;
   bool lab_metal, lab_glass, glow_pulse, lamp_on, orbiting, clay;
+  uint32_t views_held;
+  uint64_t looks_held;
+  bool grave_held;
   float lab_part, lab_hue, glow_stops, gas;
   bool lab_mixed;
   float lab_roughness, glow_clock, orbit_angle, flame;
@@ -347,7 +360,6 @@ static struct {
   float open_air; /* as heard */
   float arrival; /* 1 on coming into another world, then less and less */
   float gravity, orbit_pace, dispersion;
-  uint8_t blind[OBS_WATER_PLACES]; /* frames for which each was out of view */
   float *meadow[2]; /* heights, cover */
   ObsDaylight day;
   ObsWorld world, world_shown; /* the second is the one whose grass and light are up */
@@ -364,6 +376,7 @@ static struct {
   float view[3], view_left[3]; /* angle, near and far */
 
   bool capture, captured, escape_held, focus_held, click_held;
+  int tool_held;
   double cursor[2], wheel;
   GLFWscrollfun editor_wheel;
 } museum = {.over = -1, .turned = -1, .caption = -1, .hovered = -1, .nave_shown = -1, .lab = SIZE_MAX, .orbit_ball = SIZE_MAX,
@@ -1841,6 +1854,7 @@ static void build_panels(void) {
   (void)obs_panel_add(&(ObsPanelPlace){{-725.2f, OBS_TOWN_HILL + 0.98f, -19.2f}, 225, OBS_TOWN_HILL},
                       (const ObsPanelButton[]){DIAL("Wind", gale, say_wind, 0), DIAL("Weight", weight, say_weight, 0), DIAL("Paint", paint, NULL, 0)}, 3);
   obs_glow_panels();
+  obs_field_world_panels();
   obs_worlds_panels();
   PANEL(AMBER, ON_PLINTH, 0, 0, {"Air", press_ior, lit_ior, 0},
         {"Water", press_ior, lit_ior, 1}, {"Amber", press_ior, lit_ior, 2},
@@ -1992,6 +2006,17 @@ bool obs_museum_requested(int argc, char **argv) {
          (value && !strcmp(value, "1"));
 }
 
+/* Bars, chimes, hands of clocks: what moves is put in its place by the update
+ * of its room, which waits until somebody is near. Until then all of it would
+ * lie in a heap where the world begins; so everyone gets one step of no time. */
+static void put_in_place(void) {
+  const float listening[3] = {-25.15f, 1.6f, -41.95f}, study[3] = {-24.0f, 1.6f, -34.0f}, nave[3] = {6.4f, 1.6f, -38.0f};
+  obs_north_update(listening, 0.12f, false, 0.0f, NULL);
+  obs_suite_update(study, study, false, 0.0f, NULL);
+  obs_nave_update(nave, 0.0f, NULL);
+  obs_post_set_waves(NULL);
+}
+
 static void go_home(void) {
   obs_museum_place((float[]){0.5f, MEADOW + 0.05f, 8.0f}, -90.0f, 2.0f);
 }
@@ -2100,6 +2125,14 @@ bool obs_museum_init(void) {
   if (!physics_is_initialized())
     return false;
 
+  /* OBSIDIAN_SHADING=full lights every pixel; a number holds the threshold. */
+  const char *shading = getenv("OBSIDIAN_SHADING");
+  obsShadingRate.on = !shading || strcmp(shading, "full");
+  if (obsShadingRate.on && shading) {
+    obsShadingRate.least = obsShadingRate.most = strtof(shading, NULL);
+    obsShadingRate.milliseconds = 0.0f;
+  }
+
   shadowSettings.max_distance = 90.0f;
   memcpy(museum.days, OBS_WORLD_DAY, sizeof(museum.days));
   memcpy(museum.looks, OBS_WORLD_LOOK, sizeof(museum.looks));
@@ -2140,7 +2173,7 @@ bool obs_museum_init(void) {
   }
   scene_tree_group(tree, "Exhibits", exhibits);
   for (int w = OBS_WORLD_BATHS; w < OBS_WORLD_COUNT; ++w) {
-    Spot *spot = &museum.spots[w == OBS_WORLD_BATHS ? BATHS : w == OBS_WORLD_GLOW ? AFTER_DARK : TOWN];
+    Spot *spot = &museum.spots[w == OBS_WORLD_BATHS ? BATHS : w == OBS_WORLD_GLOW ? AFTER_DARK : w == OBS_WORLD_FIELD ? SOFT : TOWN];
     obs_worlds_door((ObsWorld)w, spot->position);
     spot->position[1] += 1.4f;
     spot->position[2] -= 2.0f;
@@ -2186,6 +2219,8 @@ bool obs_museum_init(void) {
   museum.visitor = obs_character_create((float[]){0.5f, MEADOW, 6.5f}, NULL);
   if (!museum.visitor)
     return false;
+  put_in_place();
+  (void)obs_glass_page_add("Map", obs_sight_map);
   go_home();
   ObsMuseumPlaces places = {.breeze = {{19.0f, 2.5f, -4.0f}, {17.0f, 3.0f, -24.0f},
                                        {-14.0f, 2.5f, 2.0f}},
@@ -2279,6 +2314,32 @@ ObsMuseumInput obs_museum_poll(GLFWwindow *window) {
     }
   }
   museum.escape_held = escape;
+  /* The pane takes the pointer when it comes; a click beside it gives it back,
+   * and the pane stays where it is. */
+  const bool grave = glfwGetKey(window, GLFW_KEY_GRAVE_ACCENT) == GLFW_PRESS;
+  if (grave && !museum.grave_held) {
+    obs_glass_toggle();
+    if (obs_glass_shown()) {
+      glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+      museum.captured = museum.capture = false;
+    } else {
+      museum.capture = true;
+    }
+  }
+  museum.grave_held = grave;
+  if (!museum.captured && obs_glass_shown()) {
+    int wide = 0, high = 0, w = 0, h = 0;
+    glfwGetWindowSize(window, &wide, &high);
+    glfwGetFramebufferSize(window, &w, &h);
+    glfwGetCursorPos(window, &x, &y);
+    if (wide > 0 && high > 0)
+      in.glass = (ObsGlassPointer){(float)(x * w / wide), (float)(h - y * h / high), click, true};
+    if (obs_glass_contains(in.glass.x, in.glass.y)) {
+      museum.wheel = 0.0;
+      museum.click_held = click;
+      return in;
+    }
+  }
   /* Capture on the first frame and again after a click. */
   if (!museum.captured && focused &&
       ((click && !museum.click_held) || museum.capture)) {
@@ -2303,11 +2364,29 @@ ObsMuseumInput obs_museum_poll(GLFWwindow *window) {
   museum.cursor[0] = x;
   museum.cursor[1] = y;
 #define HELD(key) (glfwGetKey(window, GLFW_KEY_##key) == GLFW_PRESS)
+  in.looks = HELD(P);
+  if (in.looks || museum.looks_held) { /* until every letter is let go, none of them moves anybody */
+    uint64_t down = 0;
+    for (int key = 0; key < 36; ++key) {
+      if (key == 'P' - 'A' || glfwGetKey(window, key < 26 ? GLFW_KEY_A + key : GLFW_KEY_0 + key - 26) != GLFW_PRESS)
+        continue;
+      down |= (uint64_t)1 << key;
+      if (in.looks && !(museum.looks_held >> key & 1))
+        in.look_key = (char)(key >= 26 ? '0' + key - 26 : HELD(LEFT_SHIFT) || HELD(RIGHT_SHIFT) ? 'A' + key : 'a' + key);
+    }
+    museum.looks_held = down;
+    if (in.looks) {
+      in.focus = wheel;
+      museum.click_held = click;
+      return in;
+    }
+  }
   in.move[0] = (float)(HELD(D) || HELD(RIGHT)) - (float)(HELD(A) || HELD(LEFT));
   in.move[1] = (float)(HELD(W) || HELD(UP)) - (float)(HELD(S) || HELD(DOWN));
   in.jump = HELD(SPACE);
   in.sprint = HELD(LEFT_SHIFT);
-  in.crouch = HELD(LEFT_CONTROL) || HELD(C);
+  in.crouch = HELD(C);
+  const bool zooms = HELD(LEFT_CONTROL) || HELD(RIGHT_CONTROL);
   in.toggle_focus = HELD(F) && !museum.focus_held;
   museum.focus_held = HELD(F);
   static const int keys[] = {GLFW_KEY_1, GLFW_KEY_2, GLFW_KEY_3, GLFW_KEY_4, GLFW_KEY_5,
@@ -2316,12 +2395,30 @@ ObsMuseumInput obs_museum_poll(GLFWwindow *window) {
     if (glfwGetKey(window, keys[i]) == GLFW_PRESS)
       in.place = i + 1;
 #undef HELD
-  if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS)
+  /* What shows how it all works; none of these keys moves anything. */
+  uint32_t down = 0;
+  for (int i = 1; i < OBS_DEBUG_COUNT; ++i) {
+    const char key = obs_debug_view_info((ObsDebugView)i)->key;
+    if (glfwGetKey(window, GLFW_KEY_A + (key - 'A')) != GLFW_PRESS)
+      continue;
+    down |= 1u << i;
+    if (!(museum.views_held & 1u << i) && !zooms)
+      in.view = key;
+  }
+  museum.views_held = down;
+  if (zooms)
+    in.zoom = wheel;
+  else if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS)
     in.lens = wheel;
   else
     in.focus = wheel;
   in.click = click && !museum.click_held;
   in.hold = click;
+  in.dig = glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS;
+  in.rewind = glfwGetKey(window, GLFW_KEY_Z) == GLFW_PRESS;
+  const int tool = (glfwGetKey(window, GLFW_KEY_E) == GLFW_PRESS) - (glfwGetKey(window, GLFW_KEY_Q) == GLFW_PRESS);
+  in.tool = tool == museum.tool_held ? 0 : tool;
+  museum.tool_held = tool;
   museum.click_held = click;
   return in;
 }
@@ -2879,42 +2976,6 @@ static void update_caption(const float eye[3], const vec3 aim, float dt) {
     museum.caption = best;
 }
 
-/* From inside the rooms along the west one sees water only through their doors.
- * Rays decide: whoever sees some meets it within a frame or two. */
-static void look_for_water(const float eye[3]) {
-  const ObsRoom *room = obs_room(obs_room_at(eye));
-  const bool closed = room && (room->sounds == OBS_AMBIENCE_MUSIC || room->sounds == OBS_AMBIENCE_PLANETS ||
-                               room->sounds == OBS_AMBIENCE_STUDY || room->sounds == OBS_AMBIENCE_LISTENING);
-  if (!closed) {
-    memset(museum.blind, 0, sizeof(museum.blind));
-    obs_water_set_hidden(0);
-    return;
-  }
-  static uint32_t dice = 5u;
-  ObsWaterPlace places[OBS_WATER_PLACES];
-  const int count = obs_water_places(places);
-  uint32_t hidden = 0;
-  for (int i = 0; i < count; ++i) {
-    const ObsWaterPlace *p = &places[i];
-    bool seen = false;
-    for (int k = 0; k < 6 && !seen; ++k) {
-      vec3 to;
-      for (int a = 0; a < 3; ++a)
-        to[a] = p->low[a] + (p->high[a] - p->low[a]) * obs_random01(&dice) - eye[a];
-      const float far = glm_vec3_norm(to);
-      if (far > 60.0f)
-        break; /* of another world */
-      glm_vec3_scale(to, 1.0f / fmaxf(far, 0.01f), to);
-      float distance, hit[3];
-      seen = !physics_raycast(eye, to, far, &distance, hit) || distance > far - 0.6f;
-    }
-    museum.blind[i] = seen ? 0 : (uint8_t)(museum.blind[i] < 200 ? museum.blind[i] + 1 : 200);
-    if (museum.blind[i] > 45)
-      hidden |= p->bit;
-  }
-  obs_water_set_hidden(hidden);
-}
-
 static void hear_from(const float eye[3], float dt) {
   const float hall = obs_outside(eye[0], eye[2], -40.0f, HALL_EAST, HALL_NORTH,
                                 HALL_SOUTH);
@@ -2954,11 +3015,27 @@ void obs_museum_update(const ObsMuseumInput *input, float dt) {
   dt = fminf(fmaxf(dt, 0.0f), 0.1f);
   museum.clock += dt;
   g_anim_editor.time = museum.clock;
+  obs_debug_view_follow(-1);
+  obs_glass_margins(0.0f, 0.0f, 0.0f);
+  obs_glass_step(&input->glass, dt);
+  look_strip_hold(input->looks, input->looks ? input->focus : 0.0f, input->look_key, delta_time);
+  if (input->view)
+    obs_sight_press(input->view);
+  obs_sight_update(camera.position, dt);
   obs_grass_advance(dt);
   obs_post_advance(dt);
 
   float wheel = input->focus;
-  float eyes = turn_by_hand(input, dt) / obs_north_zoom();
+  if (input->zoom != 0.0f) {
+    museum.zoom_wanted = glm_clamp(museum.zoom_wanted + ZOOM_STEP * input->zoom, 0.0f, logf(ZOOM_MOST));
+    museum.zoom_shown = 1.6f;
+  }
+  museum.zoom = obs_ease(museum.zoom, museum.zoom_wanted, 12.0f, dt);
+  if (fabsf(museum.zoom - museum.zoom_wanted) < 0.0005f)
+    museum.zoom = museum.zoom_wanted;
+  museum.zoom_shown = fmaxf(museum.zoom_shown - dt, 0.0f);
+  const float closer = expf(museum.zoom) * obs_north_zoom();
+  float eyes = turn_by_hand(input, dt) / closer;
   if (obs_panel_turn(input->hold, input->look, wheel, museum.hovered, dt)) {
     wheel = 0.0f;
     if (obs_panel_held() >= 0)
@@ -2983,6 +3060,8 @@ void obs_museum_update(const ObsMuseumInput *input, float dt) {
     obs_tour_go(input->place);
   float there[3];
   if (obs_tour_arrive(there, &museum.yaw, &museum.pitch)) {
+    if (obs_world_at(there) == OBS_WORLD_FIELD)
+      obs_field_world_ready(there);
     obs_character_teleport(museum.visitor, there);
     obs_character_view(museum.visitor, &view);
   }
@@ -2991,7 +3070,12 @@ void obs_museum_update(const ObsMuseumInput *input, float dt) {
     obs_character_shift(museum.visitor, shift);
     obs_character_view(museum.visitor, &view);
   }
-  if (view.feet[1] < -14.0f || (obs_world_at(view.feet) == OBS_WORLD_TOWN && hypotf(view.feet[0] + 700.0f, view.feet[2]) > 170.0f)) {
+  if (obs_world_at(view.feet) == OBS_WORLD_FIELD && obs_field_world_keep(view.feet, view.grounded, there)) {
+    obs_field_world_ready(there);
+    obs_character_teleport(museum.visitor, there);
+    obs_character_view(museum.visitor, &view);
+  }
+  if ((obs_world_at(view.feet) == OBS_WORLD_FIELD ? obs_field_world_lost(view.feet) : view.feet[1] < -14.0f) || (obs_world_at(view.feet) == OBS_WORLD_TOWN && hypotf(view.feet[0] + 700.0f, view.feet[2]) > 170.0f)) {
     /* stepped off the plateau, or swam out to sea */
     go_home();
     obs_character_view(museum.visitor, &view);
@@ -3001,7 +3085,7 @@ void obs_museum_update(const ObsMuseumInput *input, float dt) {
   camera.yaw = museum.yaw;
   camera.pitch = museum.pitch;
   /* The world opens around whoever has just come in; or comes closer. */
-  camera.fov = 2.0f * glm_deg(atanf(tanf(glm_rad(0.5f * museum.view[0])) * (1.0f + 0.20f * museum.arrival) / obs_north_zoom()));
+  camera.fov = 2.0f * glm_deg(atanf(tanf(glm_rad(0.5f * museum.view[0])) * (1.0f + 0.20f * museum.arrival) / closer));
   camera_update(&camera);
   mat4 roll;
   glm_mat4_identity(roll);
@@ -3055,12 +3139,16 @@ void obs_museum_update(const ObsMuseumInput *input, float dt) {
   listen_for_impacts(dt);
   obs_hall_update(view.eye, camera.front, dt);
   obs_museum_water_update(&view, dt);
-  look_for_water(view.eye);
   obs_storm_update(obs_museum_rain_now(), !museum.world, view.eye, dt);
 
   float distance, hit[3];
   if (!physics_raycast(view.eye, camera.front, 80.0f, &distance, hit))
     distance = 80.0f;
+  if (museum.world == OBS_WORLD_FIELD) { /* further than there is ground for bodies */
+    float met, slope[3];
+    if (obs_field_world_field() && obs_field_ray(obs_field_world_field(), view.eye, camera.front, distance, false, &met, slope, &(ObsFieldAt){0}))
+      distance = met;
+  }
   obs_chess_table_aim(view.eye, camera.front);
   obs_bench_aim(view.eye, camera.front, input->hold);
   museum.hovered = obs_panel_held() >= 0 ? obs_panel_held() : obs_bench_held() ? -1 : obs_panel_pick(view.eye, camera.front, distance);
@@ -3078,8 +3166,19 @@ void obs_museum_update(const ObsMuseumInput *input, float dt) {
       press_hour((museum.hour + 1) % 4);
     else if (museum.hovered >= 0)
       obs_panel_press(museum.hovered);
-    else if (!obs_hall_click(view.eye, camera.front))
+    else if (museum.world != OBS_WORLD_FIELD && !obs_hall_click(view.eye, camera.front)) /* there it is clay */
       throw_ball(view.eye, camera.front);
+  }
+  if (museum.world == OBS_WORLD_FIELD) {
+    ObsFieldActs acts = {.click = input->click, .hold = input->hold, .dig = input->dig, .rewind = input->rewind, .tool = input->tool,
+                         .wheel = obs_panel_held() >= 0 || museum.hovered >= 0 ? 0.0f : wheel, .free = museum.hovered < 0 && museum.over < 0};
+    glm_vec3_copy(view.eye, acts.eye);
+    glm_vec3_copy(view.feet, acts.feet);
+    glm_vec3_copy(camera.front, acts.aim);
+    obs_field_world_update(&acts, dt, add_light);
+    wheel = 0.0f;
+  } else {
+    obs_field_world_leave();
   }
   obs_panel_update(museum.hovered, dt);
   obs_authored_apply(scene, remember_changed); /* after everything that writes */
@@ -3140,7 +3239,6 @@ static void link_everything(void) {
 
 static void begin_edit(void) {
   obs_storm_rest();
-  obs_water_set_hidden(0);
   museum.arrival = 0.0f; /* what is edited is the place, not coming into it */
   see_with(museum.view);
   museum.home = obs_scene_buffer_current();
@@ -3309,8 +3407,17 @@ void obs_museum_edit_update(float dt) {
   obs_grass_advance(dt);
   obs_post_advance(dt);
   hear_from(camera.position, dt);
+  const bool behind = obs_debug_view_presence() > 0.0f;
+  obs_sight_update(camera.position, dt);
+  if (behind) /* its sound comes along, and goes again with it */
+    obs_ambience_update(&(ObsAmbienceNow){.world = obs_world_at(camera.position), .room = -1, .outside = museum.open_air,
+                                          .night = museum.day.night, .ears = {camera.position[0], camera.position[1], camera.position[2]}}, dt);
   obs_museum_water_update(NULL, dt);
   obs_fluids_update(camera.position, dt, NULL);
+  if (obs_world_at(camera.position) == OBS_WORLD_FIELD)
+    obs_field_world_edit(camera.position);
+  else
+    obs_field_world_leave();
   draw_lettering();
 }
 
@@ -3397,6 +3504,20 @@ static void draw_focus(float width, float height, float unit) {
              (vec4){r, r, r, r}, 0.0f, knob, knob);
 }
 
+static void draw_zoom(float width, float height, float unit) {
+  const float alpha = fminf(museum.zoom_shown / 0.4f, 1.0f);
+  if (alpha <= 0.02f)
+    return;
+  char line[32];
+  snprintf(line, sizeof(line), "%.1f x", (double)expf(museum.zoom));
+  const float w = 180.0f * unit, x = (width - w) / 2, y = height * 0.70f, thin = 2.0f * unit;
+  pill(x - 22.0f * unit, y - 18.0f * unit, w + 44.0f * unit, 62.0f * unit, 10.0f * unit, 0.62f * alpha);
+  centered(museum.note_font, line, y + 18.0f * unit, alpha);
+  const Color track = {1.0f, 1.0f, 1.0f, 0.25f * alpha}, done = {1.0f, 0.42f, 0.16f, alpha};
+  exQuad2D((vec2){x, y}, (vec2){w, thin}, (vec4){0, 0, 0, 0}, 0.0f, track, track);
+  exQuad2D((vec2){x, y}, (vec2){w * museum.zoom / logf(ZOOM_MOST), thin}, (vec4){0, 0, 0, 0}, 0.0f, done, done);
+}
+
 /* On the partitions, facing whoever walks in. */
 static void draw_lettering(void) {
   if (museum.wall_font) {
@@ -3420,6 +3541,8 @@ static void draw_lettering(void) {
   }
 }
 
+static bool s_no_hints;
+void obs_museum_hide_hints(bool hidden) { s_no_hints = hidden; }
 void obs_museum_draw(void) {
   if (!museum.ready || !museum.title_font || !museum.note_font)
     return;
@@ -3428,11 +3551,19 @@ void obs_museum_draw(void) {
   if (dark > 0.004f)
     exQuad2D((vec2){0, 0}, (vec2){(float)context.drawExtent.width, (float)context.drawExtent.height},
              (vec4){0, 0, 0, 0}, 0.0f, (Color){0, 0, 0, dark}, (Color){0, 0, 0, dark});
+  if (s_no_hints) {
+    obs_glass_draw(museum.note_font); /* that one was asked for */
+    return;
+  }
   const float width = (float)context.drawExtent.width;
   const float height = (float)context.drawExtent.height;
   const float unit = fmaxf(height / 1080.0f, 0.6f);
   draw_reticle(width, height, unit);
   draw_focus(width, height, unit);
+  draw_zoom(width, height, unit);
+  obs_sight_draw(museum.title_font, museum.note_font, width, height, unit);
+  look_strip_draw(museum.note_font, width, height, unit);
+  obs_glass_draw(museum.note_font);
 
   const char *title = NULL, *note = NULL;
   float alpha = 0.0f;
@@ -3440,17 +3571,20 @@ void obs_museum_draw(void) {
     /* it speaks first */
   } else if (obs_rooms_banner(&title, &note, &alpha)) {
     /* then the room one has just come into */
+  } else if ((note = obs_field_world_hint(&alpha)) != NULL) {
+    title = "What you hold";
   } else if (museum.hint_alpha > 0.02f) {
     title = "Obsidian";
     note = "WASD walk    Shift run    Space jump    C crouch    "
-           "Click press, pick up or throw    Hold turn, also knobs    Scroll focus    F autofocus    1-9 places    Esc edit";
+           "Click press, pick up or throw    Hold turn, also knobs    Scroll focus    Ctrl+scroll zoom    F autofocus    1-9 places    T how it works    P looks    ` glass    Esc edit";
     alpha = museum.hint_alpha;
   } else if (museum.caption >= 0 && museum.caption_alpha > 0.02f) {
     title = EXHIBITS[museum.caption].title;
     note = EXHIBITS[museum.caption].note;
     alpha = museum.caption_alpha;
   }
-  if (!title)
+  alpha *= 1.0f - obs_debug_view_presence(); /* which speaks for itself */
+  if (!title || alpha <= 0.02f)
     return;
   const float text_width = fmaxf(measure_text_width(museum.title_font, title, 1.0f),
                                  measure_text_width(museum.note_font, note, 1.0f));

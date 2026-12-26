@@ -30,7 +30,7 @@ layout(set = LIGHTING_SET, binding = 0) uniform LightingUBO {
     int        freezeCulling;
     int        hzbValid;            // scalars: std140 int arrays stride 16 bytes
     int        multiViewCullingDisabled;
-    int        _pad2;
+    float      meshlets;            // within so many metres each cluster has its colour; below 0, beyond
     vec4       cascadeTexelWorld; // world size of one shadow texel
     vec4       cascadeDepthRange; // world length of shadow depth [0,1]
     vec4       shadowParams;      // x=tan(half light angle) y=1/atlas z=PCSS w=strength

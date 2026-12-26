@@ -11,7 +11,8 @@ ROOM = ["--eye", "-25.9,0.1,-1.6", "--target", "-25.9,1.2,-7"]
 
 def run(folder, name, frames, *extra):
     return subprocess.Popen([sys.argv[1], "--museum", "--size", "320x180", "--frames", str(frames), *ROOM, *extra,
-                             "--output", os.path.join(folder, name)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                             "--output", os.path.join(folder, name)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            env={**os.environ, "OBSIDIAN_TANKS_AWAKE": "1"})  # those out of sight would rest
 
 
 def tanks(job):

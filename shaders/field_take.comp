@@ -1,0 +1,29 @@
+#version 460
+/// Gives every brick that needs one a place in the atlas, then says how much there is to fill
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 64) in;
+#include "field_common.glsl"
+layout(push_constant) uniform Push { Field field; int stage; } pc;
+
+/// Shader entry
+void main() {
+    Field f = pc.field;
+    if (pc.stage != 1) { // sizes of the next dispatch
+        if (gl_GlobalInvocationID.x != 0u) return;
+        if (pc.stage == 0) { f.wants.x = (f.wants.count + 63u) / 64u; f.wants.y = f.wants.z = 1u; }
+        else { f.fills.x = f.fills.count; f.fills.y = f.fills.z = 1u; }
+        return;
+    }
+    if (gl_GlobalInvocationID.x >= f.wants.count) return;
+    ivec4 b = f.wants.item[gl_GlobalInvocationID.x];
+    int   top = atomicAdd(f.spare.top, -1) - 1;
+    if (top < 0) { // full: it stays a hole, and is counted
+        atomicAdd(f.spare.top, 1);
+        atomicAdd(f.spare.lost, 1);
+        f.cells.cell[cellOf(b.w, b.xyz)] = 0u;
+        return;
+    }
+    uint slot = f.spare.slot[top];
+    f.cells.cell[cellOf(b.w, b.xyz)] = HAS_BRICK | slot;
+    f.fills.item[atomicAdd(f.fills.count, 1u)] = ivec4(b.xyz, b.w | int(slot) << 4);
+}

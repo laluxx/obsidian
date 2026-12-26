@@ -4,13 +4,20 @@
 // one row and answers with the value as it is now. Nothing has to be kept in
 // step, so a panel is as short as the list of what it shows.
 #include "shatter.h"
+#include "look.h"
+#include "look_cards.h"
+#include "panel_dock.h"
 #include "wall_text.h"
 #include "ui_api.h"
 #include "add_menu.h"
 #include "bindings.h"
 #include "code_lens.h"
+#include "debug_view.h"
+#include "field_gpu.h"
 #include "editor_internal.h"
 #include "gizmo.h"
+#include "glass.h"
+#include "world_shape.h"
 #include "live_editor.h"
 #include "live_eval.h"
 #include "physics.h"
@@ -122,6 +129,11 @@ bool obs_monad_ui_state(const char *name) {
   if (property)
     return property->kind == OBS_PROPERTY_SWITCH &&
            obs_property_read(property, value) && value[0] != 0.0f;
+  if (strncmp(name, "view:", 5) == 0) /* "view:T", or "view:" for any */
+    return name[5] ? obs_debug_view_current() != OBS_DEBUG_NONE && obs_debug_view_current() == obs_debug_view_of_key(name[5])
+                   : obs_debug_view_current() != OBS_DEBUG_NONE;
+  if (strncmp(name, "look:", 5) == 0) /* as with views */
+    return name[5] ? obs_look_current() >= 0 && obs_look_current() == obs_look_of_key(name[5]) : obs_look_current() >= 0;
   const struct {
     const char *name;
     bool on;
@@ -134,8 +146,12 @@ bool obs_monad_ui_state(const char *name) {
       {"rotate", gizmo.mode == GIZMO_MODE_ROTATE},
       {"scale", gizmo.mode == GIZMO_MODE_SCALE},
       {"add-menu", add_menu_is_open()},
+      {"files", panel_dock_shows(PANEL_DOCK_FILES)},
+      {"text", panel_dock_shows(PANEL_DOCK_TEXT)},
+      {"only-picture", panel_dock_shows(PANEL_DOCK_PICTURE)},
       {"guide", editor_guide_shown()},
       {"figures", editor_figures_shown()},
+      {"glass", obs_glass_shown()},
       {"playing", obs_playing()},
       {"code", code_lens_on()},
       {"only-skeleton", ed_inspector_show_skeleton_only},
@@ -646,6 +662,190 @@ static RuntimeValue *ui_actions(void *c, int argc, RuntimeValue **argv) {
   }
   s_ui.row -= size + 6.0f;
   return yes();
+}
+
+/// Shapes that melt
+
+/* SDF_TYPE_* and SDF_OP_*; its number, or -1. */
+static RuntimeValue *world_shape_add(void *c, int argc, RuntimeValue **argv) {
+  (void)c, (void)argc;
+  return rt_value_int(obs_world_shape_add((int)argv[0]->data.int_val, (int)argv[1]->data.int_val));
+}
+
+/// Looks
+
+/* (dock-toggle! "files"), "text", or "picture" for nothing else. */
+static RuntimeValue *dock_toggle(void *c, int argc, RuntimeValue **argv) {
+  (void)c, (void)argc;
+  const PanelDockPart part = panel_dock_part(string_of(argv[0]));
+  if (part == PANEL_DOCK_COUNT)
+    return complain("dock-toggle! expects \"files\", \"text\" or \"picture\"");
+  return rt_value_bool(panel_dock_toggle(part));
+}
+/* (look-show! "n") puts it on or takes it off; "" is the picture as it is, "+"
+ * and "-" go to the next and the one before, "~" to the last one and back. */
+static RuntimeValue *look_show(void *c, int argc, RuntimeValue **argv) {
+  (void)c, (void)argc;
+  const char *key = string_of(argv[0]);
+  look_keep_load();
+  if (*key == '+' || *key == '-')
+    obs_look_step_by(*key == '+' ? 1 : -1);
+  else if (*key == '~')
+    obs_look_again();
+  else if (*key && obs_look_of_key(*key) < 0)
+    return complain("look-show! expects the key of a look, or nothing");
+  else if (*key)
+    obs_look_toggle(obs_look_of_key(*key));
+  else
+    obs_look_show(-1);
+  return rt_value_bool(obs_look_current() >= 0);
+}
+static RuntimeValue *look_name(void *c, int argc, RuntimeValue **argv) {
+  (void)c, (void)argc, (void)argv;
+  const ObsLookInfo *info = obs_look_info(obs_look_current());
+  return rt_value_string(info ? info->name : "");
+}
+static RuntimeValue *look_keep_value(void *c, int argc, RuntimeValue **argv) {
+  (void)c, (void)argc;
+  return rt_value_bool(look_keep((int)argv[0]->data.int_val));
+}
+/* All of one group, as many beside each other as fit. */
+static RuntimeValue *ui_looks(void *c, int argc, RuntimeValue **argv) {
+  (void)c, (void)argc;
+  if (!begin())
+    return no();
+  look_keep_load();
+  const char *group = string_of(argv[0]);
+  const float gap = 6.0f;
+  const int columns = (int)fmaxf(2.0f, floorf((s_ui.w + gap) / (168.0f + gap)));
+  const float w = floorf((s_ui.w - gap * (float)(columns - 1)) / (float)columns), h = LOOK_CARD_TEXT + floorf((w - 2.0f) * 0.5f);
+  int n = 0;
+  float y = s_ui.row + STEP - 12.0f - h;
+  for (int i = 0; i < obs_look_count(); ++i) {
+    if (strcmp(obs_look_info(i)->group, group) != 0)
+      continue;
+    if (n && n % columns == 0)
+      y -= h + gap;
+    const float x = s_ui.x + (float)(n++ % columns) * (w + gap);
+    if (look_card(editor.font, i, x, y, w, h, ui_hovered(x, y, w, h) && !ed_ui_active_id))
+      obs_look_toggle(i);
+  }
+  if (!n)
+    return complain("ui-looks expects the name of a group");
+  s_ui.row = y - 6.0f - STEP + 12.0f;
+  return rt_value_bool(obs_look_current() >= 0);
+}
+
+/// Debug views
+
+static RuntimeValue *debug_view_toggle(void *c, int argc, RuntimeValue **argv) {
+  (void)c, (void)argc;
+  const char *key = string_of(argv[0]);
+  if (*key && obs_debug_view_of_key(*key) == OBS_DEBUG_NONE)
+    return complain("debug-view! expects the key of a view, or nothing");
+  if (*key)
+    obs_debug_view_toggle(obs_debug_view_of_key(*key));
+  else
+    obs_debug_view_show(OBS_DEBUG_NONE);
+  return rt_value_bool(obs_debug_view_current() != OBS_DEBUG_NONE);
+}
+static RuntimeValue *debug_view_keys(void *c, int argc, RuntimeValue **argv) {
+  (void)c, (void)argc, (void)argv;
+  char keys[OBS_DEBUG_COUNT] = "";
+  for (int i = 1; i < OBS_DEBUG_COUNT; ++i)
+    keys[i - 1] = obs_debug_view_info((ObsDebugView)i)->key;
+  return rt_value_string(keys);
+}
+
+/* A small drawing of what it will look like. */
+static void sketch(ObsDebugView view, float x, float y, float w, float h, bool on) {
+  ed_box(x, y, w, h, ED_RADIUS, (Color){0.02f, 0.022f, 0.03f, 1.0f});
+  const float t = (float)glfwGetTime() * (on ? 1.0f : 0.0f);
+  for (int r = 0; r < 4; ++r)
+    for (int k = 0; k < 4; ++k) {
+      const float a = (float)(r * 4 + k), far = hypotf((float)k - 1.5f, (float)r - 1.5f);
+      Color ink = {0, 0, 0, 1};
+      const float hue = view == OBS_DEBUG_BRICKS || view == OBS_DEBUG_ONCE ? a * 0.381f : view == OBS_DEBUG_NORMALS ? 0.5f + 0.12f * (float)k + 0.06f * (float)r
+                        : view == OBS_DEBUG_LEVELS || view == OBS_DEBUG_XRAY ? 0.05f + 0.2f * floorf(far) : view == OBS_DEBUG_GAUGE ? 0.03f + 0.17f * (float)r : 0.08f;
+      float bright = view == OBS_DEBUG_REFRESH ? (fmodf(a * 7.0f + floorf(t * 3.0f), 5.0f) < 1.0f ? 1.0f : 0.12f)
+                     : view == OBS_DEBUG_MARCH ? 0.2f + 0.8f * fabsf(sinf(far * 1.9f - t)) : view == OBS_DEBUG_ISO ? 0.25f + 0.7f * fabsf(sinf(far * 3.1f - t * 1.5f)) : 0.85f;
+      ink.r = bright * (0.55f + 0.45f * cosf(6.2832f * hue));
+      ink.g = bright * (0.55f + 0.45f * cosf(6.2832f * (hue + 0.33f)));
+      ink.b = bright * (0.55f + 0.45f * cosf(6.2832f * (hue + 0.67f)));
+      const float cw = (w - 10.0f) / 4.0f, ch = (h - 10.0f) / 4.0f;
+      if (view == OBS_DEBUG_TREE)
+        continue;
+      if (view == OBS_DEBUG_XRAY)
+        ed_frame(x + 5.0f + (float)k * cw, y + 5.0f + (float)r * ch, cw - 1.0f, ch - 1.0f, 1.0f, ink, (Color){0.02f, 0.022f, 0.03f, 1.0f});
+      else
+        quad2D((vec2){x + 5.0f + (float)k * cw, y + 5.0f + (float)r * ch}, (vec2){cw - 1.0f, ch - 1.0f}, ink);
+    }
+  if (view != OBS_DEBUG_TREE && view != OBS_DEBUG_ONCE)
+    return;
+  const Color dark = {0.02f, 0.022f, 0.03f, view == OBS_DEBUG_TREE ? 1.0f : 0.0f}, line = {0.9f, 0.92f, 1.0f, 0.9f}, gold = {1.0f, 0.62f, 0.12f, 1.0f};
+  ed_frame(x + 4.0f, y + 4.0f, w - 8.0f, h - 8.0f, 1.0f, line, dark);
+  ed_frame(x + 7.0f, y + h * 0.48f, w * 0.36f, h * 0.38f, 1.0f, line, dark);
+  ed_frame(x + w * 0.52f, y + 7.0f, w * 0.36f, h * 0.42f, 1.0f, gold, dark);
+  line2D((vec2){x + w * 0.5f, y + h * 0.5f}, (vec2){x + w * 0.70f, y + h * 0.28f}, gold);
+}
+
+/* One view as a card: a drawing, its name, what it shows, and its key. */
+static RuntimeValue *ui_debug_view(void *c, int argc, RuntimeValue **argv) {
+  (void)c, (void)argc;
+  if (!begin())
+    return no();
+  const ObsDebugView view = obs_debug_view_of_key(*string_of(argv[0]));
+  const ObsDebugViewInfo *info = obs_debug_view_info(view);
+  if (!info)
+    return complain("ui-debug-view expects the key of a view");
+  const float h = 82.0f, y = s_ui.row + STEP - 12.0f - h, x = s_ui.x, w = s_ui.w;
+  const bool on = obs_debug_view_current() == view, over = ui_hovered(x, y, w, h) && !ed_ui_active_id;
+  ed_frame(x, y, w, h, 8.0f, on ? CT.accent : ed_line_color(), on ? ed_mix(CT.bg_deep, CT.accent, 0.16f) : ed_mix(CT.bg_alt, CT.bg_deep, over ? 0.1f : 0.5f));
+  sketch(view, x + 7.0f, y + 7.0f, 64.0f, h - 14.0f, on || over);
+  const float from = x + 82.0f, line = STEP - 5.0f;
+  obs_icon_center(icon_named(info->icon), from - 3.0f, y + h - 30.0f, OBS_ICON_SIZE + 6.0f, OBS_ICON_SIZE + 6.0f, on ? CT.accent : CT.text);
+  (void)ed_text_fit(info->name, from + 26.0f, y + h - 23.0f, w - 160.0f, CT.text);
+  const char key[2] = {info->key, 0};
+  (void)ed_key_cap(key, x + w - 26.0f, y + h - 23.0f);
+  /* Two lines of it, broken between words. */
+  char first[128];
+  size_t cut = 0;
+  for (size_t i = 0; info->note[i] && i + 1 < sizeof(first); ++i) {
+    first[i] = info->note[i];
+    first[i + 1] = 0;
+    if (measure_text_width(editor.font, first, 1.0f) > w - 92.0f)
+      break;
+    if (info->note[i + 1] == ' ' || !info->note[i + 1])
+      cut = i + 1;
+  }
+  first[cut] = 0;
+  (void)ed_text_fit(first, from, y + h - 23.0f - line, w - 90.0f, CT.text_dim);
+  if (info->note[cut])
+    (void)ed_text_fit(info->note + cut + 1, from, y + h - 23.0f - 1.85f * line, w - 90.0f, CT.text_dim);
+  if (over)
+    ed_tooltip(info->note, NULL, x + w * 0.5f, y - 4.0f);
+  s_ui.row -= h + 6.0f;
+  if (over && ed_ui_mclicked)
+    obs_debug_view_toggle(view);
+  return rt_value_bool(obs_debug_view_current() == view);
+}
+
+/* How it is doing: a number of the engine by name. */
+static RuntimeValue *engine_number(void *c, int argc, RuntimeValue **argv) {
+  (void)c, (void)argc;
+  const char *name = string_of(argv[0]);
+  ObsFieldGpuStats f;
+  obs_field_gpu_stats(&f);
+  ObsDebugTree t;
+  obs_debug_view_tree(&t);
+  const struct { const char *name; double value; } all[] = {
+      {"bricks", f.bricks}, {"bricks-room", f.room}, {"bricks-fresh", f.blocks}, {"bricks-lost", f.lost}, {"bricks-megabytes", (double)f.bytes / 1e6},
+      {"tree-boxes", t.nodes}, {"tree-leaves", t.leaves}, {"tree-levels", t.levels}, {"tree-depth", t.depth},
+      {"bricks-share", f.room ? (double)f.bricks / f.room : 0.0}, {"tree-path-share", t.levels ? fmax(t.depth, 0) / t.levels : 0.0}};
+  for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); ++i)
+    if (strcmp(all[i].name, name) == 0)
+      return rt_value_float(all[i].value);
+  return complain("engine-number knows no such name");
 }
 
 static RuntimeValue *ui_meter(void *c, int argc, RuntimeValue **argv) {
@@ -1303,6 +1503,16 @@ bool obs_monad_ui_register_live_api(MonadLiveEvaluator *evaluator) {
       {"selected-collides?", "i>b", selected_collides, NULL},
       {"selected-collider-match", "ii>f", collider_match, NULL},
       {"selected-collider!", "ii>b", collider_set, NULL},
+      {"world-shape!", "ii>i", world_shape_add, NULL},
+      {"dock-toggle!", "s>b", dock_toggle, NULL},
+      {"look-show!", "s>b", look_show, NULL},
+      {"look-name", ">s", look_name, NULL},
+      {"look-keep!", "i>b", look_keep_value, NULL},
+      {"ui-looks", "s>b", ui_looks, NULL},
+      {"debug-view!", "s>b", debug_view_toggle, NULL},
+      {"debug-view-keys", ">s", debug_view_keys, NULL},
+      {"ui-debug-view", "s>b", ui_debug_view, NULL},
+      {"engine-number", "s>f", engine_number, NULL},
       {"ui-heading", "s>b", ui_heading, NULL},
       {"ui-text", "s>b", ui_text, NULL},
       {"ui-title", "s>b", ui_text, (void *)1},
