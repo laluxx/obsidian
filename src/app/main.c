@@ -2534,8 +2534,14 @@ static bool headless_editor_monad_hierarchy_selection_contract(void) {
   int gizmo_hover_part = 8;
   ok = obs_monad_live_editor_gizmo_rotation_hover_priority(8, true,
                                                            &gizmo_hover_part);
-  if (!ok || gizmo_hover_part != 9) {
-    fprintf(stderr, "Monad gizmo trackball-over-arc priority failed\n");
+  if (!ok || gizmo_hover_part != 8) {
+    fprintf(stderr, "Monad gizmo arc-over-trackball priority failed\n");
+    return false;
+  }
+  ok = obs_monad_live_editor_gizmo_rotation_hover_priority(
+      GIZMO_PART_NONE, true, &gizmo_hover_part);
+  if (!ok || gizmo_hover_part != GIZMO_PART_SPHERE) {
+    fprintf(stderr, "Monad gizmo trackball hover failed\n");
     return false;
   }
   ok = obs_monad_live_editor_gizmo_rotation_hover_priority(8, false,
@@ -3850,9 +3856,9 @@ static int run_headless_raw(const char *path, const char *eval_source,
         }
         if (ready) {
           keychord_invoke_binding(previous);
-          if (add_menu_selection_index() != 0) {
-            fprintf(stderr, "Monad Add Menu previous did not return to the "
-                            "first candidate\n");
+          if (add_menu_selection_index() != count - 2) {
+            fprintf(stderr, "Monad Add Menu previous did not go back by "
+                            "one candidate\n");
             ready = false;
           }
         }

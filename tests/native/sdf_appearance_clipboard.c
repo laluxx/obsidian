@@ -117,7 +117,7 @@ static void preset_roundtrip(uint32_t source) {
     assert_appearance(target, &expected);
     assert(scene->sdfs[target].type == shape.type);
     assert(memcmp(shape.size, scene->sdfs[target].size, sizeof(shape.size)) == 0);
-    assert(scene->sdfs[target].octaves == shape._pad1);
+    assert(scene->sdfs[target].octaves == shape.octaves);
     assert(obs_sdf_sync_frame(0));
     assert(gpu[0][target].color[0] == (float)expected.rgba[0]);
     assert(obs_sdf_inspector_undo() == OBS_SDF_EDIT_OK);
